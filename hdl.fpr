@@ -15,7 +15,7 @@ Vc = use "src/vcd".
 Nl = use "src/netlist".
 Op = use "src/optimise".
 
-bundleVersion = "0.4.0".
+bundleVersion = "1.0.0".
 
 # ---- Bits ------------------------------------------------------------------------------
 bits = Bt.mk.

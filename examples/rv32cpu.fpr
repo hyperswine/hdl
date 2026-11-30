@@ -1,0 +1,30 @@
+# examples/rv32cpu.fpr -- RV32I-subset CPU running a real machine-code sum loop.
+#
+# Assembled RV32I program (computes x1 = 1 + 2 + 3 + 4 + 5 = 15):
+#   PC  0: ADDI x1, x0, 0      (x1 = 0)
+#   PC  4: ADDI x2, x0, 5      (x2 = 5)
+#   PC  8: ADD  x1, x1, x2     (x1 += x2)
+#   PC 12: ADDI x2, x2, -1     (x2 -= 1)
+#   PC 16: BNE  x2, x0, -8     (if x2 != 0 goto PC 8)
+#   PC 20: BEQ  x0, x0, 0      (halt)
+
+H = use "../hdl".
+RV = use "../components/rv32core".
+
+sumProgram = [
+  RV.encAddi 1 0 0,
+  RV.encAddi 2 0 5,
+  RV.encAdd  1 1 2,
+  RV.encAddi 2 2 (0 - 1),
+  RV.encBne  2 0 (0 - 8),
+  RV.encBeq  0 0 0
+].
+
+circuit =
+  core = RV.rv32Core "cpu" sumProgram;
+  H.optimise (H.elaborateSeq core.regs [("pc", core.pc), ("x1", core.x1), ("x2", core.x2)]).
+
+main =
+  case H.emitVerilog "rv32_cpu" circuit of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

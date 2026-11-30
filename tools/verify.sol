@@ -14,7 +14,9 @@ examples = [
   ("examples/trafficlight.fpr", "build/trafficlight.v"),
   ("examples/alu.fpr", "build/alu.v"),
   ("examples/pwm.fpr", "build/pwm.v"),
-  ("examples/uart.fpr", "build/uart.v")
+  ("examples/uart.fpr", "build/uart.v"),
+  ("examples/blinky_tn20k.fpr", "build/blinky_tn20k.v"),
+  ("examples/rv32cpu.fpr", "build/rv32cpu.v")
 ].
 
 hasTool name =

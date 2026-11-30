@@ -14,6 +14,7 @@ Ir = use "../src/ir".
 Dec = use "../components/decoder".
 Alu = use "../components/alu".
 Mem = use "../components/memory".
+Pip = use "../components/pipeline".
 FA = use "../examples/fulladder".
 RA = use "../examples/rippleadder".
 CT = use "../examples/counter".
@@ -23,6 +24,7 @@ AL = use "../examples/alu".
 PW = use "../examples/pwm".
 UA = use "../examples/uart".
 BL = use "../examples/blinky_tn20k".
+RV = use "../examples/rv32cpu".
 
 # ---- Milestone 1: Exhaustive 1-bit full adder (8/8) ------------------------------------
 
@@ -248,6 +250,54 @@ checkBlinky =
   vOk = Res.isOk (H.emitVerilog "blinky_tn20k" (H.optimise BL.circuit));
   simOk and vOk.
 
+# ---- Milestone 5: Pipelining, 2R1W register file & RV32I CPU core ----------------------
+
+checkPipeline =
+  xs = [H.inputBits "x0" 8, H.inputBits "x1" 8, H.inputBits "x2" 8, H.inputBits "x3" 8];
+  p = Pip.pipelineReduce "padd" 8 H.add (H.constBits 8 0) xs;
+  c = H.elaborateSeq p.regs [("sum", p.out)];
+  st = H.stats c;
+  # 4 inputs -> 2-stage pipeline (latency 2), combinational depth per stage == 1!
+  ins = [("x0", H.bits 8 10), ("x1", H.bits 8 20), ("x2", H.bits 8 30), ("x3", H.bits 8 40)];
+  stim = [(False, ins), (False, ins), (False, ins)];
+  simOk = case H.runCycles c stim of
+      Err _ -> False
+    | Ok rows -> extractInt "sum" rows == [0, 0, 100];
+  p.latency == 2 and st.maxDepth == 1 and simOk.
+
+checkRegFile2R1W =
+  we = H.inputBool "we";
+  wa = H.inputBits "wa" 2;
+  wd = H.inputBits "wd" 8;
+  r1 = H.inputBits "r1" 2;
+  r2 = H.inputBits "r2" 2;
+  rf = Mem.regFile2R1W "x" 4 8 True we wa wd r1 r2;
+  c = H.elaborateSeq rf.regs [("d1", rf.rdata1), ("d2", rf.rdata2)];
+  # Try writing 77 to x0 (ignored!), write 11 to x1, write 22 to x2, then dual-read (x0,x1) & (x1,x2)
+  stim = [
+    (False, [("we", H.bitsBool True),  ("wa", H.bits 2 0), ("wd", H.bits 8 77), ("r1", H.bits 2 0), ("r2", H.bits 2 1)]),
+    (False, [("we", H.bitsBool True),  ("wa", H.bits 2 1), ("wd", H.bits 8 11), ("r1", H.bits 2 0), ("r2", H.bits 2 1)]),
+    (False, [("we", H.bitsBool True),  ("wa", H.bits 2 2), ("wd", H.bits 8 22), ("r1", H.bits 2 0), ("r2", H.bits 2 1)]),
+    (False, [("we", H.bitsBool False), ("wa", H.bits 2 0), ("wd", H.bits 8 0),  ("r1", H.bits 2 1), ("r2", H.bits 2 2)])
+  ];
+  case H.runCycles c stim of
+      Err _ -> False
+    | Ok rows -> extractInt "d1" rows == [0, 0, 0, 11] and extractInt "d2" rows == [0, 0, 11, 22].
+
+checkRv32Cpu =
+  # 2 setup cycles + 5 loop iterations * 3 cycles = 17 cycles -> cycle 17 sits at PC=20 with x1=15, x2=0
+  stim = repeatItem 18 (False, Nil);
+  simOk = case H.runCycles RV.circuit stim of
+      Err _ -> False
+    | Ok rows ->
+        lastRow = case L.reverse rows of r :: _ -> r | Nil -> Nil;
+        (case (H.getOutput "pc" lastRow, H.getOutput "x1" lastRow, H.getOutput "x2" lastRow) of
+            (Ok pc, Ok x1, Ok x2) -> H.bitsValue pc == 20 and H.bitsValue x1 == 15 and H.bitsValue x2 == 0
+          | _ -> False);
+  vOk = Res.isOk (H.emitVerilog "rv32_cpu" RV.circuit);
+  nOk = Res.isOk (H.emitNetlist "rv32_cpu" RV.circuit);
+  simOk and vOk and nOk.
+
 main =
   # Milestone 1 checks
   bMask = H.bitsValue (H.bits 4 29) == 13;
@@ -316,6 +366,9 @@ main =
     Test.that "optimise: constant folding + dead-node pruning preserves semantics" checkOptimise,
     Test.that "netlist: emits versioned JSON RTL netlist for counter_8" checkNetlist,
     Test.that "fpga: Tang Nano 20K blinky simulation & Verilog emission" checkBlinky,
+    Test.that "pipe: pipelineReduce cuts depth to 1/stage with 2-cycle latency" checkPipeline,
+    Test.that "mem: 2R1W register file enforces hardwired x0 == 0" checkRegFile2R1W,
+    Test.that "cpu: RV32I core executes sum(1..5) = 15 machine-code loop" checkRv32Cpu,
     Test.that "verilog: deterministic full_adder emission" vSame,
     Test.that "verilog: valid ripple_adder_4 emission" (Res.isOk vRa),
     Test.that "verilog: synchronous counter_8 with posedge clk & rst" vCtOk,

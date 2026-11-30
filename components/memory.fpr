@@ -1,7 +1,8 @@
-# components/memory.fpr -- Parameterised synchronous register file.
+# components/memory.fpr -- Parameterised synchronous register files and ROM.
 #
-# Instantiates `depth` named W-bit registers ("{name}_0" .. "{name}_{depth-1}")
-# with synchronous write (when `we == 1`) and combinational read at `raddr`.
+# - regFile     : 1R1W synchronous register file
+# - regFile2R1W : 2R1W synchronous register file (with optional hardwired x0 = 0 for RISC-V)
+# - rom         : combinational lookup ROM from a list of constant words
 
 H = use "../hdl".
 Dec = use "decoder".
@@ -14,16 +15,35 @@ awGo fuel d w = if BITSHIFTL 1 w >= d then w else awGo (fuel - 1) d (w + 1).
 
 regFile name depth w we waddr wdata raddr =
   aw = addrWidth depth;
-  (regs, stateSigs) = buildSlots name aw w we waddr wdata 0 depth;
+  (regs, stateSigs) = buildSlots name aw w we waddr wdata False 0 depth;
   rdata = Dec.muxList aw raddr (H.constBits w 0) stateSigs;
   { rdata = rdata, regs = regs }.
 
-buildSlots : String -> Int -> Int -> _ -> _ -> _ -> (i : Int | measure (depth - i)) -> (depth : Int) -> (List _, List _) .
-buildSlots name aw w we waddr wdata i depth | i >= depth = (Nil, Nil).
-buildSlots name aw w we waddr wdata i depth =
-  slotName = "{name}_{i}";
-  st = H.regState slotName w 0;
-  slotWe = H.andGate we (H.eq waddr (H.constBits aw i));
-  rdef = H.regWithEn slotName w 0 slotWe wdata;
-  (restRegs, restSigs) = buildSlots name aw w we waddr wdata (i + 1) depth;
-  (rdef :: restRegs, st :: restSigs).
+# Dual-read, single-write register file. When `zeroReg0 == True`, slot 0 is hardwired to 0.
+regFile2R1W name depth w zeroReg0 we waddr wdata raddr1 raddr2 =
+  aw = addrWidth depth;
+  (regs, stateSigs) = buildSlots name aw w we waddr wdata zeroReg0 0 depth;
+  rdata1 = Dec.muxList aw raddr1 (H.constBits w 0) stateSigs;
+  rdata2 = Dec.muxList aw raddr2 (H.constBits w 0) stateSigs;
+  { rdata1 = rdata1, rdata2 = rdata2, regs = regs, slots = stateSigs }.
+
+buildSlots : String -> Int -> Int -> _ -> _ -> _ -> Bool -> (i : Int | measure (depth - i)) -> (depth : Int) -> (List _, List _) .
+buildSlots name aw w we waddr wdata zeroReg0 i depth | i >= depth = (Nil, Nil).
+buildSlots name aw w we waddr wdata zeroReg0 i depth =
+  if zeroReg0 and i == 0
+    then
+      (restRegs, restSigs) = buildSlots name aw w we waddr wdata zeroReg0 (i + 1) depth;
+      (restRegs, H.constBits w 0 :: restSigs)
+    else
+      slotName = "{name}_{i}";
+      st = H.regState slotName w 0;
+      slotWe = H.andGate we (H.eq waddr (H.constBits aw i));
+      rdef = H.regWithEn slotName w 0 slotWe wdata;
+      (restRegs, restSigs) = buildSlots name aw w we waddr wdata zeroReg0 (i + 1) depth;
+      (rdef :: restRegs, st :: restSigs).
+
+# Combinational word ROM indexed by an aw-bit word address.
+rom : Int -> Int -> _ -> List Int -> _ .
+rom aw w addr words =
+  consts = List.map (fn v -> H.constBits w v) words;
+  Dec.muxList aw addr (H.constBits w 0) consts.

@@ -1,8 +1,8 @@
-# hdl — Source-Only Embedded HDL Library for FP-RISC
+# hdl — Source-Only Embedded HDL Library for FP-RISC (`v1.0.0`)
 
 A pure, source-only embedded hardware description language for describing, validating, optimising, simulating, and exporting digital circuits in FP-RISC, following `fprisc/docs/2026-11-30-HDL-BUNDLE-PROPOSAL.md`.
 
-## Status: Milestones 1–4 Complete (`v0.4.0`)
+## Status: All 5 Milestones Complete (`v1.0.0`)
 
 - **Core (`src/`, `hdl.fpr`)**:
   - `src/bits.fpr` — arbitrary-width bit vectors (`1..60` bits) with explicit masking, slicing, concatenation, zero/sign extension, truncation, bitwise, and arithmetic operations.
@@ -15,13 +15,19 @@ A pure, source-only embedded hardware description language for describing, valid
   - `src/verilog.fpr` — deterministic, synthesizable Verilog-2001 emitter (combinational and synchronous `always @(posedge clk)`).
   - `src/netlist.fpr` — versioned JSON RTL netlist backend (`fprisc-hdl-netlist/v1`).
   - `src/vcd.fpr` — IEEE 1364 VCD waveform exporter (`emitVcd`).
-- **Reusable Components (`components/`)**: `decoder.fpr`, `alu.fpr`, `pwm.fpr`, `memory.fpr`, `uart.fpr`.
+- **Reusable Components (`components/`)**:
+  - `decoder.fpr` (`oneHotDecode`, `muxList`, balanced `treeReduce`)
+  - `alu.fpr` (parameterised W-bit 8-operation ALU)
+  - `pwm.fpr` (parameterised W-bit synchronous PWM generator)
+  - `memory.fpr` (`regFile`, `regFile2R1W` with hardwired `x0 = 0`, `rom`)
+  - `uart.fpr` (synchronous 8N1 UART transmitter)
+  - `pipeline.fpr` (`stage`, `pipelineReduce` with depth-1 stages)
+  - `rv32core.fpr` (single-cycle RV32I-subset CPU core + machine-code encoder)
 - **Examples (`examples/`) & FPGA Constraints (`constraints/`)**:
-  - `fulladder.fpr`, `rippleadder.fpr`, `counter.fpr`, `shiftreg.fpr`, `trafficlight.fpr`, `alu.fpr`, `pwm.fpr`, `uart.fpr`, `blinky_tn20k.fpr`.
-  - `constraints/tangnano20k.cst` — pin constraints for Sipeed Tang Nano 20K (27 MHz clock, S1 reset, 6 active-low onboard LEDs).
+  - `fulladder.fpr`, `rippleadder.fpr`, `counter.fpr`, `shiftreg.fpr`, `trafficlight.fpr`, `alu.fpr`, `pwm.fpr`, `uart.fpr`, `blinky_tn20k.fpr`, `rv32cpu.fpr`.
+  - `constraints/tangnano20k.cst` — pin constraints for Sipeed Tang Nano 20K.
 - **Sol Workflow (`project.sol`, `tools/`)**:
-  - `sol project.sol test` — runs the 37-check `std/test` suite (`tests/run_all.fpr`).
-  - `sol project.sol build examples/uart.fpr` — emits Verilog into `build/uart.v`.
-  - `sol project.sol verify` — emits Verilog for all examples and cross-checks with `iverilog` and `yosys` when installed.
-  - `sol project.sol synthesise` — builds a Tang Nano 20K `.fs` bitstream via `yosys` + `nextpnr-himbaechel` + `gowin_pack`.
-  - `sol project.sol flash` — flashes `build/blinky_tn20k.fs` via `openFPGALoader -b tangnano20k`.
+  - `sol project.sol test` — runs the 40-check `std/test` suite (`tests/run_all.fpr`).
+  - `sol project.sol build examples/rv32cpu.fpr` — emits Verilog into `build/rv32cpu.v`.
+  - `sol project.sol verify` — emits Verilog for all 10 examples and cross-checks with `iverilog` and `yosys` when installed.
+  - `sol project.sol synthesise` / `sol project.sol flash` — Tang Nano 20K bitstream synthesis and flashing.

@@ -1,0 +1,41 @@
+# components/pipeline.fpr -- Pipelining primitives and pipelined tree reduction.
+#
+# Demonstrates explicit hardware topology control: `pipelineReduce` inserts a
+# synchronous register stage between every level of a binary reduction tree,
+# keeping combinational depth to 1 operation per clock cycle.
+
+H = use "../hdl".
+
+# Single W-bit pipeline register stage (1-cycle latency).
+stage name w inp =
+  st = H.regState name w 0;
+  { out = st, reg = H.regDef name w 0 inp }.
+
+# Pipelined binary reduction tree.
+# Returns { out, regs, latency } where `latency` is the number of register stages.
+pipelineReduce : String -> Int -> (_ -> _ -> _) -> _ -> List _ -> { out : _, regs : List _, latency : Int } .
+pipelineReduce name w op z xs = case xs of
+    Nil -> { out = z, regs = Nil, latency = 0 }
+  | x :: Nil -> { out = x, regs = Nil, latency = 0 }
+  | _ -> pipeGo name w op z 0 (List.len xs + 1) xs Nil.
+
+pipeGo : String -> Int -> (_ -> _ -> _) -> _ -> Int -> (fuel : Int | measure fuel) -> List _ -> List _ -> { out : _, regs : List _, latency : Int } .
+pipeGo name w op z lvl fuel xs accRegs | fuel <= 0 =
+  { out = z, regs = accRegs, latency = lvl }.
+pipeGo name w op z lvl fuel xs accRegs = case xs of
+    Nil -> { out = z, regs = accRegs, latency = lvl }
+  | x :: Nil -> { out = x, regs = accRegs, latency = lvl }
+  | _ ->
+      (nextSigs, lvlRegs) = pipeLayer name w op lvl 0 xs;
+      pipeGo name w op z (lvl + 1) (fuel - 1) nextSigs (accRegs + lvlRegs).
+
+pipeLayer : String -> Int -> (_ -> _ -> _) -> Int -> Int -> (xs : List _ | measure xs) -> (List _, List _) .
+pipeLayer name w op lvl idx xs = case xs of
+    Nil -> (Nil, Nil)
+  | x :: Nil ->
+      s = stage "{name}_l{lvl}_r{idx}" w x;
+      ([s.out], [s.reg])
+  | a :: b :: rest ->
+      s = stage "{name}_l{lvl}_r{idx}" w (op a b);
+      (restSigs, restRegs) = pipeLayer name w op lvl (idx + 1) rest;
+      (s.out :: restSigs, s.reg :: restRegs).

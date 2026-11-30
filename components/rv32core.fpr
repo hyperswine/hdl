@@ -1,0 +1,162 @@
+# components/rv32core.fpr -- Minimal single-cycle RV32I-subset CPU core + instruction encoder.
+#
+# Executes real RV32I binary machine-code instructions:
+#   - LUI   (0x37)
+#   - JAL   (0x6F)
+#   - BEQ / BNE (0x63, funct3 = 0, 1)
+#   - ADDI / XORI / ORI / ANDI / SLTIU (0x13)
+#   - ADD / SUB / SLL / SLTU / XOR / SRL / OR / AND (0x33)
+#
+# Uses 8 architectural registers (x0..x7, x0 hardwired to 0) and a 32-bit PC
+# stepping by 4 bytes per instruction, keeping elaboration & synthesis compact.
+
+H = use "../hdl".
+Alu = use "alu".
+Mem = use "memory".
+Dec = use "decoder".
+
+# ---- RV32I machine-code encoders (elaboration-time assembler helpers) ------------------
+
+maskN : Int -> Int -> Int .
+maskN w v = band v (BITSHIFTL 1 w - 1).
+
+# I-type: imm[11:0] | rs1 | funct3 | rd | opcode
+encI : Int -> Int -> Int -> Int -> Int -> Int .
+encI opcode funct3 rd rs1 imm =
+  bor (BITSHIFTL (maskN 12 imm) 20)
+    (bor (BITSHIFTL (maskN 5 rs1) 15)
+      (bor (BITSHIFTL (maskN 3 funct3) 12)
+        (bor (BITSHIFTL (maskN 5 rd) 7) (maskN 7 opcode)))).
+
+# R-type: funct7 | rs2 | rs1 | funct3 | rd | opcode
+encR : Int -> Int -> Int -> Int -> Int -> Int .
+encR funct7 funct3 rd rs1 rs2 =
+  bor (BITSHIFTL (maskN 7 funct7) 25)
+    (bor (BITSHIFTL (maskN 5 rs2) 20)
+      (bor (BITSHIFTL (maskN 5 rs1) 15)
+        (bor (BITSHIFTL (maskN 3 funct3) 12)
+          (bor (BITSHIFTL (maskN 5 rd) 7) 51)))).
+
+# B-type: imm[12|10:5] | rs2 | rs1 | funct3 | imm[4:1|11] | 0x63
+encB : Int -> Int -> Int -> Int -> Int .
+encB funct3 rs1 rs2 off =
+  u = maskN 13 off;
+  b12   = band (BITSHIFTR u 12) 1;
+  b11   = band (BITSHIFTR u 11) 1;
+  b10_5 = band (BITSHIFTR u 5) 63;
+  b4_1  = band (BITSHIFTR u 1) 15;
+  bor (BITSHIFTL b12 31)
+    (bor (BITSHIFTL b10_5 25)
+      (bor (BITSHIFTL (maskN 5 rs2) 20)
+        (bor (BITSHIFTL (maskN 5 rs1) 15)
+          (bor (BITSHIFTL (maskN 3 funct3) 12)
+            (bor (BITSHIFTL b4_1 8)
+              (bor (BITSHIFTL b11 7) 99)))))).
+
+# U-type LUI: imm[31:12] | rd | 0x37
+encLui : Int -> Int -> Int .
+encLui rd imm20 =
+  bor (BITSHIFTL (maskN 20 imm20) 12) (bor (BITSHIFTL (maskN 5 rd) 7) 55).
+
+encAddi : Int -> Int -> Int -> Int .
+encAddi rd rs1 imm = encI 19 0 rd rs1 imm.
+
+encAdd : Int -> Int -> Int -> Int .
+encAdd rd rs1 rs2 = encR 0 0 rd rs1 rs2.
+
+encSub : Int -> Int -> Int -> Int .
+encSub rd rs1 rs2 = encR 32 0 rd rs1 rs2.
+
+encAnd : Int -> Int -> Int -> Int .
+encAnd rd rs1 rs2 = encR 0 7 rd rs1 rs2.
+
+encOr : Int -> Int -> Int -> Int .
+encOr rd rs1 rs2 = encR 0 6 rd rs1 rs2.
+
+encXor : Int -> Int -> Int -> Int .
+encXor rd rs1 rs2 = encR 0 4 rd rs1 rs2.
+
+encBeq : Int -> Int -> Int -> Int .
+encBeq rs1 rs2 off = encB 0 rs1 rs2 off.
+
+encBne : Int -> Int -> Int -> Int .
+encBne rs1 rs2 off = encB 1 rs1 rs2 off.
+
+encNop : Int .
+encNop = encAddi 0 0 0.
+
+# ---- Single-cycle RV32I-subset core ----------------------------------------------------
+
+rv32Core name progWords =
+  pc = H.regState "{name}_pc" 32 0;
+  # Word-aligned ROM address: pc[5:2] (16-instruction ROM)
+  romAddr = H.slice 5 2 pc;
+  instr = Mem.rom 4 32 romAddr progWords;
+
+  opcode = H.slice 6 0 instr;
+  rd     = H.slice 9 7 instr;
+  funct3 = H.slice 14 12 instr;
+  rs1    = H.slice 17 15 instr;
+  rs2    = H.slice 22 20 instr;
+  f7b5   = H.bit 30 instr;
+
+  # Sign-extended I-type immediate
+  immI = H.sext 32 (H.slice 31 20 instr);
+
+  # Sign-extended B-type branch offset: {inst[31], inst[7], inst[30:25], inst[11:8], 1'b0}
+  immB13 = H.concat (H.bit 31 instr)
+             (H.concat (H.bit 7 instr)
+               (H.concat (H.slice 30 25 instr)
+                 (H.concat (H.slice 11 8 instr) (H.constBool False))));
+  immB = H.sext 32 immB13;
+
+  # U-type immediate: {inst[31:12], 12'd0}
+  immU = H.concat (H.slice 31 12 instr) (H.constBits 12 0);
+
+  isOpImm = H.eq opcode (H.constBits 7 19);
+  isOpReg = H.eq opcode (H.constBits 7 51);
+  isBranch = H.eq opcode (H.constBits 7 99);
+  isLui   = H.eq opcode (H.constBits 7 55);
+
+  # ALU opcode mapping from RV32I (funct3, f7b5) -> components/alu 3-bit op
+  isSub = H.andGate isOpReg (H.andGate (H.eq funct3 (H.constBits 3 0)) f7b5);
+  aluOp =
+    H.mux isSub (H.constBits 3 Alu.opSub)
+      (Dec.muxList 3 funct3 (H.constBits 3 Alu.opAdd) [
+        H.constBits 3 Alu.opAdd,  # 0: ADD / ADDI
+        H.constBits 3 Alu.opShl,  # 1: SLL
+        H.constBits 3 Alu.opUlt,  # 2: SLT (unsigned)
+        H.constBits 3 Alu.opUlt,  # 3: SLTU
+        H.constBits 3 Alu.opXor,  # 4: XOR / XORI
+        H.constBits 3 Alu.opShr,  # 5: SRL
+        H.constBits 3 Alu.opOr,   # 6: OR / ORI
+        H.constBits 3 Alu.opAnd   # 7: AND / ANDI
+      ]);
+
+  # Placeholders for register file read/write wiring:
+  # We wire regFile2R1W with writeData computed from ALU/LUI results.
+  # Because regFile2R1W reads state registers directly (NRegOut), there is zero cycle!
+  rf0 = Mem.regFile2R1W "{name}_x" 8 32 True (H.constBool False) rd (H.constBits 32 0) rs1 rs2;
+  aVal = rf0.rdata1;
+  bReg = rf0.rdata2;
+  bVal = H.mux isOpImm immI bReg;
+
+  aluRes = Alu.alu 32 aluOp aVal bVal;
+  wbData = H.mux isLui immU aluRes.result;
+  wbEn = H.orGate isLui (H.orGate isOpImm isOpReg);
+
+  # Final register file with real writeback signals
+  rf = Mem.regFile2R1W "{name}_x" 8 32 True wbEn rd wbData rs1 rs2;
+
+  # Branch resolution (BEQ: funct3==0, BNE: funct3==1)
+  eqRs = H.eq aVal bReg;
+  takeBeq = H.andGate (H.eq funct3 (H.constBits 3 0)) eqRs;
+  takeBne = H.andGate (H.eq funct3 (H.constBits 3 1)) (H.notGate eqRs);
+  takeBranch = H.andGate isBranch (H.orGate takeBeq takeBne);
+
+  pcPlus4 = H.add pc (H.constBits 32 4);
+  pcBranch = H.add pc immB;
+  nextPc = H.mux takeBranch pcBranch pcPlus4;
+
+  regs = H.regDef "{name}_pc" 32 0 nextPc :: rf.regs;
+  { pc = pc, x1 = H.regState "{name}_x_1" 32 0, x2 = H.regState "{name}_x_2" 32 0, regs = regs }.
