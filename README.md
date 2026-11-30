@@ -31,3 +31,33 @@ A pure, source-only embedded hardware description language for describing, valid
   - `sol project.sol build examples/rv32cpu.fpr` — emits Verilog into `build/rv32cpu.v`.
   - `sol project.sol verify` — emits Verilog for all 10 examples and cross-checks with `iverilog` and `yosys` when installed.
   - `sol project.sol synthesise` / `sol project.sol flash` — Tang Nano 20K bitstream synthesis and flashing.
+
+## Run an example on the Tang Nano 20K
+
+From the repo root, put FP-RISC and OSS CAD Suite on PATH. On this Mac:
+
+```sh
+export PATH="$HOME/Documents/Libs/oss-cad-suite/bin:$PATH"
+sh tools/tang-demo.sh trafficlight
+sol project.sol flash build/tangnano20k/trafficlight/trafficlight.fs
+```
+
+Substitute any example filename stem for `trafficlight`. Each demo uses the
+27 MHz oscillator and the six onboard LEDs. The upload targets volatile SRAM.
+Power cycling reloads the board's stored image.
+
+On 2026-11-30, after loading `blinky_tn20k` into SRAM, the board operator
+visually confirmed that the six onboard LEDs counted in the expected binary pattern.
+
+| Example | What the LEDs show |
+| --- | --- |
+| fulladder | LED0 is sum, LED1 is carry, and LEDs 3–5 display the three input bits. |
+| rippleadder | LEDs 0–3 display the sum of two changing four-bit operands. LED4 is carry. |
+| counter | The low six bits of a counter advancing about six times per second. |
+| shiftreg | LEDs 0–3 show a pattern shifting through four stages. |
+| trafficlight | LED0, LED1 and LED2 represent green, yellow and red. |
+| alu | LEDs 0–3 show the result nibble. LED4 is zero and LED5 is negative. |
+| pwm | LED0 changes brightness. LEDs 1–4 display the duty setting. |
+| uart | LED0 shows TX and LED1 shows busy as the transmitter repeats 0x55 at visible speed. |
+| rv32cpu | Register x1 accumulates the sum from 5 down to 1 and stops at 15. |
+| blinky_tn20k | Six LEDs count in binary, advancing about every 0.155 seconds. |

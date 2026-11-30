@@ -21,7 +21,7 @@ examples = [
 
 hasTool name =
   r = C.observe ["/usr/bin/which", name];
-  r.exit == 0.
+  case r of ProcessResult code _ _ -> code == 0.
 
 emitAll xs = case xs of
     Nil -> Unit

@@ -12,7 +12,7 @@ C = use "sol/lib/project".
 
 hasTool name =
   r = C.observe ["/usr/bin/which", name];
-  r.exit == 0.
+  case r of ProcessResult code _ _ -> code == 0.
 
 needTool name =
   if hasTool name then Unit
@@ -33,7 +33,7 @@ synthesise src top cst =
   _ = C.live ["yosys", "-q", "-p", "read_verilog {vPath}; synth_gowin -top {top} -json {jPath}"];
   _ = C.passed "yosys synth_gowin {jPath}";
   _ = C.live ["nextpnr-himbaechel", "--json", jPath, "--write", pnrPath,
-              "--device", "GW2AR-LV18QN88C8/I7",
+              "--freq", "27", "--device", "GW2AR-LV18QN88C8/I7",
               "--vopt", "family=GW2A-18C",
               "--vopt", "cst={cst}"];
   _ = C.passed "nextpnr-himbaechel {pnrPath}";
