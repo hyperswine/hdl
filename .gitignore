@@ -1,0 +1,7 @@
+build/
+.cache/
+*.vvp
+*.vcd
+*.fs
+*.json
+.DS_Store

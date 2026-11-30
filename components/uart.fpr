@@ -1,0 +1,82 @@
+# components/uart.fpr -- Synchronous 8N1 UART transmitter.
+#
+# Parameters:
+#   name   : register name prefix (allows multiple independent UART instances)
+#   clkDiv : clock cycles per baud bit (must be >= 2; e.g. 2 for fast simulation,
+#            or 234 for 115200 baud at 27 MHz on Tang Nano 20K)
+#
+# Inputs:
+#   start : 1-bit strobe to begin transmitting `data` when not busy
+#   data  : 8-bit byte to transmit (LSB first, 1 start bit 0, 8 data bits, 1 stop bit 1)
+#
+# Returns { tx, busy, regs }.
+
+H = use "../hdl".
+
+# Minimum bit width to hold (clkDiv - 1), at least 2 bits.
+divWidth : Int -> Int .
+divWidth d = divWGo 16 d 2.
+divWGo : (fuel : Int | measure fuel) -> Int -> Int -> Int .
+divWGo fuel d w | fuel <= 0 = w.
+divWGo fuel d w = if BITSHIFTL 1 w >= d then w else divWGo (fuel - 1) d (w + 1).
+
+uartTx name clkDiv start data =
+  dw = divWidth clkDiv;
+  maxTick = H.constBits dw (clkDiv - 1);
+  zeroTick = H.constBits dw 0;
+  oneTick = H.constBits dw 1;
+
+  stIdle  = H.constBits 2 0;
+  stStart = H.constBits 2 1;
+  stData  = H.constBits 2 2;
+  stStop  = H.constBits 2 3;
+
+  state  = H.regState "{name}_state" 2 0;
+  baud   = H.regState "{name}_baud" dw 0;
+  bitIdx = H.regState "{name}_bit" 3 0;
+  shreg  = H.regState "{name}_sh" 8 0;
+
+  isIdle  = H.eq state stIdle;
+  isStart = H.eq state stStart;
+  isData  = H.eq state stData;
+  isStop  = H.eq state stStop;
+
+  tick = H.eq baud maxTick;
+  kick = H.andGate isIdle start;
+  lastBit = H.eq bitIdx (H.constBits 3 7);
+
+  # Next FSM state
+  nextState =
+    H.mux kick stStart
+      (H.mux (H.andGate isStart tick) stData
+        (H.mux (H.andGate (H.andGate isData tick) lastBit) stStop
+          (H.mux (H.andGate isStop tick) stIdle state)));
+
+  # Baud counter resets on kick, idle, or tick
+  nextBaud =
+    H.mux (H.orGate isIdle tick) zeroTick (H.add baud oneTick);
+
+  # Bit counter resets outside DATA, increments on each baud tick in DATA
+  nextBit =
+    H.mux (H.notGate isData) (H.constBits 3 0)
+      (H.mux tick (H.add bitIdx (H.constBits 3 1)) bitIdx);
+
+  # Shift register latches `data` on kick, shifts right by 1 on each DATA tick
+  nextSh =
+    H.mux kick data
+      (H.mux (H.andGate isData tick) (H.shr shreg (H.constBits 8 1)) shreg);
+
+  # TX line: 1 in IDLE/STOP, 0 in START, shreg[0] in DATA
+  txOut =
+    H.mux isStart (H.constBool False)
+      (H.mux isData (H.bit 0 shreg) (H.constBool True));
+
+  busyOut = H.notGate isIdle;
+
+  regs = [
+    H.regDef "{name}_state" 2 0 nextState,
+    H.regDef "{name}_baud" dw 0 nextBaud,
+    H.regDef "{name}_bit" 3 0 nextBit,
+    H.regDef "{name}_sh" 8 0 nextSh
+  ];
+  { tx = txOut, busy = busyOut, regs = regs }.

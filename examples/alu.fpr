@@ -1,0 +1,16 @@
+# examples/alu.fpr -- 8-bit combinational ALU built from components/alu.
+
+H = use "../hdl".
+Alu = use "../components/alu".
+
+circuit =
+  op = H.inputBits "op" 3;
+  a = H.inputBits "a" 8;
+  b = H.inputBits "b" 8;
+  r = Alu.alu 8 op a b;
+  H.elaborate [("result", r.result), ("zero", r.zero), ("neg", r.neg)].
+
+main =
+  case H.emitVerilog "alu_8" circuit of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

@@ -1,0 +1,14 @@
+# examples/pwm.fpr -- 4-bit synchronous PWM generator built from components/pwm.
+
+H = use "../hdl".
+Pwm = use "../components/pwm".
+
+circuit =
+  duty = H.inputBits "duty" 4;
+  p = Pwm.pwm "pwm_cnt" 4 duty;
+  H.elaborateSeq [p.reg] [("pwm_out", p.out)].
+
+main =
+  case H.emitVerilog "pwm_4" circuit of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

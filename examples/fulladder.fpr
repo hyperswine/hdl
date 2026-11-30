@@ -1,0 +1,21 @@
+# examples/fulladder.fpr -- 1-bit full adder built from combinational primitives.
+
+H = use "../hdl".
+
+fullAdder a b cin =
+  p = H.xorGate a b;
+  s = H.xorGate p cin;
+  co = H.orGate (H.andGate a b) (H.andGate p cin);
+  { sum = s, cout = co }.
+
+circuit =
+  a = H.inputBool "a";
+  b = H.inputBool "b";
+  cin = H.inputBool "cin";
+  r = fullAdder a b cin;
+  H.elaborate [("sum", r.sum), ("cout", r.cout)].
+
+main =
+  case H.emitVerilog "full_adder" circuit of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

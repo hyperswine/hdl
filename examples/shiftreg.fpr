@@ -1,0 +1,22 @@
+# examples/shiftreg.fpr -- 4-bit serial-in, parallel-out shift register via H.mealy.
+#
+# When shift == 1, shifts in `din` at bit 0 (MSB-first accumulation):
+#   next = { st[2:0], din }
+
+H = use "../hdl".
+
+circuit =
+  shift = H.inputBool "shift";
+  din = H.inputBool "din";
+  (qOut, srReg) = H.mealy "sr" 4 0
+    (fn st inp ->
+      shifted = H.concat (H.slice 2 0 st) inp;
+      next = H.mux shift shifted st;
+      (next, st))
+    din;
+  H.elaborateSeq [srReg] [("q", qOut)].
+
+main =
+  case H.emitVerilog "shift_reg_4" circuit of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

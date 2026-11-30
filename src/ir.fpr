@@ -1,0 +1,86 @@
+# src/ir.fpr -- Canonical circuit intermediate representation and diagnostics.
+#
+# Simulation, validation, optimisation, and export backends (Verilog, VCD, netlists)
+# all operate on this single immutable graph representation.
+
+Op = Type (
+    OpAnd
+  | OpOr
+  | OpXor
+  | OpNot
+  | OpAdd
+  | OpSub
+  | OpMul
+  | OpEq
+  | OpUlt
+  | OpShl
+  | OpShr
+  | OpMux
+  | OpSlice hi lo
+  | OpConcat
+  | OpZext toW
+  | OpSext toW
+  | OpTrunc toW
+).
+
+# Node: each node carries its unique integer id and explicit bit width.
+# NRegOut represents the current-cycle output of a named synchronous register,
+# breaking feedback cleanly so combinational nodes always form a DAG.
+Node = Type (
+    NInput id name width
+  | NConst id width value
+  | NRegOut id name width initVal
+  | NComb id op args width
+).
+
+# RegSpec: synchronous register specification updated on rising clock edge.
+RegSpec = Type (RegSpec name width initVal nextNodeId).
+
+# OutputPort: names an output wire and points to its driving node id + width.
+OutputPort = Type (OutputPort name nodeId width).
+
+# Circuit = { nodes : List Node, regs : List RegSpec, outputs : List OutputPort }
+# Diagnostic: structured validation / export error.
+Diagnostic = Type (Diagnostic where msg).
+
+nodeId : Node -> Int .
+nodeId (NInput id _ _) = id.
+nodeId (NConst id _ _) = id.
+nodeId (NRegOut id _ _ _) = id.
+nodeId (NComb id _ _ _) = id.
+
+nodeWidth : Node -> Int .
+nodeWidth (NInput _ _ w) = w.
+nodeWidth (NConst _ w _) = w.
+nodeWidth (NRegOut _ _ w _) = w.
+nodeWidth (NComb _ _ _ w) = w.
+
+regName : RegSpec -> String .
+regName (RegSpec n _ _ _) = n.
+
+regWidth : RegSpec -> Int .
+regWidth (RegSpec _ w _ _) = w.
+
+regInit : RegSpec -> Int .
+regInit (RegSpec _ _ initV _) = initV.
+
+regNextId : RegSpec -> Int .
+regNextId (RegSpec _ _ _ nid) = nid.
+
+outName : OutputPort -> String .
+outName (OutputPort n _ _) = n.
+
+outNodeId : OutputPort -> Int .
+outNodeId (OutputPort _ id _) = id.
+
+outWidth : OutputPort -> Int .
+outWidth (OutputPort _ _ w) = w.
+
+diagWhere : Diagnostic -> String .
+diagWhere (Diagnostic w _) = w.
+
+diagMsg : Diagnostic -> String .
+diagMsg (Diagnostic _ m) = m.
+
+formatDiag : Diagnostic -> String .
+formatDiag (Diagnostic w m) = "{w}: {m}".

@@ -1,0 +1,171 @@
+# src/sim.fpr -- Deterministic combinational & cycle-based sequential simulator.
+#
+# Each synchronous clock step:
+#   1. Evaluates combinational nodes using current inputs + current register state.
+#   2. Reads outputs (pre-edge / Mealy outputs visible during the cycle).
+#   3. Updates all registers simultaneously on the rising edge (resetting to initVal
+#      when rst == True, otherwise loading each register's nextNodeId).
+
+L = use "std/list".
+Bt = use "bits".
+Ir = use "ir".
+Vl = use "validate".
+
+findNamed : (xs : List (String, Bt.Bits) | measure xs) -> String -> Result Bt.Bits String .
+findNamed xs name = case xs of
+    Nil -> Err "missing value: {name}"
+  | (k, v) :: rest -> if k == name then Ok v else findNamed rest name.
+
+findVal : (env : List (Int, Bt.Bits) | measure env) -> Int -> Result Bt.Bits String .
+findVal env id = case env of
+    Nil -> Err "missing node value: {id}"
+  | (k, v) :: rest -> if k == id then Ok v else findVal rest id.
+
+evalArgs : List (Int, Bt.Bits) -> (args : List Int | measure args) -> Result (List Bt.Bits) String .
+evalArgs env args = case args of
+    Nil -> Ok Nil
+  | a :: rest ->
+      case findVal env a of
+          Err e -> Err e
+        | Ok v ->
+            (case evalArgs env rest of
+                Err e -> Err e
+              | Ok vs -> Ok (v :: vs)).
+
+evalOp : Ir.Op -> List Bt.Bits -> Result Bt.Bits String .
+evalOp op vals = case op of
+    Ir.OpNot -> (case vals of a :: Nil -> Ok (Bt.bNot a) | _ -> Err "OpNot arity")
+  | Ir.OpAnd -> (case vals of a :: b :: Nil -> Ok (Bt.bAnd a b) | _ -> Err "OpAnd arity")
+  | Ir.OpOr  -> (case vals of a :: b :: Nil -> Ok (Bt.bOr a b) | _ -> Err "OpOr arity")
+  | Ir.OpXor -> (case vals of a :: b :: Nil -> Ok (Bt.bXor a b) | _ -> Err "OpXor arity")
+  | Ir.OpAdd -> (case vals of a :: b :: Nil -> Ok (Bt.bAdd a b) | _ -> Err "OpAdd arity")
+  | Ir.OpSub -> (case vals of a :: b :: Nil -> Ok (Bt.bSub a b) | _ -> Err "OpSub arity")
+  | Ir.OpMul -> (case vals of a :: b :: Nil -> Ok (Bt.bMul a b) | _ -> Err "OpMul arity")
+  | Ir.OpEq  -> (case vals of a :: b :: Nil -> Ok (Bt.bEq a b) | _ -> Err "OpEq arity")
+  | Ir.OpUlt -> (case vals of a :: b :: Nil -> Ok (Bt.bUlt a b) | _ -> Err "OpUlt arity")
+  | Ir.OpShl -> (case vals of a :: b :: Nil -> Ok (Bt.bShl a b) | _ -> Err "OpShl arity")
+  | Ir.OpShr -> (case vals of a :: b :: Nil -> Ok (Bt.bShr a b) | _ -> Err "OpShr arity")
+  | Ir.OpMux -> (case vals of sel :: t :: f :: Nil -> Ok (if Bt.toBool sel then t else f) | _ -> Err "OpMux arity")
+  | Ir.OpSlice hi lo -> (case vals of a :: Nil -> Ok (Bt.bSlice hi lo a) | _ -> Err "OpSlice arity")
+  | Ir.OpConcat -> (case vals of a :: b :: Nil -> Ok (Bt.bConcat a b) | _ -> Err "OpConcat arity")
+  | Ir.OpZext toW -> (case vals of a :: Nil -> Ok (Bt.bZext toW a) | _ -> Err "OpZext arity")
+  | Ir.OpSext toW -> (case vals of a :: Nil -> Ok (Bt.bSext toW a) | _ -> Err "OpSext arity")
+  | Ir.OpTrunc toW -> (case vals of a :: Nil -> Ok (Bt.bTrunc toW a) | _ -> Err "OpTrunc arity").
+
+evalNodes : List (String, Bt.Bits) -> List (String, Bt.Bits) -> (nodes : List Ir.Node | measure nodes) -> List (Int, Bt.Bits) -> Result (List (Int, Bt.Bits)) String .
+evalNodes ins regState nodes env = case nodes of
+    Nil -> Ok env
+  | n :: rest ->
+      case evalOneNode ins regState env n of
+          Err e -> Err e
+        | Ok v -> evalNodes ins regState rest ((Ir.nodeId n, v) :: env).
+
+evalOneNode : List (String, Bt.Bits) -> List (String, Bt.Bits) -> List (Int, Bt.Bits) -> Ir.Node -> Result Bt.Bits String .
+evalOneNode ins regState env n = case n of
+    Ir.NInput _ name w ->
+      (case findNamed ins name of
+          Err e -> Err e
+        | Ok bv ->
+            if Bt.widthOf bv != w
+              then Err "input {name}: expected {w} bits, got {Bt.widthOf bv}"
+              else Ok bv)
+  | Ir.NConst _ w v -> Ok (Bt.mk w v)
+  | Ir.NRegOut _ name w initV ->
+      (case findNamed regState name of
+          Err _ -> Ok (Bt.mk w initV)
+        | Ok bv -> Ok bv)
+  | Ir.NComb _ op args _ ->
+      (case evalArgs env args of
+          Err e -> Err e
+        | Ok vals -> evalOp op vals).
+
+collectOutputs : List (Int, Bt.Bits) -> (outs : List Ir.OutputPort | measure outs) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
+collectOutputs env outs acc = case outs of
+    Nil -> Ok (L.reverse acc)
+  | Ir.OutputPort name nid _ :: rest ->
+      case findVal env nid of
+          Err e -> Err e
+        | Ok v -> collectOutputs env rest ((name, v) :: acc).
+
+initRegs : (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) .
+initRegs regs = case regs of
+    Nil -> Nil
+  | Ir.RegSpec name w initV _ :: rest -> (name, Bt.mk w initV) :: initRegs rest.
+
+nextRegs : Bool -> List (Int, Bt.Bits) -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
+nextRegs rst env regs acc = case regs of
+    Nil -> Ok (L.reverse acc)
+  | Ir.RegSpec name w initV nextId :: rest ->
+      if rst
+        then nextRegs rst env rest ((name, Bt.mk w initV) :: acc)
+        else
+          case findVal env nextId of
+              Err e -> Err e
+            | Ok v -> nextRegs rst env rest ((name, v) :: acc).
+
+# ---- Public combinational API ----------------------------------------------------------
+
+evalCircuit : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
+evalCircuit c inputs =
+  case Vl.validate c of
+      Err ds -> Err (strJoin "; " (List.map Ir.formatDiag ds))
+    | Ok vc ->
+        case evalNodes inputs (initRegs vc.regs) vc.nodes Nil of
+            Err e -> Err e
+          | Ok env -> collectOutputs env vc.outputs Nil.
+
+getOutput : String -> (outs : List (String, Bt.Bits) | measure outs) -> Result Bt.Bits String .
+getOutput name outs = findNamed outs name.
+
+# ---- Public sequential cycle-based API -------------------------------------------------
+
+initState : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result (List (String, Bt.Bits)) String .
+initState c =
+  case Vl.validate c of
+      Err ds -> Err (strJoin "; " (List.map Ir.formatDiag ds))
+    | Ok vc -> Ok (initRegs vc.regs).
+
+# Advance one synchronous clock cycle. Returns (nextRegState, cycleOutputs).
+step : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Bool -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
+step c rst inputs st =
+  case evalNodes inputs st c.nodes Nil of
+      Err e -> Err e
+    | Ok env ->
+        (case collectOutputs env c.outputs Nil of
+            Err e -> Err e
+          | Ok outs ->
+              (case nextRegs rst env c.regs Nil of
+                  Err e -> Err e
+                | Ok st2 -> Ok (st2, outs))).
+
+# Run a multi-cycle stimulus list [(rst, inputs), ...] and return per-cycle outputs.
+runCycles : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (Bool, List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .
+runCycles c stim =
+  case initState c of
+      Err e -> Err e
+    | Ok st0 -> runCyclesGo c st0 stim Nil.
+
+runCyclesGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List (List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .
+runCyclesGo c st stim acc = case stim of
+    Nil -> Ok (L.reverse acc)
+  | (rst, ins) :: rest ->
+      case step c rst ins st of
+          Err e -> Err e
+        | Ok (st2, outs) -> runCyclesGo c st2 rest (outs :: acc).
+
+# Run a multi-cycle stimulus list and capture full cycle snapshots (for VCD export).
+runTrace : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (Bool, List (String, Bt.Bits)) -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
+runTrace c stim =
+  case initState c of
+      Err e -> Err e
+    | Ok st0 -> runTraceGo c 0 st0 stim Nil.
+
+runTraceGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Int -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) } -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
+runTraceGo c cyc st stim acc = case stim of
+    Nil -> Ok (L.reverse acc)
+  | (rst, ins) :: rest ->
+      case step c rst ins st of
+          Err e -> Err e
+        | Ok (st2, outs) ->
+            row = { cycle = cyc, rst = rst, inputs = ins, regs = st, outputs = outs };
+            runTraceGo c (cyc + 1) st2 rest (row :: acc).

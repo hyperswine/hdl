@@ -1,0 +1,17 @@
+# examples/uart.fpr -- Synchronous 8N1 UART transmitter (clkDiv = 2 for fast sim).
+
+H = use "../hdl".
+Uart = use "../components/uart".
+
+circuitOf clkDiv =
+  start = H.inputBool "start";
+  data = H.inputBits "data" 8;
+  u = Uart.uartTx "tx" clkDiv start data;
+  H.elaborateSeq u.regs [("tx", u.tx), ("busy", u.busy)].
+
+circuit = circuitOf 2.
+
+main =
+  case H.emitVerilog "uart_tx" circuit of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

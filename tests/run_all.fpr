@@ -1,0 +1,298 @@
+# tests/run_all.fpr -- Milestones 1, 2 & 3 test suite for the FP-RISC HDL library.
+#
+# Run with:
+#   fpr run tests/run_all.fpr
+#   (or via `sol project.sol test`)
+
+Test = use "std/test".
+Res = use "std/result".
+Str = use "std/string".
+L = use "std/list".
+H = use "../hdl".
+Bt = use "../src/bits".
+Ir = use "../src/ir".
+Dec = use "../components/decoder".
+Alu = use "../components/alu".
+Mem = use "../components/memory".
+FA = use "../examples/fulladder".
+RA = use "../examples/rippleadder".
+CT = use "../examples/counter".
+SR = use "../examples/shiftreg".
+TL = use "../examples/trafficlight".
+AL = use "../examples/alu".
+PW = use "../examples/pwm".
+UA = use "../examples/uart".
+
+# ---- Milestone 1: Exhaustive 1-bit full adder (8/8) ------------------------------------
+
+checkFA : (i : Int | measure (8 - i)) -> Bool .
+checkFA i | i >= 8 = True.
+checkFA i =
+  a = band i 1;
+  b = band (BITSHIFTR i 1) 1;
+  cin = band (BITSHIFTR i 2) 1;
+  wantSum = band (a + b + cin) 1;
+  wantCout = BITSHIFTR (a + b + cin) 1;
+  res = H.evalCircuit FA.circuit [("a", H.bits 1 a), ("b", H.bits 1 b), ("cin", H.bits 1 cin)];
+  ok = case res of
+      Err _ -> False
+    | Ok outs ->
+        (case (H.getOutput "sum" outs, H.getOutput "cout" outs) of
+            (Ok s, Ok co) -> H.bitsValue s == wantSum and H.bitsValue co == wantCout
+          | _ -> False);
+  ok and checkFA (i + 1).
+
+# ---- Milestone 1: Exhaustive 4-bit ripple-carry adder (512/512) ------------------------
+
+checkRA4 : _ -> (i : Int | measure (512 - i)) -> Bool .
+checkRA4 c i | i >= 512 = True.
+checkRA4 c i =
+  a = band i 15;
+  b = band (BITSHIFTR i 4) 15;
+  cin = band (BITSHIFTR i 8) 1;
+  tot = a + b + cin;
+  wantSum = band tot 15;
+  wantCout = BITSHIFTR tot 4;
+  res = H.evalCircuit c [("a", H.bits 4 a), ("b", H.bits 4 b), ("cin", H.bits 1 cin)];
+  ok = case res of
+      Err _ -> False
+    | Ok outs ->
+        (case (H.getOutput "sum" outs, H.getOutput "cout" outs) of
+            (Ok s, Ok co) -> H.bitsValue s == wantSum and H.bitsValue co == wantCout
+          | _ -> False);
+  ok and checkRA4 c (i + 1).
+
+checkPrimitives =
+  a = H.inputBits "a" 8;
+  b = H.inputBits "b" 8;
+  sel = H.inputBool "sel";
+  sum = H.add a b;
+  diff = H.sub a b;
+  picked = H.mux sel sum diff;
+  hi = H.slice 7 4 picked;
+  lo = H.slice 3 0 picked;
+  swapped = H.concat lo hi;
+  wide = H.zext 12 swapped;
+  c = H.elaborate [("picked", picked), ("swapped", swapped), ("wide", wide)];
+  r1 = H.evalCircuit c [("a", H.bits 8 18), ("b", H.bits 8 5), ("sel", H.bitsBool True)];
+  r2 = H.evalCircuit c [("a", H.bits 8 18), ("b", H.bits 8 5), ("sel", H.bitsBool False)];
+  ok1 = case r1 of
+      Ok outs -> (case (H.getOutput "picked" outs, H.getOutput "swapped" outs, H.getOutput "wide" outs) of
+          (Ok p, Ok sw, Ok wd) -> H.bitsValue p == 23 and H.bitsValue sw == 113 and H.bitsValue wd == 113 and H.bitsWidth wd == 12
+        | _ -> False)
+    | Err _ -> False;
+  ok2 = case r2 of
+      Ok outs -> (case H.getOutput "picked" outs of Ok p -> H.bitsValue p == 13 | Err _ -> False)
+    | Err _ -> False;
+  ok1 and ok2.
+
+# ---- Milestone 2: Sequential simulation helpers ----------------------------------------
+
+extractInt : String -> List (List (String, Bt.Bits)) -> List Int .
+extractInt name rows = List.map (fn outs ->
+  case H.getOutput name outs of Ok b -> H.bitsValue b | Err _ -> 0 - 1) rows.
+
+repeatItem : (n : Int | measure n) -> a -> List a .
+repeatItem n x | n <= 0 = Nil.
+repeatItem n x = x :: repeatItem (n - 1) x.
+
+sumList : (xs : List Int | measure xs) -> Int .
+sumList xs = case xs of Nil -> 0 | x :: rest -> x + sumList rest.
+
+checkCounter =
+  en1 = [("en", H.bitsBool True)];
+  en0 = [("en", H.bitsBool False)];
+  stim = [(False, en1), (False, en1), (False, en0), (False, en1), (True, en1), (False, en1), (False, en1)];
+  case H.runCycles CT.circuit stim of
+      Err _ -> False
+    | Ok rows -> extractInt "count" rows == [0, 1, 2, 2, 3, 0, 1].
+
+checkShiftReg =
+  s1 b = [("shift", H.bitsBool True), ("din", H.bitsBool b)];
+  s0 = [("shift", H.bitsBool False), ("din", H.bitsBool False)];
+  stim = [(False, s1 True), (False, s1 False), (False, s1 True), (False, s1 True), (False, s0), (True, s0), (False, s0)];
+  case H.runCycles SR.circuit stim of
+      Err _ -> False
+    | Ok rows -> extractInt "q" rows == [0, 1, 2, 5, 11, 11, 0].
+
+checkTrafficLight =
+  stim = repeatItem 8 (False, Nil);
+  case H.runCycles TL.circuit stim of
+      Err _ -> False
+    | Ok rows -> extractInt "state_out" rows == [0, 0, 0, 1, 2, 2, 0, 0].
+
+checkVcd =
+  en1 = [("en", H.bitsBool True)];
+  stim = [(False, en1), (False, en1), (True, en1), (False, en1)];
+  case H.runTrace CT.circuit stim of
+      Err _ -> False
+    | Ok rows ->
+        vcd = H.emitVcd "counter_8" CT.circuit rows;
+        Str.contains "$timescale 1ns $end" vcd
+          and Str.contains "$scope module counter_8 $end" vcd
+          and Str.contains "$var wire 1 ! clk $end" vcd
+          and Str.contains "$dumpvars" vcd
+          and Str.contains "#30" vcd.
+
+# ---- Milestone 3: Reusable component checks --------------------------------------------
+
+checkDecoder =
+  sel = H.inputBits "sel" 2;
+  oh = Dec.oneHotDecode 2 sel;
+  xs = [H.inputBits "x0" 8, H.inputBits "x1" 8, H.inputBits "x2" 8, H.inputBits "x3" 8];
+  tr = Dec.treeReduce H.add (H.constBits 8 0) xs;
+  c = H.elaborate [("oh", oh), ("sum", tr)];
+  res = H.evalCircuit c [("sel", H.bits 2 2), ("x0", H.bits 8 10), ("x1", H.bits 8 20), ("x2", H.bits 8 30), ("x3", H.bits 8 40)];
+  case res of
+      Err _ -> False
+    | Ok outs ->
+        (case (H.getOutput "oh" outs, H.getOutput "sum" outs) of
+            (Ok o, Ok s) -> H.bitsValue o == 4 and H.bitsWidth o == 4 and H.bitsValue s == 100
+          | _ -> False).
+
+aluCheckOne op a b wantR wantZ wantN =
+  res = H.evalCircuit AL.circuit [("op", H.bits 3 op), ("a", H.bits 8 a), ("b", H.bits 8 b)];
+  case res of
+      Err _ -> False
+    | Ok outs ->
+        (case (H.getOutput "result" outs, H.getOutput "zero" outs, H.getOutput "neg" outs) of
+            (Ok r, Ok z, Ok n) -> H.bitsValue r == wantR and H.bitsValue z == wantZ and H.bitsValue n == wantN
+          | _ -> False).
+
+checkAlu =
+  aluCheckOne Alu.opAdd 10 25 35 0 0
+    and aluCheckOne Alu.opSub 10 10 0 1 0
+    and aluCheckOne Alu.opSub 5 10 251 0 1
+    and aluCheckOne Alu.opAnd 240 170 160 0 1
+    and aluCheckOne Alu.opOr  240 15  255 0 1
+    and aluCheckOne Alu.opXor 255 170 85 0 0
+    and aluCheckOne Alu.opShl 3 2 12 0 0
+    and aluCheckOne Alu.opShr 160 3 20 0 0
+    and aluCheckOne Alu.opUlt 5 10 1 0 0
+    and aluCheckOne Alu.opUlt 10 5 0 1 0.
+
+checkPwmDuty d wantHigh =
+  stim = repeatItem 16 (False, [("duty", H.bits 4 d)]);
+  case H.runCycles PW.circuit stim of
+      Err _ -> False
+    | Ok rows -> sumList (extractInt "pwm_out" rows) == wantHigh.
+
+checkPwm =
+  checkPwmDuty 0 0 and checkPwmDuty 5 5 and checkPwmDuty 15 15.
+
+checkRegFile =
+  we = H.inputBool "we";
+  wa = H.inputBits "waddr" 2;
+  wd = H.inputBits "wdata" 8;
+  ra = H.inputBits "raddr" 2;
+  rf = Mem.regFile "rf" 4 8 we wa wd ra;
+  c = H.elaborateSeq rf.regs [("rdata", rf.rdata)];
+  # Cycle 0: write 0x42 to slot 1, read slot 1 (0 before edge)
+  # Cycle 1: write 0x99 to slot 3, read slot 1 (0x42)
+  # Cycle 2: we=0, read slot 3 (0x99)
+  # Cycle 3: we=0, read slot 2 (untouched -> 0)
+  stim = [
+    (False, [("we", H.bitsBool True),  ("waddr", H.bits 2 1), ("wdata", H.bits 8 66),  ("raddr", H.bits 2 1)]),
+    (False, [("we", H.bitsBool True),  ("waddr", H.bits 2 3), ("wdata", H.bits 8 153), ("raddr", H.bits 2 1)]),
+    (False, [("we", H.bitsBool False), ("waddr", H.bits 2 0), ("wdata", H.bits 8 0),   ("raddr", H.bits 2 3)]),
+    (False, [("we", H.bitsBool False), ("waddr", H.bits 2 0), ("wdata", H.bits 8 0),   ("raddr", H.bits 2 2)])
+  ];
+  case H.runCycles c stim of
+      Err _ -> False
+    | Ok rows -> extractInt "rdata" rows == [0, 66, 153, 0].
+
+checkUartTx =
+  # Transmit 0xA5 (0b10100101) with clkDiv = 2:
+  #   cycle 0: IDLE (tx=1, busy=0), start=1 kicks into START
+  #   cycles 1..2:   START (0, 0)
+  #   cycles 3..4:   bit 0 = 1 (1, 1)
+  #   cycles 5..6:   bit 1 = 0 (0, 0)
+  #   cycles 7..8:   bit 2 = 1 (1, 1)
+  #   cycles 9..10:  bit 3 = 0 (0, 0)
+  #   cycles 11..12: bit 4 = 0 (0, 0)
+  #   cycles 13..14: bit 5 = 1 (1, 1)
+  #   cycles 15..16: bit 6 = 0 (0, 0)
+  #   cycles 17..18: bit 7 = 1 (1, 1)
+  #   cycles 19..20: STOP (1, 1)
+  #   cycle 21:      IDLE (tx=1, busy=0)
+  kick = (False, [("start", H.bitsBool True), ("data", H.bits 8 165)]);
+  idle = (False, [("start", H.bitsBool False), ("data", H.bits 8 0)]);
+  stim = kick :: repeatItem 21 idle;
+  wantTx   = [1,  0,0,  1,1, 0,0, 1,1, 0,0, 0,0, 1,1, 0,0, 1,1,  1,1,  1];
+  wantBusy = [0,  1,1,  1,1, 1,1, 1,1, 1,1, 1,1, 1,1, 1,1, 1,1,  1,1,  0];
+  case H.runCycles UA.circuit stim of
+      Err _ -> False
+    | Ok rows -> extractInt "tx" rows == wantTx and extractInt "busy" rows == wantBusy.
+
+main =
+  # Milestone 1 checks
+  bMask = H.bitsValue (H.bits 4 29) == 13;
+  bSlice = H.bitsValue (Bt.bSlice 5 2 (H.bits 8 172)) == 11;
+  bConcat = H.bitsValue (Bt.bConcat (H.bits 4 10) (H.bits 4 5)) == 165;
+  bSextPos = H.bitsValue (Bt.bSext 8 (H.bits 4 5)) == 5;
+  bSextNeg = H.bitsValue (Bt.bSext 8 (H.bits 4 13)) == 253;
+  bTrunc = H.bitsValue (Bt.bTrunc 3 (H.bits 8 255)) == 7;
+
+  badWidth = H.elaborate [("out", H.add (H.inputBits "x" 4) (H.inputBits "y" 8))];
+  badSlice = H.elaborate [("out", H.slice 9 4 (H.inputBits "x" 8))];
+  badRef = { nodes = [Ir.NComb 0 Ir.OpNot [99] 1], regs = Nil, outputs = [Ir.OutputPort "o" 0 1] };
+
+  badRegW = H.elaborateSeq [H.regDef "r" 4 0 (H.constBits 8 1)] [("o", H.regState "r" 4 0)];
+  badRegInit = H.elaborateSeq [H.regDef "r" 4 99 (H.constBits 4 0)] [("o", H.regState "r" 4 99)];
+  badRegDup = H.elaborateSeq [H.regDef "r" 4 0 (H.constBits 4 0), H.regDef "r" 4 0 (H.constBits 4 1)] [("o", H.regState "r" 4 0)];
+
+  faCirc = FA.circuit;
+  faNodes = List.len faCirc.nodes;
+
+  v1 = H.emitVerilog "full_adder" FA.circuit;
+  v2 = H.emitVerilog "full_adder" FA.circuit;
+  vSame = case (v1, v2) of (Ok s1, Ok s2) -> s1 == s2 and Str.contains "module full_adder" s1 and Str.contains "endmodule" s1 | _ -> False;
+
+  ra4 = RA.circuitOf 4;
+  vRa = H.emitVerilog "ripple_adder_4" ra4;
+
+  vCt = H.emitVerilog "counter_8" CT.circuit;
+  vCtOk = case vCt of
+      Ok s -> Str.contains "input wire clk" s and Str.contains "always @(posedge clk)" s and Str.contains "if (rst)" s
+    | Err _ -> False;
+
+  vTl = H.emitVerilog "traffic_light" TL.circuit;
+  vAlu = H.emitVerilog "alu_8" AL.circuit;
+  vPwm = H.emitVerilog "pwm_4" PW.circuit;
+  vUart = H.emitVerilog "uart_tx" UA.circuit;
+
+  Test.run [
+    Test.that "bits: width masking (4-bit 29 -> 13)" bMask,
+    Test.that "bits: slice [5:2] of 0xAC == 0xB" bSlice,
+    Test.that "bits: concat 0xA ++ 0x5 == 0xA5" bConcat,
+    Test.that "bits: sign-extend positive 4-bit -> 8-bit" bSextPos,
+    Test.that "bits: sign-extend negative 4-bit (0xD -> 0xFD)" bSextNeg,
+    Test.that "bits: truncate 8-bit -> 3-bit" bTrunc,
+    Test.that "validate: accepts valid fullAdder circuit" (Res.isOk (H.validate FA.circuit)),
+    Test.that "validate: rejects width mismatch in add" (Res.isErr (H.validate badWidth)),
+    Test.that "validate: rejects out-of-bounds slice" (Res.isErr (H.validate badSlice)),
+    Test.that "validate: rejects undefined/cyclic node ref" (Res.isErr (H.validate badRef)),
+    Test.that "validate: rejects register next-state width mismatch" (Res.isErr (H.validate badRegW)),
+    Test.that "validate: rejects register init value out of range" (Res.isErr (H.validate badRegInit)),
+    Test.that "validate: rejects duplicate register name" (Res.isErr (H.validate badRegDup)),
+    Test.that "elaborate: deduplicates shared xor(a, b) in fullAdder (8 nodes)" (faNodes == 8),
+    Test.that "sim: fullAdder exhaustive 8/8 truth table" (checkFA 0),
+    Test.that "sim: 4-bit rippleAdder exhaustive 512/512 combinations" (checkRA4 ra4 0),
+    Test.that "sim: mux/add/sub/slice/concat/zext primitives" checkPrimitives,
+    Test.that "sim: 8-bit Mealy counter (en, hold, sync reset)" checkCounter,
+    Test.that "sim: 4-bit Mealy shift register (1,0,1,1 -> 11, hold, reset)" checkShiftReg,
+    Test.that "sim: 3-state traffic light FSM (G,G,G,Y,R,R,G,G)" checkTrafficLight,
+    Test.that "comp: oneHotDecode & balanced treeReduce" checkDecoder,
+    Test.that "comp: 8-bit ALU (all 8 opcodes + zero/neg flags)" checkAlu,
+    Test.that "comp: 4-bit PWM duty cycle (0/16, 5/16, 15/16)" checkPwm,
+    Test.that "comp: 4x8 synchronous register file read/write/isolation" checkRegFile,
+    Test.that "comp: 8N1 UART TX full 10-bit frame (0xA5, clkDiv=2)" checkUartTx,
+    Test.that "verilog: deterministic full_adder emission" vSame,
+    Test.that "verilog: valid ripple_adder_4 emission" (Res.isOk vRa),
+    Test.that "verilog: synchronous counter_8 with posedge clk & rst" vCtOk,
+    Test.that "verilog: valid traffic_light FSM emission" (Res.isOk vTl),
+    Test.that "verilog: valid alu_8 emission" (Res.isOk vAlu),
+    Test.that "verilog: valid pwm_4 emission" (Res.isOk vPwm),
+    Test.that "verilog: valid uart_tx emission" (Res.isOk vUart),
+    Test.that "vcd: exports valid IEEE 1364 waveform trace" checkVcd
+  ].

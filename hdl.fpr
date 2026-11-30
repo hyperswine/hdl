@@ -1,0 +1,76 @@
+# hdl.fpr -- Public entry point for the FP-RISC HDL library (Milestones 1 & 2).
+#
+#   H = use "hdl".
+#   c = H.elaborate [("sum", s), ("cout", co)].
+#   H.emitVerilog "full_adder" c
+
+Bt = use "src/bits".
+Ir = use "src/ir".
+Sg = use "src/signal".
+El = use "src/elaborate".
+Vl = use "src/validate".
+Sm = use "src/sim".
+Vg = use "src/verilog".
+Vc = use "src/vcd".
+
+# ---- Bits ------------------------------------------------------------------------------
+bits = Bt.mk.
+bitsBool = Bt.fromBool.
+bitsToBool = Bt.toBool.
+bitsWidth = Bt.widthOf.
+bitsValue = Bt.valueOf.
+bitsZero = Bt.zero.
+bitsOnes = Bt.ones.
+
+# ---- Signals, primitives & sequential abstractions -------------------------------------
+sigWidth = Sg.sigWidth.
+inputBool = Sg.inputBool.
+inputBits = Sg.inputBits.
+input32 = Sg.input32.
+constBool = Sg.constBool.
+constBits = Sg.constBits.
+const32 = Sg.const32.
+regState = Sg.regState.
+regDef = Sg.regDef.
+regWithEn = Sg.regWithEn.
+mealy = Sg.mealy.
+
+andGate = Sg.andGate.
+orGate = Sg.orGate.
+xorGate = Sg.xorGate.
+notGate = Sg.notGate.
+bitAnd = Sg.bitAnd.
+bitOr = Sg.bitOr.
+bitXor = Sg.bitXor.
+bitNot = Sg.bitNot.
+
+add = Sg.add.
+sub = Sg.sub.
+mul = Sg.mul.
+eq = Sg.eq.
+ult = Sg.ult.
+shl = Sg.shl.
+shr = Sg.shr.
+mux = Sg.mux.
+
+slice = Sg.slice.
+bit = Sg.bit.
+concat = Sg.concat.
+zext = Sg.zext.
+sext = Sg.sext.
+trunc = Sg.trunc.
+serialReduce = Sg.serialReduce.
+
+# ---- Elaboration, validation, simulation & export --------------------------------------
+elaborate = El.elaborate.
+elaborateSeq = El.elaborateSeq.
+validate = Vl.validate.
+evalCircuit = Sm.evalCircuit.
+getOutput = Sm.getOutput.
+initState = Sm.initState.
+step = Sm.step.
+runCycles = Sm.runCycles.
+runTrace = Sm.runTrace.
+emitVerilog = Vg.emitVerilog.
+emitVcd = Vc.emitVcd.
+formatDiag = Ir.formatDiag.

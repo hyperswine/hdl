@@ -1,0 +1,39 @@
+# components/alu.fpr -- Parameterised W-bit combinational ALU.
+#
+# 3-bit opcode table:
+#   0 = ADD  (a + b)
+#   1 = SUB  (a - b)
+#   2 = AND  (a & b)
+#   3 = OR   (a | b)
+#   4 = XOR  (a ^ b)
+#   5 = SHL  (a << b)
+#   6 = SHR  (a >> b)
+#   7 = ULT  (zero-extended 1 if a < b else 0)
+#
+# Returns { result, zero, neg }.
+
+H = use "../hdl".
+Dec = use "decoder".
+
+opAdd = 0.
+opSub = 1.
+opAnd = 2.
+opOr  = 3.
+opXor = 4.
+opShl = 5.
+opShr = 6.
+opUlt = 7.
+
+alu w op a b =
+  rAdd = H.add a b;
+  rSub = H.sub a b;
+  rAnd = H.bitAnd a b;
+  rOr  = H.bitOr a b;
+  rXor = H.bitXor a b;
+  rShl = H.shl a b;
+  rShr = H.shr a b;
+  rUlt = H.zext w (H.ult a b);
+  res = Dec.muxList 3 op (H.constBits w 0) [rAdd, rSub, rAnd, rOr, rXor, rShl, rShr, rUlt];
+  zero = H.eq res (H.constBits w 0);
+  neg = H.bit (w - 1) res;
+  { result = res, zero = zero, neg = neg }.

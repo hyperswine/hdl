@@ -1,0 +1,112 @@
+# src/bits.fpr -- Arbitrary-width bit vectors (widths 1..60 in v1).
+#
+# A Bits value pairs an explicit bit width with its non-negative masked bit pattern.
+# Implicit widening, narrowing, and signedness conversions are prohibited.
+
+Bits = Type (Bits width value).
+
+# bit mask of width w: (1 << w) - 1, clamped to 1..60
+mask : Int -> Int .
+mask w | w <= 0 = 0.
+mask w | w >= 60 = BITSHIFTL 1 60 - 1.
+mask w = BITSHIFTL 1 w - 1.
+
+# construct a bit vector of width w from integer v (low w bits)
+mk : Int -> Int -> Bits .
+mk w v = Bits w (band v (mask w)).
+
+fromBool : Bool -> Bits .
+fromBool True = Bits 1 1.
+fromBool False = Bits 1 0.
+
+toBool : Bits -> Bool .
+toBool (Bits w v) = band v 1 == 1.
+
+widthOf : Bits -> Int .
+widthOf (Bits w v) = w.
+
+valueOf : Bits -> Int .
+valueOf (Bits w v) = v.
+
+zero : Int -> Bits .
+zero w = Bits w 0.
+
+ones : Int -> Bits .
+ones w = Bits w (mask w).
+
+# check whether a non-negative constant v fits in w bits
+fits : Int -> Int -> Bool .
+fits w v = w >= 1 and w <= 60 and v >= 0 and v <= mask w.
+
+# ---- bitwise & arithmetic ops (same-width operands) ------------------------------------
+
+bAnd : Bits -> Bits -> Bits .
+bAnd (Bits w a) (Bits _ b) = Bits w (band (band a b) (mask w)).
+
+bOr : Bits -> Bits -> Bits .
+bOr (Bits w a) (Bits _ b) = Bits w (band (bor a b) (mask w)).
+
+bXor : Bits -> Bits -> Bits .
+bXor (Bits w a) (Bits _ b) = Bits w (band (bxor a b) (mask w)).
+
+bNot : Bits -> Bits .
+bNot (Bits w a) = Bits w (bxor (band a (mask w)) (mask w)).
+
+bAdd : Bits -> Bits -> Bits .
+bAdd (Bits w a) (Bits _ b) = Bits w (band (a + b) (mask w)).
+
+bSub : Bits -> Bits -> Bits .
+bSub (Bits w a) (Bits _ b) = Bits w (band (a - b + mask w + 1) (mask w)).
+
+bMul : Bits -> Bits -> Bits .
+bMul (Bits w a) (Bits _ b) = Bits w (band (a * b) (mask w)).
+
+bEq : Bits -> Bits -> Bits .
+bEq (Bits wa a) (Bits wb b) = fromBool (wa == wb and a == b).
+
+bUlt : Bits -> Bits -> Bits .
+bUlt (Bits _ a) (Bits _ b) = fromBool (a < b).
+
+bShl : Bits -> Bits -> Bits .
+bShl (Bits w a) (Bits _ sh) =
+  if sh >= w then Bits w 0
+  else Bits w (band (BITSHIFTL a sh) (mask w)).
+
+bShr : Bits -> Bits -> Bits .
+bShr (Bits w a) (Bits _ sh) =
+  if sh >= w then Bits w 0
+  else Bits w (band (BITSHIFTR a sh) (mask w)).
+
+# ---- bit selection, slicing, concatenation, explicit extension & truncation ------------
+
+# slice hi lo (inclusive, Verilog-style [hi:lo]): width is (hi - lo + 1)
+bSlice : Int -> Int -> Bits -> Bits .
+bSlice hi lo (Bits _ a) =
+  nw = hi - lo + 1;
+  Bits nw (band (BITSHIFTR a lo) (mask nw)).
+
+bBit : Int -> Bits -> Bits .
+bBit idx b = bSlice idx idx b.
+
+# concat hiBits loBits: hiBits placed in upper bits, loBits in lower bits
+bConcat : Bits -> Bits -> Bits .
+bConcat (Bits wh vh) (Bits wl vl) =
+  nw = wh + wl;
+  Bits nw (band (bor (BITSHIFTL vh wl) (band vl (mask wl))) (mask nw)).
+
+# zero-extend to target width nw (nw >= w)
+bZext : Int -> Bits -> Bits .
+bZext nw (Bits w v) = Bits nw (band v (mask w)).
+
+# sign-extend to target width nw (nw >= w)
+bSext : Int -> Bits -> Bits .
+bSext nw (Bits w v) =
+  signBit = band (BITSHIFTR v (w - 1)) 1;
+  if signBit == 0 then Bits nw (band v (mask w))
+  else
+    upper = bxor (mask nw) (mask w);
+    Bits nw (bor (band v (mask w)) upper).
+
+# truncate to target width nw (1 <= nw <= w)
+bTrunc : Int -> Bits -> Bits .
+bTrunc nw (Bits _ v) = Bits nw (band v (mask nw)).

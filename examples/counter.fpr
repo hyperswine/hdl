@@ -1,0 +1,17 @@
+# examples/counter.fpr -- 8-bit synchronous counter with enable, built via H.mealy.
+
+H = use "../hdl".
+
+circuit =
+  en = H.inputBool "en";
+  (countOut, countReg) = H.mealy "count" 8 0
+    (fn st enable ->
+      next = H.mux enable (H.add st (H.constBits 8 1)) st;
+      (next, st))
+    en;
+  H.elaborateSeq [countReg] [("count", countOut)].
+
+main =
+  case H.emitVerilog "counter_8" circuit of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

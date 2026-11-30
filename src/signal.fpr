@@ -1,0 +1,157 @@
+# src/signal.fpr -- Combinational and sequential Signal AST & hardware primitives.
+#
+# A Signal describes a hardware expression constructed during elaboration.
+# Feedback is introduced exclusively via explicit named registers and `mealy`.
+
+Ir = use "ir".
+
+# Expr: pure hardware expression tree (elaborated into a deduplicated graph)
+Expr = Type (
+    EInput name width
+  | EConst width value
+  | ERegState name width initVal
+  | EComb op args width
+).
+
+# Signal wraps an Expr with its explicit bit width.
+Signal = Type (Signal width expr).
+
+# RegDef binds a named synchronous register to its next-state Signal.
+RegDef = Type (RegDef name width initVal nextSig).
+
+sigWidth : Signal -> Int .
+sigWidth (Signal w _) = w.
+
+sigExpr : Signal -> Expr .
+sigExpr (Signal _ e) = e.
+
+# ---- inputs, constants, and register state handles -------------------------------------
+
+inputBool : String -> Signal .
+inputBool name = Signal 1 (EInput name 1).
+
+inputBits : String -> Int -> Signal .
+inputBits name w = Signal w (EInput name w).
+
+input32 : String -> Signal .
+input32 name = Signal 32 (EInput name 32).
+
+constBool : Bool -> Signal .
+constBool True = Signal 1 (EConst 1 1).
+constBool False = Signal 1 (EConst 1 0).
+
+constBits : Int -> Int -> Signal .
+constBits w v = Signal w (EConst w v).
+
+const32 : Int -> Signal .
+const32 v = Signal 32 (EConst 32 v).
+
+regState : String -> Int -> Int -> Signal .
+regState name w initVal = Signal w (ERegState name w initVal).
+
+regDef : String -> Int -> Int -> Signal -> RegDef .
+regDef name w initVal nextSig = RegDef name w initVal nextSig.
+
+# Register with synchronous enable: holds current value when en == 0.
+regWithEn : String -> Int -> Int -> Signal -> Signal -> RegDef .
+regWithEn name w initVal en nextSig =
+  st = regState name w initVal;
+  RegDef name w initVal (mux en nextSig st).
+
+# Mealy state-transition abstraction:
+#   stepFn : stateSig -> inputSig -> (nextStateSig, outputSig)
+# Returns (outputSig, RegDef) ready to pass to elaborateSeq.
+mealy : String -> Int -> Int -> (Signal -> Signal -> (Signal, Signal)) -> Signal -> (Signal, RegDef) .
+mealy name w initVal stepFn inp =
+  st = regState name w initVal;
+  (nextSt, outSig) = stepFn st inp;
+  (outSig, RegDef name w initVal nextSt).
+
+# ---- combinational gates & bitwise operations ------------------------------------------
+
+comb1 : Ir.Op -> Int -> Signal -> Signal .
+comb1 op w (Signal _ ea) = Signal w (EComb op [ea] w).
+
+comb2 : Ir.Op -> Int -> Signal -> Signal -> Signal .
+comb2 op w (Signal _ ea) (Signal _ eb) = Signal w (EComb op [ea, eb] w).
+
+comb3 : Ir.Op -> Int -> Signal -> Signal -> Signal -> Signal .
+comb3 op w (Signal _ ea) (Signal _ eb) (Signal _ ec) = Signal w (EComb op [ea, eb, ec] w).
+
+andGate : Signal -> Signal -> Signal .
+andGate a b = comb2 Ir.OpAnd (sigWidth a) a b.
+
+orGate : Signal -> Signal -> Signal .
+orGate a b = comb2 Ir.OpOr (sigWidth a) a b.
+
+xorGate : Signal -> Signal -> Signal .
+xorGate a b = comb2 Ir.OpXor (sigWidth a) a b.
+
+notGate : Signal -> Signal .
+notGate a = comb1 Ir.OpNot (sigWidth a) a.
+
+bitAnd : Signal -> Signal -> Signal .
+bitAnd a b = andGate a b.
+
+bitOr : Signal -> Signal -> Signal .
+bitOr a b = orGate a b.
+
+bitXor : Signal -> Signal -> Signal .
+bitXor a b = xorGate a b.
+
+bitNot : Signal -> Signal .
+bitNot a = notGate a.
+
+# ---- arithmetic, comparisons, shifts & mux ---------------------------------------------
+
+add : Signal -> Signal -> Signal .
+add a b = comb2 Ir.OpAdd (sigWidth a) a b.
+
+sub : Signal -> Signal -> Signal .
+sub a b = comb2 Ir.OpSub (sigWidth a) a b.
+
+mul : Signal -> Signal -> Signal .
+mul a b = comb2 Ir.OpMul (sigWidth a) a b.
+
+eq : Signal -> Signal -> Signal .
+eq a b = comb2 Ir.OpEq 1 a b.
+
+ult : Signal -> Signal -> Signal .
+ult a b = comb2 Ir.OpUlt 1 a b.
+
+shl : Signal -> Signal -> Signal .
+shl a b = comb2 Ir.OpShl (sigWidth a) a b.
+
+shr : Signal -> Signal -> Signal .
+shr a b = comb2 Ir.OpShr (sigWidth a) a b.
+
+# mux sel whenTrue whenFalse
+mux : Signal -> Signal -> Signal -> Signal .
+mux sel t f = comb3 Ir.OpMux (sigWidth t) sel t f.
+
+# ---- slicing, bit selection, concatenation & explicit width conversions ----------------
+
+slice : Int -> Int -> Signal -> Signal .
+slice hi lo a = comb1 (Ir.OpSlice hi lo) (hi - lo + 1) a.
+
+bit : Int -> Signal -> Signal .
+bit idx a = slice idx idx a.
+
+concat : Signal -> Signal -> Signal .
+concat hi lo = comb2 Ir.OpConcat (sigWidth hi + sigWidth lo) hi lo.
+
+zext : Int -> Signal -> Signal .
+zext nw a = comb1 (Ir.OpZext nw) nw a.
+
+sext : Int -> Signal -> Signal .
+sext nw a = comb1 (Ir.OpSext nw) nw a.
+
+trunc : Int -> Signal -> Signal .
+trunc nw a = comb1 (Ir.OpTrunc nw) nw a.
+
+# ---- structural combinators (elaboration-time topology selection) ----------------------
+
+serialReduce : (Signal -> Signal -> Signal) -> Signal -> (xs : List Signal | measure xs) -> Signal .
+serialReduce op z xs = case xs of
+    Nil -> z
+  | x :: rest -> serialReduce op (op z x) rest.

@@ -1,0 +1,155 @@
+# src/verilog.fpr -- Deterministic, synthesizable Verilog-2001 backend.
+#
+# Validates the Circuit first, then emits a clean Verilog module:
+#   - Pure combinational circuits omit clk/rst.
+#   - Sequential circuits add `input wire clk`, `input wire rst` (active-high
+#     synchronous reset), `reg` declarations, and a single `always @(posedge clk)` block.
+
+L = use "std/list".
+Ir = use "ir".
+Vl = use "validate".
+
+widthDecl : Int -> String .
+widthDecl 1 = "".
+widthDecl w = "[{w - 1}:0] ".
+
+wireName : Int -> String .
+wireName id = "w_{id}".
+
+regSym : String -> String .
+regSym name = "r_{name}".
+
+exprOf : (nodes : List Ir.Node | measure nodes) -> Int -> String .
+exprOf nodes id = case nodes of
+    Nil -> wireName id
+  | n :: rest ->
+      if Ir.nodeId n == id
+        then case n of
+            Ir.NInput _ name _ -> name
+          | Ir.NRegOut _ name _ _ -> regSym name
+          | _ -> wireName id
+        else exprOf rest id.
+
+widthOfNode : (nodes : List Ir.Node | measure nodes) -> Int -> Int .
+widthOfNode nodes id = case nodes of
+    Nil -> 1
+  | n :: rest -> if Ir.nodeId n == id then Ir.nodeWidth n else widthOfNode rest id.
+
+inputDecls : (nodes : List Ir.Node | measure nodes) -> List String .
+inputDecls nodes = case nodes of
+    Nil -> Nil
+  | Ir.NInput _ name w :: rest -> "    input wire {widthDecl w}{name}" :: inputDecls rest
+  | _ :: rest -> inputDecls rest.
+
+outputDecls : (outs : List Ir.OutputPort | measure outs) -> List String .
+outputDecls outs = case outs of
+    Nil -> Nil
+  | Ir.OutputPort name _ w :: rest -> "    output wire {widthDecl w}{name}" :: outputDecls rest.
+
+regDecls : (regs : List Ir.RegSpec | measure regs) -> List String .
+regDecls regs = case regs of
+    Nil -> Nil
+  | Ir.RegSpec name w _ _ :: rest -> "    reg {widthDecl w}{regSym name};" :: regDecls rest.
+
+emitBody : List Ir.Node -> (rem : List Ir.Node | measure rem) -> List String .
+emitBody all rem = case rem of
+    Nil -> Nil
+  | n :: rest -> case n of
+      Ir.NInput _ _ _ -> emitBody all rest
+    | Ir.NRegOut _ _ _ _ -> emitBody all rest
+    | Ir.NConst id w v ->
+        "    wire {widthDecl w}{wireName id} = {w}'d{v};" :: emitBody all rest
+    | Ir.NComb id op args w ->
+        rhs = emitOp all op args w;
+        "    wire {widthDecl w}{wireName id} = {rhs};" :: emitBody all rest.
+
+emitOp : List Ir.Node -> Ir.Op -> List Int -> Int -> String .
+emitOp all op args w = case op of
+    Ir.OpNot -> (case args of a :: Nil -> "~({exprOf all a})" | _ -> "1'b0")
+  | Ir.OpAnd -> (case args of a :: b :: Nil -> "({exprOf all a} & {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpOr  -> (case args of a :: b :: Nil -> "({exprOf all a} | {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpXor -> (case args of a :: b :: Nil -> "({exprOf all a} ^ {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpAdd -> (case args of a :: b :: Nil -> "({exprOf all a} + {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpSub -> (case args of a :: b :: Nil -> "({exprOf all a} - {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpMul -> (case args of a :: b :: Nil -> "({exprOf all a} * {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpEq  -> (case args of a :: b :: Nil -> "({exprOf all a} == {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpUlt -> (case args of a :: b :: Nil -> "({exprOf all a} < {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpShl -> (case args of a :: b :: Nil -> "({exprOf all a} << {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpShr -> (case args of a :: b :: Nil -> "({exprOf all a} >> {exprOf all b})" | _ -> "1'b0")
+  | Ir.OpMux -> (case args of s :: t :: f :: Nil -> "({exprOf all s} ? {exprOf all t} : {exprOf all f})" | _ -> "1'b0")
+  | Ir.OpSlice hi lo -> (case args of
+      a :: Nil ->
+        if hi == lo
+          then (if widthOfNode all a == 1 then exprOf all a else "{exprOf all a}[{hi}]")
+          else "{exprOf all a}[{hi}:{lo}]"
+    | _ -> "1'b0")
+  | Ir.OpConcat -> (case args of
+      a :: b :: Nil ->
+        lb = chr 123; rb = chr 125;
+        "{lb}{exprOf all a}, {exprOf all b}{rb}"
+    | _ -> "1'b0")
+  | Ir.OpZext toW -> (case args of
+      a :: Nil ->
+        wa = widthOfNode all a;
+        if toW == wa then exprOf all a
+        else
+          lb = chr 123; rb = chr 125;
+          "{lb}{toW - wa}'d0, {exprOf all a}{rb}"
+    | _ -> "1'b0")
+  | Ir.OpSext toW -> (case args of
+      a :: Nil ->
+        wa = widthOfNode all a;
+        if toW == wa then exprOf all a
+        else
+          lb = chr 123; rb = chr 125;
+          signBit = if wa == 1 then exprOf all a else "{exprOf all a}[{wa - 1}]";
+          "{lb}{lb}{toW - wa}{lb}{signBit}{rb}{rb}, {exprOf all a}{rb}"
+    | _ -> "1'b0")
+  | Ir.OpTrunc toW -> (case args of
+      a :: Nil ->
+        if toW == 1
+          then (if widthOfNode all a == 1 then exprOf all a else "{exprOf all a}[0]")
+          else "{exprOf all a}[{toW - 1}:0]"
+    | _ -> "1'b0").
+
+emitResetLines : (regs : List Ir.RegSpec | measure regs) -> List String .
+emitResetLines regs = case regs of
+    Nil -> Nil
+  | Ir.RegSpec name w initV _ :: rest ->
+      "            {regSym name} <= {w}'d{initV};" :: emitResetLines rest.
+
+emitNextLines : List Ir.Node -> (regs : List Ir.RegSpec | measure regs) -> List String .
+emitNextLines all regs = case regs of
+    Nil -> Nil
+  | Ir.RegSpec name _ _ nextId :: rest ->
+      "            {regSym name} <= {exprOf all nextId};" :: emitNextLines all rest.
+
+emitAlwaysBlock : List Ir.Node -> List Ir.RegSpec -> String .
+emitAlwaysBlock _ Nil = "".
+emitAlwaysBlock all regs =
+  rstLines = strJoin "\n" (emitResetLines regs);
+  nxtLines = strJoin "\n" (emitNextLines all regs);
+  "\n    always @(posedge clk) begin\n        if (rst) begin\n{rstLines}\n        end else begin\n{nxtLines}\n        end\n    end\n".
+
+emitAssigns : List Ir.Node -> (outs : List Ir.OutputPort | measure outs) -> List String .
+emitAssigns all outs = case outs of
+    Nil -> Nil
+  | Ir.OutputPort name nid _ :: rest ->
+      "    assign {name} = {exprOf all nid};" :: emitAssigns all rest.
+
+emitVerilog : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result String (List Ir.Diagnostic) .
+emitVerilog modName c =
+  case Vl.validate c of
+      Err ds -> Err ds
+    | Ok vc ->
+        hasSeq = List.len vc.regs > 0;
+        clkPorts = if hasSeq then ["    input wire clk", "    input wire rst"] else Nil;
+        ports = clkPorts + inputDecls vc.nodes + outputDecls vc.outputs;
+        portBlock = strJoin ",\n" ports;
+        regLines = regDecls vc.regs;
+        regBlock = if List.len regLines == 0 then "" else "\n" + strJoin "\n" regLines + "\n";
+        bodyLines = emitBody vc.nodes vc.nodes;
+        bodyBlock = if List.len bodyLines == 0 then "" else "\n" + strJoin "\n" bodyLines + "\n";
+        alwaysBlock = emitAlwaysBlock vc.nodes vc.regs;
+        assignBlock = strJoin "\n" (emitAssigns vc.nodes vc.outputs);
+        Ok ("module {modName} (\n{portBlock}\n);\n{regBlock}{bodyBlock}{alwaysBlock}\n{assignBlock}\n\nendmodule\n").

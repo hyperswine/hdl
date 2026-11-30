@@ -1,0 +1,15 @@
+# components/pwm.fpr -- Parameterised W-bit synchronous PWM generator.
+#
+# Free-running W-bit counter (0 .. 2^W - 1). Output `out` is high whenever
+# `counter < duty`, giving duty / 2^W duty cycle cleanly without glitches.
+
+H = use "../hdl".
+
+pwm name w duty =
+  (outSig, cntReg) = H.mealy name w 0
+    (fn cnt d ->
+      next = H.add cnt (H.constBits w 1);
+      high = H.ult cnt d;
+      (next, high))
+    duty;
+  { out = outSig, reg = cntReg }.

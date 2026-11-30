@@ -1,0 +1,29 @@
+# components/memory.fpr -- Parameterised synchronous register file.
+#
+# Instantiates `depth` named W-bit registers ("{name}_0" .. "{name}_{depth-1}")
+# with synchronous write (when `we == 1`) and combinational read at `raddr`.
+
+H = use "../hdl".
+Dec = use "decoder".
+
+addrWidth : Int -> Int .
+addrWidth depth = awGo 16 depth 1.
+awGo : (fuel : Int | measure fuel) -> Int -> Int -> Int .
+awGo fuel d w | fuel <= 0 = w.
+awGo fuel d w = if BITSHIFTL 1 w >= d then w else awGo (fuel - 1) d (w + 1).
+
+regFile name depth w we waddr wdata raddr =
+  aw = addrWidth depth;
+  (regs, stateSigs) = buildSlots name aw w we waddr wdata 0 depth;
+  rdata = Dec.muxList aw raddr (H.constBits w 0) stateSigs;
+  { rdata = rdata, regs = regs }.
+
+buildSlots : String -> Int -> Int -> _ -> _ -> _ -> (i : Int | measure (depth - i)) -> (depth : Int) -> (List _, List _) .
+buildSlots name aw w we waddr wdata i depth | i >= depth = (Nil, Nil).
+buildSlots name aw w we waddr wdata i depth =
+  slotName = "{name}_{i}";
+  st = H.regState slotName w 0;
+  slotWe = H.andGate we (H.eq waddr (H.constBits aw i));
+  rdef = H.regWithEn slotName w 0 slotWe wdata;
+  (restRegs, restSigs) = buildSlots name aw w we waddr wdata (i + 1) depth;
+  (rdef :: restRegs, st :: restSigs).

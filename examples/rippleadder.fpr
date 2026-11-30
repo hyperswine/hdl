@@ -1,0 +1,31 @@
+# examples/rippleadder.fpr -- Parameterised N-bit ripple-carry adder.
+#
+# Demonstrates elaboration-time circuit generation in ordinary FP-RISC:
+# the bit width n is a plain Int that unrolls n 1-bit full adders at
+# elaboration time into a single flat, validated Circuit graph.
+
+H = use "../hdl".
+FA = use "fulladder".
+
+rippleGo : (i : Int | measure (n - i)) -> (n : Int) -> _ -> _ -> _ -> _ .
+rippleGo i n a b cin =
+  r = FA.fullAdder (H.bit i a) (H.bit i b) cin;
+  if i + 1 >= n
+    then (r.sum, r.cout)
+    else
+      (hiSum, finalCarry) = rippleGo (i + 1) n a b r.cout;
+      (H.concat hiSum r.sum, finalCarry).
+
+rippleAdder n a b cin = rippleGo 0 n a b cin.
+
+circuitOf n =
+  a = H.inputBits "a" n;
+  b = H.inputBits "b" n;
+  cin = H.inputBool "cin";
+  (s, co) = rippleAdder n a b cin;
+  H.elaborate [("sum", s), ("cout", co)].
+
+main =
+  case H.emitVerilog "ripple_adder_4" (circuitOf 4) of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

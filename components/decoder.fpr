@@ -1,0 +1,46 @@
+# components/decoder.fpr -- Decoders, N-to-1 multiplexers, and balanced tree reduction.
+
+H = use "../hdl".
+
+# oneHotDecode n sel: converts an n-bit binary index (n >= 1) to a (2^n)-bit one-hot vector.
+# Bit i is 1 iff sel == i.
+oneHotDecode : Int -> _ -> _ .
+oneHotDecode n sel =
+  total = BITSHIFTL 1 n;
+  oneHotGo n (total - 1) sel.
+
+oneHotGo : Int -> (i : Int | measure i) -> _ -> _ .
+oneHotGo n i sel | i <= 0 = H.eq sel (H.constBits n 0).
+oneHotGo n i sel =
+  bitI = H.eq sel (H.constBits n i);
+  H.concat bitI (oneHotGo n (i - 1) sel).
+
+# muxList selW idx defaultSig items: select item i when idx == i (falls back to defaultSig).
+muxList : Int -> _ -> _ -> (items : List _ | measure items) -> _ .
+muxList selW idx def items = muxListGo selW 0 idx def items.
+
+muxListGo : Int -> Int -> _ -> _ -> (items : List _ | measure items) -> _ .
+muxListGo selW i idx def items = case items of
+    Nil -> def
+  | x :: rest ->
+      H.mux (H.eq idx (H.constBits selW i)) x (muxListGo selW (i + 1) idx def rest).
+
+# treeReduce op identity xs: balanced binary reduction tree (O(log N) combinational depth).
+treeReduce : (_ -> _ -> _) -> _ -> List _ -> _ .
+treeReduce op z xs = case xs of
+    Nil -> z
+  | x :: Nil -> x
+  | _ -> treeReduceFuel (List.len xs + 1) op z xs.
+
+treeReduceFuel : (fuel : Int | measure fuel) -> (_ -> _ -> _) -> _ -> List _ -> _ .
+treeReduceFuel fuel op z xs | fuel <= 0 = z.
+treeReduceFuel fuel op z xs = case xs of
+    Nil -> z
+  | x :: Nil -> x
+  | _ -> treeReduceFuel (fuel - 1) op z (pairLayer op xs).
+
+pairLayer : (_ -> _ -> _) -> (xs : List _ | measure xs) -> List _ .
+pairLayer op xs = case xs of
+    Nil -> Nil
+  | x :: Nil -> [x]
+  | a :: b :: rest -> op a b :: pairLayer op rest.

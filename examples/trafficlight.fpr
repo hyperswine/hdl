@@ -1,0 +1,47 @@
+# examples/trafficlight.fpr -- 3-state synchronous traffic-light FSM.
+#
+# States (2-bit encoding):
+#   0 = Green  (holds 3 cycles: timer 0, 1, 2 -> transitions to Yellow)
+#   1 = Yellow (holds 1 cycle:  timer 0       -> transitions to Red)
+#   2 = Red    (holds 2 cycles: timer 0, 1    -> transitions to Green)
+
+H = use "../hdl".
+
+stGreen  = H.constBits 2 0.
+stYellow = H.constBits 2 1.
+stRed    = H.constBits 2 2.
+
+circuit =
+  st = H.regState "state" 2 0;
+  tm = H.regState "timer" 2 0;
+
+  isG = H.eq st stGreen;
+  isY = H.eq st stYellow;
+  isR = H.eq st stRed;
+
+  doneG = H.andGate isG (H.eq tm (H.constBits 2 2));
+  doneY = isY;
+  doneR = H.andGate isR (H.eq tm (H.constBits 2 1));
+  advance = H.orGate (H.orGate doneG doneY) doneR;
+
+  nextState =
+    H.mux doneG stYellow
+      (H.mux doneY stRed
+        (H.mux doneR stGreen st));
+
+  nextTimer = H.mux advance (H.constBits 2 0) (H.add tm (H.constBits 2 1));
+
+  stateReg = H.regDef "state" 2 0 nextState;
+  timerReg = H.regDef "timer" 2 0 nextTimer;
+
+  H.elaborateSeq [stateReg, timerReg] [
+    ("green", isG),
+    ("yellow", isY),
+    ("red", isR),
+    ("state_out", st)
+  ].
+
+main =
+  case H.emitVerilog "traffic_light" circuit of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

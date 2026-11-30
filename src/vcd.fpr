@@ -1,0 +1,103 @@
+# src/vcd.fpr -- IEEE 1364 Value Change Dump (VCD) waveform exporter.
+#
+# Exports a simulation trace from `Sim.runTrace` to a standard `.vcd` string
+# compatible with GTKWave, Surfer, and other waveform viewers.
+
+L = use "std/list".
+Bt = use "bits".
+Ir = use "ir".
+
+# Generate compact ASCII VCD identifier codes ("!", "\"", "#", ..., "~", "!!", ...).
+vcdId : Int -> String .
+vcdId idx =
+  if idx < 93
+    then chr (33 + idx)
+    else strcat (chr (33 + idx / 93)) (chr (33 + idx % 93)).
+
+# Format an integer v as an exact w-bit binary string (MSB first).
+toBin : (w : Int | measure w) -> Int -> String .
+toBin w v | w <= 0 = "".
+toBin w v =
+  b = band (BITSHIFTR v (w - 1)) 1;
+  strcat (if b == 1 then "1" else "0") (toBin (w - 1) v).
+
+formatVal : String -> Bt.Bits -> String .
+formatVal sym (Bt.Bits 1 v) = "{band v 1}{sym}".
+formatVal sym (Bt.Bits w v) = "b{toBin w v} {sym}".
+
+# Collect all signals (name, width) in deterministic order:
+#   clk (1), rst (1), inputs..., regs..., outputs...
+collectInputs : (nodes : List Ir.Node | measure nodes) -> List (String, Int) .
+collectInputs nodes = case nodes of
+    Nil -> Nil
+  | Ir.NInput _ name w :: rest -> (name, w) :: collectInputs rest
+  | _ :: rest -> collectInputs rest.
+
+collectRegs : (regs : List Ir.RegSpec | measure regs) -> List (String, Int) .
+collectRegs regs = case regs of
+    Nil -> Nil
+  | Ir.RegSpec name w _ _ :: rest -> (name, w) :: collectRegs rest.
+
+collectOuts : (outs : List Ir.OutputPort | measure outs) -> List (String, Int) .
+collectOuts outs = case outs of
+    Nil -> Nil
+  | Ir.OutputPort name _ w :: rest -> (name, w) :: collectOuts rest.
+
+assignIds : Int -> (sigs : List (String, Int) | measure sigs) -> List (String, Int, String) .
+assignIds i sigs = case sigs of
+    Nil -> Nil
+  | (name, w) :: rest -> (name, w, vcdId i) :: assignIds (i + 1) rest.
+
+varDecls : (sigs : List (String, Int, String) | measure sigs) -> List String .
+varDecls sigs = case sigs of
+    Nil -> Nil
+  | (name, w, sym) :: rest -> "$var wire {w} {sym} {name} $end" :: varDecls rest.
+
+lookupBits : (xs : List (String, Bt.Bits) | measure xs) -> String -> Int -> Bt.Bits .
+lookupBits xs name w = case xs of
+    Nil -> Bt.zero w
+  | (k, v) :: rest -> if k == name then v else lookupBits rest name w.
+
+dumpNamed : (sigs : List (String, Int, String) | measure sigs) -> List (String, Bt.Bits) -> List String .
+dumpNamed sigs vals = case sigs of
+    Nil -> Nil
+  | (name, w, sym) :: rest -> formatVal sym (lookupBits vals name w) :: dumpNamed rest vals.
+
+emitCycles : List (String, Int, String) -> List (String, Int, String) -> List (String, Int, String) -> (rows : List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) } | measure rows) -> List String .
+emitCycles inSigs regSigs outSigs rows = case rows of
+    Nil -> Nil
+  | row :: rest ->
+      tLow = row.cycle * 10;
+      tHigh = tLow + 5;
+      rstBit = if row.rst then "1\"" else "0\"";
+      lines = dumpNamed inSigs row.inputs + dumpNamed regSigs row.regs + dumpNamed outSigs row.outputs;
+      body = strJoin "\n" lines;
+      t0Block = if row.cycle == 0
+        then "#0\n$dumpvars\n0!\n{rstBit}\n{body}\n$end\n#{tHigh}\n1!"
+        else "#{tLow}\n0!\n{rstBit}\n{body}\n#{tHigh}\n1!";
+      t0Block :: emitCycles inSigs regSigs outSigs rest.
+
+# Emit a complete VCD waveform string for a module and its simulation trace.
+emitVcd : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) } -> String .
+emitVcd modName c rows =
+  ins = collectInputs c.nodes;
+  rgs = collectRegs c.regs;
+  outs = collectOuts c.outputs;
+  inSigs = assignIds 2 ins;
+  n1 = 2 + List.len ins;
+  regSigs = assignIds n1 rgs;
+  n2 = n1 + List.len rgs;
+  outSigs = assignIds n2 outs;
+  allVars = [
+    "$var wire 1 ! clk $end",
+    "$var wire 1 \" rst $end"
+  ] + varDecls inSigs + varDecls regSigs + varDecls outSigs;
+  header = strJoin "\n" [
+    "$timescale 1ns $end",
+    "$scope module {modName} $end",
+    strJoin "\n" allVars,
+    "$upscope $end",
+    "$enddefinitions $end"
+  ];
+  body = strJoin "\n" (emitCycles inSigs regSigs outSigs rows);
+  "{header}\n{body}\n".
