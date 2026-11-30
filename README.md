@@ -88,3 +88,7 @@ visually confirmed that the six onboard LEDs counted in the expected binary patt
 | uart | LED0 shows TX and LED1 shows busy as the transmitter repeats 0x55 at visible speed. |
 | rv32cpu | Register x1 accumulates the sum from 5 down to 1 and stops at 15. |
 | blinky_tn20k | Six LEDs count in binary, advancing about every 0.155 seconds. |
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
