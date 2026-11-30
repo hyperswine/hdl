@@ -2,23 +2,27 @@
 # project.sol -- Top-level Sol workflow for the FP-RISC HDL bundle.
 #
 # Usage:
-#   sol project.sol test
-#   sol project.sol build examples/counter.fpr [build/counter.v]
-#   sol project.sol verify
-#   sol project.sol synthesise [examples/blinky_tn20k.fpr blinky_tn20k constraints/tangnano20k.cst]
-#   sol project.sol flash [build/blinky_tn20k.fs]
+#   fpr sol project.sol test
+#   fpr sol project.sol build examples/counter.fpr [build/counter.v]
+#   fpr sol project.sol verify
+#   fpr sol project.sol synthesise [examples/uart_hello_tn20k.fpr]
+#   fpr sol project.sol load [build/uart_hello_tn20k.fs]
+#   fpr sol project.sol flash [build/uart_hello_tn20k.fs]
 
 unsafe program.
 
 C = use "sol/lib/project".
 
 >! case args Unit of
-    ["test"] -> _ = C.live ["sol", "tools/test.sol"]; Unit
-  | ["verify"] -> _ = C.live ["sol", "tools/verify.sol"]; Unit
-  | ["build", src] -> _ = C.live ["sol", "tools/build.sol", src]; Unit
-  | ["build", src, dst] -> _ = C.live ["sol", "tools/build.sol", src, dst]; Unit
-  | ["synthesise"] -> _ = C.live ["sol", "tools/synthesise.sol"]; Unit
-  | ["synthesise", src, top, cst] -> _ = C.live ["sol", "tools/synthesise.sol", src, top, cst]; Unit
-  | ["flash"] -> _ = C.live ["sol", "tools/flash.sol"]; Unit
-  | ["flash", fs] -> _ = C.live ["sol", "tools/flash.sol", fs]; Unit
-  | _ -> print "Usage: sol project.sol test | build <example.fpr> [out.v] | verify | synthesise | flash".
+    ["test"] -> _ = C.live ["fpr", "sol", "tools/test.sol"]; Unit
+  | ["verify"] -> _ = C.live ["fpr", "sol", "tools/verify.sol"]; Unit
+  | ["build", src] -> _ = C.live ["fpr", "sol", "tools/build.sol", src]; Unit
+  | ["build", src, dst] -> _ = C.live ["fpr", "sol", "tools/build.sol", src, dst]; Unit
+  | ["synthesise"] -> _ = C.live ["fpr", "sol", "tools/synthesise.sol"]; Unit
+  | ["synthesise", src] -> _ = C.live ["fpr", "sol", "tools/synthesise.sol", src]; Unit
+  | ["synthesise", src, top, cst] -> _ = C.live ["fpr", "sol", "tools/synthesise.sol", src, top, cst]; Unit
+  | ["load"] -> _ = C.live ["fpr", "sol", "tools/flash.sol"]; Unit
+  | ["load", fs] -> _ = C.live ["fpr", "sol", "tools/flash.sol", fs]; Unit
+  | ["flash"] -> _ = C.live ["fpr", "sol", "tools/flash.sol", "--flash", "build/blinky_tn20k.fs"]; Unit
+  | ["flash", fs] -> _ = C.live ["fpr", "sol", "tools/flash.sol", "--flash", fs]; Unit
+  | _ -> print "Usage: fpr sol project.sol test | build <example.fpr> [out.v] | verify | synthesise [<example.fpr>] | load [<bit.fs>] | flash [<bit.fs>]".

@@ -1,8 +1,8 @@
-# hdl — Source-Only Embedded HDL Library for FP-RISC (`v1.0.0`)
+# hdl — Source-Only Embedded HDL Library for FP-RISC (`v0.1.1`)
 
 A pure, source-only embedded hardware description language for describing, validating, optimising, simulating, and exporting digital circuits in FP-RISC, following `fprisc/docs/2026-11-30-HDL-BUNDLE-PROPOSAL.md`.
 
-## Status: All 5 Milestones Complete (`v1.0.0`)
+## Status: All 5 Milestones Complete (`v0.1.1`)
 
 - **Core (`src/`, `hdl.fpr`)**:
   - `src/bits.fpr` — arbitrary-width bit vectors (`1..60` bits) with explicit masking, slicing, concatenation, zero/sign extension, truncation, bitwise, and arithmetic operations.
@@ -27,10 +27,37 @@ A pure, source-only embedded hardware description language for describing, valid
   - `fulladder.fpr`, `rippleadder.fpr`, `counter.fpr`, `shiftreg.fpr`, `trafficlight.fpr`, `alu.fpr`, `pwm.fpr`, `uart.fpr`, `blinky_tn20k.fpr`, `rv32cpu.fpr`.
   - `constraints/tangnano20k.cst` — pin constraints for Sipeed Tang Nano 20K.
 - **Sol Workflow (`project.sol`, `tools/`)**:
-  - `sol project.sol test` — runs the 40-check `std/test` suite (`tests/run_all.fpr`).
+  - `sol project.sol test` — runs the core `std/test` suite (`tests/run_all.fpr`).
   - `sol project.sol build examples/rv32cpu.fpr` — emits Verilog into `build/rv32cpu.v`.
   - `sol project.sol verify` — emits Verilog for all 10 examples and cross-checks with `iverilog` and `yosys` when installed.
   - `sol project.sol synthesise` / `sol project.sol flash` — Tang Nano 20K bitstream synthesis and flashing.
+
+## Composing stateful components
+
+Combinational components compose through ordinary functions and records. A full adder returns its sum and carry as signals. A pipelined reduction also returns its latency so callers can align other signals with its result. The same principle applies to feedback: a component should expose the current values its caller needs and own the names, widths and reset values of its registers.
+
+Declare a register once with `H.register`. Its `current` field is a signal that can feed any number of expressions. Calling `bindNext` produces the register definition for `elaborateSeq`. Both operations construct immutable circuit descriptions during elaboration. The circuit updates its registers together on the clock edge.
+
+```haskell
+counter en =
+  count = H.register "count" 8 0;
+  incremented = H.add count.current (H.constBits 8 1);
+  next = H.mux en incremented count.current;
+  H.elaborateSeq [count.bindNext next] [("count", count.current)].
+```
+
+The RV32 core uses one register file for operand reads, writeback and debug outputs. In the excerpt below, `rf.read` takes a hardware address signal and builds a multiplexer. `rf.slot` takes an elaboration-time integer and exposes a fixed slot directly. `rf.write` supplies the write port and returns the bank's register definitions. Slot zero is hardwired when the last argument to `declareRegFile` is `True`.
+
+```haskell
+rf = Mem.declareRegFile "{name}_x" 8 32 True;
+aVal = rf.read rs1;
+bReg = rf.read rs2;
+# Compute wbEn and wbData using the operands and instruction.
+regs = pcReg.bindNext nextPc :: rf.write wbEn rd wbData;
+{ pc = pcReg.current, x1 = rf.slot 1, x2 = rf.slot 2, regs = regs }.
+```
+
+Supply one definition for each referenced register when assembling the circuit. Validation reports missing or duplicate definitions and width mismatches. Instance names still identify registers within the circuit, so give independent instances distinct names. Existing callers can continue to use `regState`, `regDef`, `mealy` and the one-call register-file constructors.
 
 ## Run an example on the Tang Nano 20K
 

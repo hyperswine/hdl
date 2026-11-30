@@ -15,7 +15,7 @@ Vc = use "src/vcd".
 Nl = use "src/netlist".
 Op = use "src/optimise".
 
-bundleVersion = "1.0.0".
+bundleVersion = "0.1.1".
 
 # ---- Bits ------------------------------------------------------------------------------
 bits = Bt.mk.
@@ -34,6 +34,7 @@ input32 = Sg.input32.
 constBool = Sg.constBool.
 constBits = Sg.constBits.
 const32 = Sg.const32.
+register = Sg.register.
 regState = Sg.regState.
 regDef = Sg.regDef.
 regWithEn = Sg.regWithEn.

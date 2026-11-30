@@ -52,6 +52,11 @@ regState name w initVal = Signal w (ERegState name w initVal).
 regDef : String -> Int -> Int -> Signal -> RegDef .
 regDef name w initVal nextSig = RegDef name w initVal nextSig.
 
+# A register declaration owns the identity shared by its read port and next-state definition.
+register : String -> Int -> Int -> { current : Signal, bindNext : Signal -> RegDef } .
+register name w initVal =
+  { current = regState name w initVal, bindNext = regDef name w initVal }.
+
 # Register with synchronous enable: holds current value when en == 0.
 regWithEn : String -> Int -> Int -> Signal -> Signal -> RegDef .
 regWithEn name w initVal en nextSig =

@@ -1,0 +1,121 @@
+# boards/tangnano20k.fpr -- Declarative board support for Sipeed Tang Nano 20K
+# (Gowin GW2AR-LV18QN88C8/I7, GW2A-18C family, 27 MHz onboard oscillator).
+#
+# Provides:
+#   - Board constants (`device`, `family`, `clkHz`, `baudDiv`)
+#   - Ergonomic pin/polarity helpers (`ledsActiveLow`, `btnS2`, `uartRx`)
+#   - Automatic `.cst` pin-constraint generation directly from a Circuit IR
+#     (`emitCst`, `emitBundle`) so constraints never drift from top-level ports.
+
+H = use "../hdl".
+Ir = use "../src/ir".
+
+device = "GW2AR-LV18QN88C8/I7".
+family = "GW2A-18C".
+clkHz = 27000000.
+
+# Clock divider for a given UART baud rate at 27 MHz (e.g. baudDiv 115200 == 234).
+baudDiv : Int -> Int .
+baudDiv baud = clkHz / baud.
+
+# ---- Hardware signal helpers -----------------------------------------------------------
+
+# The 6 onboard LEDs (pins 15..20) are active-low; pass logical 1 = ON.
+ledsActiveLow sig6 = H.bitNot sig6.
+
+# Onboard button S2 (pin 87, active-high; S1 on pin 88 is wired to `rst`).
+btnS2 = H.inputBool "btn_s2".
+
+# Onboard BL616 USB-UART RX pin (pin 70).
+uartRx = H.inputBool "uart_rx".
+
+# ---- Pin constraint table & automatic .cst emitter -------------------------------------
+
+singlePin : String -> Int -> String -> String .
+singlePin portName pin attrs =
+  "IO_LOC \"{portName}\" {pin};\nIO_PORT \"{portName}\" {attrs};".
+
+ledBusCst : String .
+ledBusCst = strJoin "\n" [
+  singlePin "led[0]" 15 "IO_TYPE=LVCMOS33 DRIVE=8",
+  singlePin "led[1]" 16 "IO_TYPE=LVCMOS33 DRIVE=8",
+  singlePin "led[2]" 17 "IO_TYPE=LVCMOS33 DRIVE=8",
+  singlePin "led[3]" 18 "IO_TYPE=LVCMOS33 DRIVE=8",
+  singlePin "led[4]" 19 "IO_TYPE=LVCMOS33 DRIVE=8",
+  singlePin "led[5]" 20 "IO_TYPE=LVCMOS33 DRIVE=8"
+].
+
+portConstraint : String -> Int -> Result String String .
+portConstraint name width = case name of
+    "clk"     -> if width == 1 then Ok (singlePin "clk" 4 "PULL_MODE=UP IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'clk' must be 1 bit"
+  | "rst"     -> if width == 1 then Ok (singlePin "rst" 88 "PULL_MODE=DOWN IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'rst' must be 1 bit"
+  | "btn_s1"  -> if width == 1 then Ok (singlePin "btn_s1" 88 "PULL_MODE=DOWN IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'btn_s1' must be 1 bit"
+  | "btn_s2"  -> if width == 1 then Ok (singlePin "btn_s2" 87 "PULL_MODE=DOWN IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'btn_s2' must be 1 bit"
+  | "led"     -> if width == 6 then Ok ledBusCst
+                 else Err "tangnano20k: port 'led' must be 6 bits (got {width})"
+  | "uart_tx" -> if width == 1 then Ok (singlePin "uart_tx" 69 "PULL_MODE=UP IO_TYPE=LVCMOS33 DRIVE=8")
+                 else Err "tangnano20k: port 'uart_tx' must be 1 bit"
+  | "uart_rx" -> if width == 1 then Ok (singlePin "uart_rx" 70 "PULL_MODE=UP IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'uart_rx' must be 1 bit"
+  | "sd_clk"  -> if width == 1 then Ok (singlePin "sd_clk" 83 "PULL_MODE=NONE IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'sd_clk' must be 1 bit"
+  | "sd_cmd"  -> if width == 1 then Ok (singlePin "sd_cmd" 82 "PULL_MODE=NONE IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'sd_cmd' must be 1 bit"
+  | "sd_dat0" -> if width == 1 then Ok (singlePin "sd_dat0" 84 "PULL_MODE=UP IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'sd_dat0' must be 1 bit"
+  | "sd_dat1" -> if width == 1 then Ok (singlePin "sd_dat1" 85 "PULL_MODE=NONE IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'sd_dat1' must be 1 bit"
+  | "sd_dat2" -> if width == 1 then Ok (singlePin "sd_dat2" 80 "PULL_MODE=NONE IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'sd_dat2' must be 1 bit"
+  | "sd_dat3" -> if width == 1 then Ok (singlePin "sd_dat3" 81 "PULL_MODE=NONE IO_TYPE=LVCMOS33")
+                 else Err "tangnano20k: port 'sd_dat3' must be 1 bit"
+  | _         -> Err "tangnano20k: unknown board port '{name}' (width {width})".
+
+L = use "std/list".
+
+collectInputs : (nodes : List Ir.Node | measure nodes) -> List (String, Int) .
+collectInputs nodes = case nodes of
+    Nil -> Nil
+  | Ir.NInput _ nm w :: rest -> (nm, w) :: collectInputs rest
+  | _ :: rest -> collectInputs rest.
+
+collectOutputs outs =
+  List.map (fn o -> (Ir.outName o, Ir.outWidth o)) outs.
+
+emitPorts : (ps : List (String, Int) | measure ps) -> Result (List String) String .
+emitPorts ps = case ps of
+    Nil -> Ok Nil
+  | (nm, w) :: rest ->
+      case portConstraint nm w of
+          Err e -> Err e
+        | Ok line ->
+            case emitPorts rest of
+                Err e -> Err e
+              | Ok ls -> Ok (line :: ls).
+
+# Emit a complete Gowin .cst file containing ONLY the ports used by `circuit`.
+emitCst circuit =
+  seqPorts = case circuit.regs of
+      Nil -> Nil
+    | _ -> [("clk", 1), ("rst", 1)];
+  allPorts = L.append seqPorts (L.append (collectInputs circuit.nodes) (collectOutputs circuit.outputs));
+  case emitPorts allPorts of
+      Err e -> Err e
+    | Ok ls ->
+        header = "// Auto-generated by boards/tangnano20k.fpr ({device})";
+        body = strJoin "\n\n" (header :: ls);
+        Ok "{body}\n".
+
+# Emit a self-contained Verilog + CST bundle that `tools/synthesise.sol` parses automatically.
+emitBundle topName circuit =
+  case H.emitVerilog topName circuit of
+      Err ds -> Err (strJoin "\n" (List.map H.formatDiag ds))
+    | Ok v ->
+        case emitCst circuit of
+            Err e -> Err e
+          | Ok cst -> Ok "=== VERILOG ===\n{v}\n=== CST ===\n{cst}".
+

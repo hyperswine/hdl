@@ -1,0 +1,11 @@
+# Accelerated 24-hour BCD counter. LEDs [5:4] show tens and [3:0] show units.
+H = use "../hdl".
+D = use "led_trace".
+
+advance q =
+  ones = H.slice 3 0 q;
+  tens = H.slice 5 4 q;
+  carry = H.concat (H.add tens (H.constBits 2 1)) (H.constBits 4 0);
+  H.mux (H.eq q (H.constBits 6 35)) (H.constBits 6 0)
+    (H.mux (H.eq ones (H.constBits 4 9)) carry (H.add q (H.constBits 6 1))).
+main = D.emit "bcd_hours_tn20k" advance (fn q -> q).

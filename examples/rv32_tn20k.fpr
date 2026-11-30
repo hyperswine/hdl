@@ -1,0 +1,111 @@
+# examples/rv32_tn20k.fpr -- Pure FP-RISC RV32I soft-core on Tang Nano 20K!
+#
+# Executes real RV32I machine code on the FPGA:
+#   PC  0: ADDI x1, x0, 0       (x1 = 0)
+#   PC  4: ADDI x2, x0, 10      (x2 = 10)
+#   PC  8: ADD  x1, x1, x2      (x1 += x2)
+#   PC 12: ADDI x2, x2, -1      (x2 -= 1)
+#   PC 16: BNE  x2, x0, -8      (if x2 != 0 goto PC 8)
+#   PC 20: BEQ  x0, x0, 0       (halt; x1 == 55 == 0x37)
+#
+# Once halted:
+#   - The 6 onboard LEDs display x1[5:0] (55 = 0b110111).
+#   - UART TX (115200 baud @ 27 MHz, pin 69) dynamically formats the live
+#     hardware register x1[7:0] in hex and streams "RV32I x1=0x37\r\n"
+#     periodically (~1.2 s) or whenever button S2 (pin 87) is pressed.
+
+L = use "std/list".
+H = use "../hdl".
+RV = use "../components/rv32core".
+Uart = use "../components/uart".
+Dec = use "../components/decoder".
+Board = use "../boards/tangnano20k".
+
+sum10Program = [
+  RV.encAddi 1 0 0,
+  RV.encAddi 2 0 10,
+  RV.encAdd  1 1 2,
+  RV.encAddi 2 2 (0 - 1),
+  RV.encBne  2 0 (0 - 8),
+  RV.encBeq  0 0 0
+].
+
+# Convert a 4-bit nibble into its uppercase ASCII hex character ('0'-'9', 'A'-'F').
+nibbleToHex nib4 =
+  isAlpha = H.ult (H.constBits 4 9) nib4;
+  n8 = H.zext 8 nib4;
+  H.mux isAlpha (H.add n8 (H.constBits 8 55)) (H.add n8 (H.constBits 8 48)).
+
+# Parameterised builder: clkDiv=2, pauseBits=4 for fast sim;
+# clkDiv=234 (115200 baud @ 27 MHz), pauseBits=25 (~1.2 s) for Tang Nano 20K.
+circuitOf clkDiv pauseBits =
+  btn = Board.btnS2;
+  core = RV.rv32Core "cpu" sum10Program;
+
+  # Halt detection: program halts at PC == 20
+  halted = H.eq core.pc (H.constBits 32 20);
+
+  # Dynamic hex formatting of hardware register x1[7:0]
+  hiHex = nibbleToHex (H.slice 7 4 core.x1);
+  loHex = nibbleToHex (H.slice 3 0 core.x1);
+
+  # Message: "RV32I x1=0x" + hiHex + loHex + "\r\n" (15 bytes)
+  msgLen = 15;
+  msgSigs = [
+    H.constBits 8 82,   # R
+    H.constBits 8 86,   # V
+    H.constBits 8 51,   # 3
+    H.constBits 8 50,   # 2
+    H.constBits 8 73,   # I
+    H.constBits 8 32,   # ' '
+    H.constBits 8 120,  # x
+    H.constBits 8 49,   # 1
+    H.constBits 8 61,   # =
+    H.constBits 8 48,   # 0
+    H.constBits 8 120,  # x
+    hiHex,
+    loHex,
+    H.constBits 8 13,   # \r
+    H.constBits 8 10    # \n
+  ];
+
+  idx = H.regState "tx_idx" 4 0;
+  pause = H.regState "tx_pause" pauseBits 0;
+
+  sending = H.andGate halted (H.ult idx (H.constBits 4 msgLen));
+  curByte = Dec.muxList 4 idx (H.constBits 8 10) msgSigs;
+
+  u = Uart.uartTx "tx" clkDiv sending curByte;
+  kick = H.andGate sending (H.notGate u.busy);
+
+  pauseMax = H.constBits pauseBits (BITSHIFTL 1 pauseBits - 1);
+  pauseDone = H.eq pause pauseMax;
+  waiting = H.andGate halted (H.notGate sending);
+  retrigger = H.andGate waiting (H.orGate pauseDone btn);
+
+  nextIdx =
+    H.mux retrigger (H.constBits 4 0)
+      (H.mux kick (H.add idx (H.constBits 4 1)) idx);
+
+  nextPause =
+    H.mux (H.orGate (H.notGate waiting) retrigger) (H.constBits pauseBits 0)
+      (H.add pause (H.constBits pauseBits 1));
+
+  ledVal = H.slice 5 0 core.x1;
+  regs =
+    H.regDef "tx_idx" 4 0 nextIdx
+    :: H.regDef "tx_pause" pauseBits 0 nextPause
+    :: L.append core.regs u.regs;
+
+  H.optimise (H.elaborateSeq regs [
+    ("uart_tx", u.tx),
+    ("led", Board.ledsActiveLow ledVal)
+  ]).
+
+circuit = circuitOf (Board.baudDiv 115200) 25.
+
+main =
+  case Board.emitBundle "rv32_tn20k" circuit of
+      Ok out -> print out
+    | Err e -> print "ERROR: {e}".
+

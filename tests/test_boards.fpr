@@ -1,0 +1,105 @@
+# tests/test_boards.fpr -- Tests for boards/tangnano20k.fpr, uart_hello_tn20k, and rv32_tn20k.
+
+Test = use "std/test".
+Res = use "std/result".
+Str = use "std/string".
+L = use "std/list".
+H = use "../hdl".
+Board = use "../boards/tangnano20k".
+UartDemo = use "../examples/uart_hello_tn20k".
+Rv32Demo = use "../examples/rv32_tn20k".
+
+# Decode a list of sampled `uart_tx` booleans (at clkDiv=2 cycles/bit) into ASCII bytes.
+decodeUartBytes : (fuel : Int | measure fuel) -> Int -> List Int -> List Int .
+decodeUartBytes fuel clkDiv bits | fuel <= 0 = Nil.
+decodeUartBytes fuel clkDiv bits = case bits of
+    Nil -> Nil
+  | b :: rest ->
+      if b == 0 then
+        # Start bit found: skip remaining (clkDiv - 1) start cycles, sample 8 data bits
+        afterStart = dropN (clkDiv - 1) rest;
+        case sampleByte clkDiv 8 0 0 afterStart of
+          (byteVal, remBits) -> byteVal :: decodeUartBytes (fuel - 1) clkDiv (dropN clkDiv remBits)
+      else decodeUartBytes (fuel - 1) clkDiv rest.
+
+dropN : Int -> (xs : List Int | measure xs) -> List Int .
+dropN n xs | n <= 0 = xs.
+dropN n xs = case xs of
+    Nil -> Nil
+  | _ :: rest -> dropN (n - 1) rest.
+
+sampleByte : Int -> (rem : Int | measure rem) -> Int -> Int -> List Int -> (Int, List Int) .
+sampleByte clkDiv rem bitIdx acc xs | rem <= 0 = (acc, xs).
+sampleByte clkDiv rem bitIdx acc xs = case xs of
+    Nil -> (acc, Nil)
+  | b :: rest ->
+      acc' = bor acc (BITSHIFTL b bitIdx);
+      sampleByte clkDiv (rem - 1) (bitIdx + 1) acc' (dropN (clkDiv - 1) rest).
+
+makeStim : (n : Int | measure n) -> List (Bool, List (String, _)) .
+makeStim n | n <= 0 = Nil.
+makeStim n = (False, [("btn_s2", H.bitsBool False)]) :: makeStim (n - 1).
+
+extractTx rows = List.map (fn outs ->
+  case H.getOutput "uart_tx" outs of Ok b -> H.bitsValue b | Err _ -> 1) rows.
+
+extractLastLed rows =
+  case L.reverse rows of
+      Nil -> 0
+    | outs :: _ -> (case H.getOutput "led" outs of Ok b -> H.bitsValue b | Err _ -> 0).
+
+tests =
+  # 1. Board CST auto-emission for uart_hello_tn20k
+  uSim = UartDemo.circuitOf 2 4;
+  cstOk = case Board.emitCst uSim of
+      Ok cst ->
+        Str.contains "IO_LOC \"clk\" 4;" cst
+        and Str.contains "IO_LOC \"rst\" 88;" cst
+        and Str.contains "IO_LOC \"btn_s2\" 87;" cst
+        and Str.contains "IO_LOC \"uart_tx\" 69;" cst
+        and Str.contains "IO_LOC \"led[0]\" 15;" cst
+        and not (Str.contains "uart_rx" cst)
+    | Err _ -> False;
+
+  # 2. Unknown board port is rejected cleanly
+  badC = H.elaborate [("unknown_pin", H.constBool True)];
+  badRejected = Res.isErr (Board.emitCst badC);
+
+  # 3. uart_hello_tn20k shifts out "Hello" (72, 101, 108, 108, 111) as first 5 bytes
+  uBytes = case H.runCycles uSim ((True, [("btn_s2", H.bitsBool False)]) :: makeStim 140) of
+      Err _ -> Nil
+    | Ok rows -> decodeUartBytes 200 2 (extractTx rows);
+  uStartsHello = case uBytes of
+      72 :: 101 :: 108 :: 108 :: 111 :: _ -> True
+    | _ -> False;
+
+  # 4. rv32_tn20k executes sum(1..10)=55 (0x37), shows ~55 & 63 = 8 on active-low LEDs,
+  #    and streams "RV32I x1=0x37\r\n" over UART!
+  rSim = Rv32Demo.circuitOf 2 4;
+  rRes = H.runCycles rSim ((True, [("btn_s2", H.bitsBool False)]) :: makeStim 380);
+  rLedOk = case rRes of
+      Err _ -> False
+    | Ok rows -> extractLastLed rows == bxor 55 63;
+  rBytes = case rRes of
+      Err _ -> Nil
+    | Ok rows -> decodeUartBytes 500 2 (extractTx rows);
+  # "RV32I x1=0x37\r\n" = [82,86,51,50,73,32,120,49,61,48,120,51,55,13,10]
+  rExpected = [82, 86, 51, 50, 73, 32, 120, 49, 61, 48, 120, 51, 55, 13, 10];
+  rUartOk = takeN 15 rBytes == rExpected;
+
+  [
+    Test.that "tangnano20k: emitCst emits only used board pins" cstOk,
+    Test.that "tangnano20k: emitCst rejects unknown port names" badRejected,
+    Test.that "uart_hello_tn20k: streams 'Hello...' over 8N1 UART TX" uStartsHello,
+    Test.that "rv32_tn20k: computes sum(1..10)=55 on active-low LEDs" rLedOk,
+    Test.that "rv32_tn20k: formats live x1=0x37 over 8N1 UART TX" rUartOk
+  ].
+
+takeN : Int -> (xs : List Int | measure xs) -> List Int .
+takeN n xs | n <= 0 = Nil.
+takeN n xs = case xs of
+    Nil -> Nil
+  | x :: rest -> x :: takeN (n - 1) rest.
+
+main = Test.run tests.
+

@@ -88,7 +88,8 @@ encNop = encAddi 0 0 0.
 # ---- Single-cycle RV32I-subset core ----------------------------------------------------
 
 rv32Core name progWords =
-  pc = H.regState "{name}_pc" 32 0;
+  pcReg = H.register "{name}_pc" 32 0;
+  pc = pcReg.current;
   # Word-aligned ROM address: pc[5:2] (16-instruction ROM)
   romAddr = H.slice 5 2 pc;
   instr = Mem.rom 4 32 romAddr progWords;
@@ -133,20 +134,14 @@ rv32Core name progWords =
         H.constBits 3 Alu.opAnd   # 7: AND / ANDI
       ]);
 
-  # Placeholders for register file read/write wiring:
-  # We wire regFile2R1W with writeData computed from ALU/LUI results.
-  # Because regFile2R1W reads state registers directly (NRegOut), there is zero cycle!
-  rf0 = Mem.regFile2R1W "{name}_x" 8 32 True (H.constBool False) rd (H.constBits 32 0) rs1 rs2;
-  aVal = rf0.rdata1;
-  bReg = rf0.rdata2;
+  rf = Mem.declareRegFile "{name}_x" 8 32 True;
+  aVal = rf.read rs1;
+  bReg = rf.read rs2;
   bVal = H.mux isOpImm immI bReg;
 
   aluRes = Alu.alu 32 aluOp aVal bVal;
   wbData = H.mux isLui immU aluRes.result;
   wbEn = H.orGate isLui (H.orGate isOpImm isOpReg);
-
-  # Final register file with real writeback signals
-  rf = Mem.regFile2R1W "{name}_x" 8 32 True wbEn rd wbData rs1 rs2;
 
   # Branch resolution (BEQ: funct3==0, BNE: funct3==1)
   eqRs = H.eq aVal bReg;
@@ -158,5 +153,5 @@ rv32Core name progWords =
   pcBranch = H.add pc immB;
   nextPc = H.mux takeBranch pcBranch pcPlus4;
 
-  regs = H.regDef "{name}_pc" 32 0 nextPc :: rf.regs;
-  { pc = pc, x1 = H.regState "{name}_x_1" 32 0, x2 = H.regState "{name}_x_2" 32 0, regs = regs }.
+  regs = pcReg.bindNext nextPc :: rf.write wbEn rd wbData;
+  { pc = pc, x1 = rf.slot 1, x2 = rf.slot 2, regs = regs }.

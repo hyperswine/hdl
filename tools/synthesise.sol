@@ -2,46 +2,124 @@
 # tools/synthesise.sol -- Synthesise an HDL example to a Tang Nano 20K bitstream (.fs).
 #
 # Toolchain: yosys + nextpnr-himbaechel + gowin_pack (OSS CAD Suite)
+# Auto-discovers OSS CAD Suite in $OSS_CAD_SUITE, ~/Documents/Libs/oss-cad-suite/bin,
+# or PATH, and splits self-contained Verilog+CST bundles emitted by
+# `boards/tangnano20k.fpr` (falling back to constraints/tangnano20k.cst).
 #
 # Usage:
-#   sol tools/synthesise.sol [examples/blinky_tn20k.fpr] [blinky_tn20k] [constraints/tangnano20k.cst]
+#   fpr sol tools/synthesise.sol [<example.fpr> [<top_module> [<constraints.cst>]]]
 
 unsafe program.
 
 C = use "sol/lib/project".
 
-hasTool name =
-  r = C.observe ["/usr/bin/which", name];
-  case r of ProcessResult code _ _ -> code == 0.
+getEnv name =
+  case C.observe ["/bin/sh", "-c", "printf '%s' \"${name}\""] of
+      ProcessResult 0 out _ -> Str.trim out
+    | _ -> "".
 
-needTool name =
-  if hasTool name then Unit
-  else error "missing required FPGA tool '{name}' on PATH (install OSS CAD Suite)".
+isExec p =
+  case C.observe ["/bin/test", "-x", p] of
+      ProcessResult 0 _ _ -> True
+    | _ -> False.
 
-synthesise src top cst =
-  _ = needTool "yosys";
-  _ = needTool "nextpnr-himbaechel";
-  _ = needTool "gowin_pack";
+pickBin candidates fallback = case candidates of
+    Nil ->
+      (case C.observe ["/usr/bin/which", fallback] of
+          ProcessResult 0 out _ -> Str.trim out
+        | _ -> error "missing required tool '{fallback}' (set OSS_CAD_SUITE or add to PATH)")
+  | p :: rest ->
+      if isExec p then p else pickBin rest fallback.
+
+findOss name =
+  envSuite = getEnv "OSS_CAD_SUITE";
+  base = [
+    "/Users/jasonqin/Documents/Libs/oss-cad-suite/bin/{name}",
+    "/opt/homebrew/bin/{name}",
+    "/usr/local/bin/{name}"
+  ];
+  cs = case envSuite of "" -> base | s -> "{s}/bin/{name}" :: base;
+  pickBin cs name.
+
+findFpr =
+  envFpr = getEnv "FPR";
+  base = ["../fprisc/fpr", "/Users/jasonqin/Documents/GitHub/fprisc/fpr"];
+  cs = case envFpr of "" -> base | s -> s :: base;
+  pickBin cs "fpr".
+
+extractTop ls = case ls of
+    Nil -> "top"
+  | l :: rest ->
+      t = Str.trim l;
+      if Str.startsWith "module " t then
+        ws = Str.words t;
+        case ws of
+            _ :: name :: _ ->
+              i = Str.indexOf "(" name;
+              if i >= 0 then Str.slice name 0 i else name
+          | _ -> "top"
+      else extractTop rest.
+
+splitBundle raw =
+  vMark = "=== VERILOG ===";
+  cMark = "=== CST ===";
+  vi = Str.indexOf vMark raw;
+  ci = Str.indexOf cMark raw;
+  if vi >= 0 and ci > vi then
+    vStart = vi + Str.len vMark;
+    cStart = ci + Str.len cMark;
+    vt = Str.trim (Str.slice raw vStart ci);
+    ct = Str.trim (Str.slice raw cStart (Str.len raw));
+    ("{vt}\n", Some "{ct}\n")
+  else (raw, None).
+
+trySeeds pnrBin jPath pnrPath cst freq seeds = case seeds of
+    Nil -> error "nextpnr-himbaechel failed for all seeds"
+  | seed :: rest ->
+      case C.observe [pnrBin, "--json", jPath, "--write", pnrPath,
+                      "--device", "GW2AR-LV18QN88C8/I7",
+                      "--vopt", "family=GW2A-18C",
+                      "--vopt", "cst={cst}",
+                      "--freq", freq,
+                      "--seed", seed] of
+          ProcessResult 0 _ _ ->
+            _ = C.passed "nextpnr-himbaechel {pnrPath} (seed {seed}, {freq} MHz)";
+            Unit
+        | _ -> trySeeds pnrBin jPath pnrPath cst freq rest.
+
+synthesise src topArg cstArg =
+  fprBin = findFpr;
+  yosysBin = findOss "yosys";
+  pnrBin = findOss "nextpnr-himbaechel";
+  packBin = findOss "gowin_pack";
   _ = C.setupDirs ["build"];
+  raw = C.command [fprBin, "run", src];
+  (vText, mCst) = splitBundle raw;
+  top = case topArg of "" -> extractTop (Str.lines vText) | t -> t;
   vPath = "build/{top}.v";
   jPath = "build/{top}.json";
   pnrPath = "build/{top}_pnr.json";
   fsPath = "build/{top}.fs";
-  v = C.command ["fpr", "run", src];
-  _ = C.writeText vPath v;
+  cstPath = case mCst of
+      Some cstText ->
+        p = "build/{top}.cst";
+        _ = C.writeText p cstText;
+        _ = C.passed "emit {p} (auto-generated from Circuit IR)";
+        p
+    | None ->
+        case cstArg of "" -> "constraints/tangnano20k.cst" | c -> c;
+  _ = C.writeText vPath vText;
   _ = C.passed "emit {vPath}";
-  _ = C.live ["yosys", "-q", "-p", "read_verilog {vPath}; synth_gowin -top {top} -json {jPath}"];
+  _ = C.command [yosysBin, "-q", "-p", "read_verilog {vPath}; synth_gowin -top {top} -json {jPath}"];
   _ = C.passed "yosys synth_gowin {jPath}";
-  _ = C.live ["nextpnr-himbaechel", "--json", jPath, "--write", pnrPath,
-              "--freq", "27", "--device", "GW2AR-LV18QN88C8/I7",
-              "--vopt", "family=GW2A-18C",
-              "--vopt", "cst={cst}"];
-  _ = C.passed "nextpnr-himbaechel {pnrPath}";
-  _ = C.live ["gowin_pack", "-d", "GW2A-18C", "-o", fsPath, pnrPath];
+  _ = trySeeds pnrBin jPath pnrPath cstPath "27" ["1", "2", "3", "4", "5"];
+  _ = C.command [packBin, "-d", "GW2A-18C", "-o", fsPath, pnrPath];
   _ = C.passed "gowin_pack {fsPath}";
   Unit.
 
 >! case args Unit of
     Nil -> synthesise "examples/blinky_tn20k.fpr" "blinky_tn20k" "constraints/tangnano20k.cst"
+  | [src] -> synthesise src "" ""
+  | [src, top] -> synthesise src top ""
   | [src, top, cst] -> synthesise src top cst
-  | _ -> print "Usage: sol tools/synthesise.sol [<example.fpr> <top_module> <constraints.cst>]".
+  | _ -> print "Usage: fpr sol tools/synthesise.sol [<example.fpr> [<top_module> [<constraints.cst>]]]".

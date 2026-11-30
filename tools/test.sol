@@ -1,8 +1,10 @@
 #!/usr/bin/env sol
-# tools/test.sol -- Run the HDL library test suite.
+# tools/test.sol -- Run the HDL library test suite (core + Tang Nano 20K board tests).
 
 unsafe program.
 
 C = use "sol/lib/project".
 
->! _ = C.live ["fpr", "run", "tests/run_all.fpr"]; Unit.
+>! _ = C.live ["fpr", "run", "tests/run_all.fpr"];
+   _ = C.live ["fpr", "run", "tests/test_boards.fpr"];
+   Unit.

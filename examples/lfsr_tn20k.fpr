@@ -1,0 +1,8 @@
+# Six-bit XNOR feedback shift register: cycles through 63 pseudo-random patterns.
+H = use "../hdl".
+D = use "led_trace".
+
+advance q =
+  feedback = H.notGate (H.xorGate (H.bit 5 q) (H.bit 4 q));
+  H.concat (H.slice 4 0 q) feedback.
+main = D.emit "lfsr_tn20k" advance (fn q -> q).

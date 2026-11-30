@@ -1,0 +1,10 @@
+# Six-cell Rule 30 automaton on a ring. Seed an empty ring with one live cell.
+H = use "../hdl".
+D = use "led_trace".
+
+advance q =
+  left = H.concat (H.slice 4 0 q) (H.bit 5 q);
+  right = H.concat (H.bit 0 q) (H.slice 5 1 q);
+  evolved = H.bitXor left (H.bitOr q right);
+  H.mux (H.eq q (H.constBits 6 0)) (H.constBits 6 1) evolved.
+main = D.emit "rule30_tn20k" advance (fn q -> q).

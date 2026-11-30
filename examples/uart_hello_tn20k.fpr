@@ -1,0 +1,65 @@
+# examples/uart_hello_tn20k.fpr -- Tang Nano 20K 115200-baud UART greeter + LED status.
+#
+# Streams "Hello from FP-RISC HDL!\r\n" over the onboard BL616 USB-UART bridge
+# (pin 69, 115200 baud @ 27 MHz) on startup, on every S2 button press (pin 87),
+# and periodically (~1 s). The 6 onboard LEDs display TX busy (LED5) and the
+# current character index (LED4..0).
+#
+# Uses boards/tangnano20k.fpr to emit BOTH Verilog and matching .cst constraints.
+
+H = use "../hdl".
+Uart = use "../components/uart".
+Dec = use "../components/decoder".
+Board = use "../boards/tangnano20k".
+
+# ASCII bytes for "Hello from FP-RISC HDL!\r\n" (25 bytes)
+msgBytes = [
+  72, 101, 108, 108, 111, 32, 102, 114, 111, 109, 32,
+  70, 80, 45, 82, 73, 83, 67, 32, 72, 68, 76, 33, 13, 10
+].
+
+msgLen = 25.
+
+# Parameterised builder so tests can simulate with clkDiv=2, pauseBits=4,
+# while Tang Nano 20K hardware uses clkDiv=234 (115200 baud @ 27 MHz), pauseBits=25 (~1.2 s).
+circuitOf clkDiv pauseBits =
+  btn = Board.btnS2;
+  idx = H.regState "idx" 5 0;
+  pause = H.regState "pause" pauseBits 0;
+
+  sending = H.ult idx (H.constBits 5 msgLen);
+  byteSigs = List.map (fn b -> H.constBits 8 b) msgBytes;
+  curByte = Dec.muxList 5 idx (H.constBits 8 10) byteSigs;
+
+  u = Uart.uartTx "tx" clkDiv sending curByte;
+  kick = H.andGate sending (H.notGate u.busy);
+
+  pauseMax = H.constBits pauseBits (BITSHIFTL 1 pauseBits - 1);
+  pauseDone = H.eq pause pauseMax;
+  retrigger = H.andGate (H.notGate sending) (H.orGate pauseDone btn);
+
+  nextIdx =
+    H.mux retrigger (H.constBits 5 0)
+      (H.mux kick (H.add idx (H.constBits 5 1)) idx);
+
+  nextPause =
+    H.mux (H.orGate sending retrigger) (H.constBits pauseBits 0)
+      (H.add pause (H.constBits pauseBits 1));
+
+  ledVal = H.concat u.busy idx;
+  regs =
+    H.regDef "idx" 5 0 nextIdx
+    :: H.regDef "pause" pauseBits 0 nextPause
+    :: u.regs;
+  H.optimise (H.elaborateSeq regs [
+    ("uart_tx", u.tx),
+    ("led", Board.ledsActiveLow ledVal)
+  ]).
+
+circuit = circuitOf (Board.baudDiv 115200) 25.
+
+main =
+  case Board.emitBundle "uart_hello_tn20k" circuit of
+      Ok out -> print out
+    | Err e -> print "ERROR: {e}".
+

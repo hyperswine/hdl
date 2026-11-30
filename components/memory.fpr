@@ -6,6 +6,7 @@
 
 H = use "../hdl".
 Dec = use "decoder".
+L = use "std/list".
 
 addrWidth : Int -> Int .
 addrWidth depth = awGo 16 depth 1.
@@ -13,34 +14,41 @@ awGo : (fuel : Int | measure fuel) -> Int -> Int -> Int .
 awGo fuel d w | fuel <= 0 = w.
 awGo fuel d w = if BITSHIFTL 1 w >= d then w else awGo (fuel - 1) d (w + 1).
 
+# Slots are ordered by address; hardwired zero contributes a read signal only.
+declareSlots name aw w zeroReg0 start depth =
+  first = if zeroReg0 and start == 0 and depth > 0 then 1 else start;
+  writable = List.map (fn i -> { index = i, reg = H.register "{name}_{i}" w 0 }) (L.range first (depth - 1));
+  states = List.map (fn entry -> entry.reg.current) writable;
+  zero = H.constBits w 0;
+  slots = if first != start then zero :: states else states;
+  write = fn we addr data ->
+    List.map (fn entry ->
+      r = entry.reg;
+      enabled = H.andGate we (H.eq addr (H.constBits aw entry.index));
+      r.bindNext (H.mux enabled data r.current)) writable;
+  { slots = slots, write = write }.
+
+declareRegFile name depth w zeroReg0 =
+  aw = addrWidth depth;
+  bank = declareSlots name aw w zeroReg0 0 depth;
+  zero = H.constBits w 0;
+  { read = fn addr -> Dec.muxList aw addr zero bank.slots,
+    slot = fn i -> L.getWithDefault zero i bank.slots,
+    slots = bank.slots,
+    write = bank.write }.
+
 regFile name depth w we waddr wdata raddr =
-  aw = addrWidth depth;
-  (regs, stateSigs) = buildSlots name aw w we waddr wdata False 0 depth;
-  rdata = Dec.muxList aw raddr (H.constBits w 0) stateSigs;
-  { rdata = rdata, regs = regs }.
+  file = declareRegFile name depth w False;
+  { rdata = file.read raddr, regs = file.write we waddr wdata }.
 
-# Dual-read, single-write register file. When `zeroReg0 == True`, slot 0 is hardwired to 0.
 regFile2R1W name depth w zeroReg0 we waddr wdata raddr1 raddr2 =
-  aw = addrWidth depth;
-  (regs, stateSigs) = buildSlots name aw w we waddr wdata zeroReg0 0 depth;
-  rdata1 = Dec.muxList aw raddr1 (H.constBits w 0) stateSigs;
-  rdata2 = Dec.muxList aw raddr2 (H.constBits w 0) stateSigs;
-  { rdata1 = rdata1, rdata2 = rdata2, regs = regs, slots = stateSigs }.
+  file = declareRegFile name depth w zeroReg0;
+  { rdata1 = file.read raddr1, rdata2 = file.read raddr2,
+    regs = file.write we waddr wdata, slots = file.slots }.
 
-buildSlots : String -> Int -> Int -> _ -> _ -> _ -> Bool -> (i : Int | measure (depth - i)) -> (depth : Int) -> (List _, List _) .
-buildSlots name aw w we waddr wdata zeroReg0 i depth | i >= depth = (Nil, Nil).
 buildSlots name aw w we waddr wdata zeroReg0 i depth =
-  if zeroReg0 and i == 0
-    then
-      (restRegs, restSigs) = buildSlots name aw w we waddr wdata zeroReg0 (i + 1) depth;
-      (restRegs, H.constBits w 0 :: restSigs)
-    else
-      slotName = "{name}_{i}";
-      st = H.regState slotName w 0;
-      slotWe = H.andGate we (H.eq waddr (H.constBits aw i));
-      rdef = H.regWithEn slotName w 0 slotWe wdata;
-      (restRegs, restSigs) = buildSlots name aw w we waddr wdata zeroReg0 (i + 1) depth;
-      (rdef :: restRegs, st :: restSigs).
+  bank = declareSlots name aw w zeroReg0 i depth;
+  (bank.write we waddr wdata, bank.slots).
 
 # Combinational word ROM indexed by an aw-bit word address.
 rom : Int -> Int -> _ -> List Int -> _ .

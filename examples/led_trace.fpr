@@ -1,0 +1,22 @@
+# Shared Tang Nano 20K demo driver. Advance once per 2^22 clocks (~155 ms).
+# LEDs show the logical six-bit pattern. UART reports the same pattern
+# just before each change as a byte 0x40..0x7F (115200 baud, 8N1).
+H = use "../hdl".
+B = use "../boards/tangnano20k".
+U = use "../components/uart".
+
+demo nextState display =
+  timer = H.regState "timer" 22 0;
+  tick = H.eq timer (H.constBits 22 4194303);
+  state = H.regState "pattern" 6 0;
+  logical = display state;
+  tx = U.uartTx "trace" (B.baudDiv 115200) tick (H.concat (H.constBits 2 1) logical);
+  regs = H.regDef "timer" 22 0 (H.add timer (H.constBits 22 1))
+      :: H.regDef "pattern" 6 0 (H.mux tick (nextState state) state)
+      :: tx.regs;
+  H.optimise (H.elaborateSeq regs [("led", B.ledsActiveLow logical), ("uart_tx", tx.tx)]).
+
+emit name nextState display =
+  case B.emitBundle name (demo nextState display) of
+      Ok bundle -> print bundle
+    | Err e -> error e.

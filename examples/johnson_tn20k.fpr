@@ -1,0 +1,6 @@
+# A six-stage twisted-ring counter fills the LED bar, then empties it.
+H = use "../hdl".
+D = use "led_trace".
+
+advance q = H.concat (H.slice 4 0 q) (H.notGate (H.bit 5 q)).
+main = D.emit "johnson_tn20k" advance (fn q -> q).

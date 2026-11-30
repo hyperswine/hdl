@@ -1,0 +1,7 @@
+# Reflected Gray code: exactly one LED changes at every step, including wraparound.
+H = use "../hdl".
+D = use "led_trace".
+
+advance n = H.add n (H.constBits 6 1).
+gray n = H.bitXor n (H.concat (H.constBool False) (H.slice 5 1 n)).
+main = D.emit "gray_tn20k" advance gray.

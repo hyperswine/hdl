@@ -102,6 +102,20 @@ repeatItem n x = x :: repeatItem (n - 1) x.
 sumList : (xs : List Int | measure xs) -> Int .
 sumList xs = case xs of Nil -> 0 | x :: rest -> x + sumList rest.
 
+# Two declarations share each other's reads. Both updates see pre-edge state.
+checkRegisterFeedback =
+  a = H.register "a" 4 3;
+  b = H.register "b" 4 9;
+  defs = [a.bindNext b.current, b.bindNext a.current];
+  outs = [("left", a.current), ("right", b.current)];
+  missing = H.elaborateSeq [a.bindNext b.current] outs;
+  twice = H.elaborateSeq (a.bindNext a.current :: defs) outs;
+  case H.runCycles (H.elaborateSeq defs outs) [(False, Nil), (True, Nil), (False, Nil)] of
+      Err _ -> False
+    | Ok rows -> extractInt "left" rows == [3, 9, 3]
+        and extractInt "right" rows == [9, 3, 9]
+        and Res.isErr (H.validate missing) and Res.isErr (H.validate twice).
+
 checkCounter =
   en1 = [("en", H.bitsBool True)];
   en0 = [("en", H.bitsBool False)];
@@ -355,6 +369,7 @@ main =
     Test.that "sim: fullAdder exhaustive 8/8 truth table" (checkFA 0),
     Test.that "sim: 4-bit rippleAdder exhaustive 512/512 combinations" (checkRA4 ra4 0),
     Test.that "sim: mux/add/sub/slice/concat/zext primitives" checkPrimitives,
+    Test.that "register: cross-coupled reads, reset and binding validation" checkRegisterFeedback,
     Test.that "sim: 8-bit Mealy counter (en, hold, sync reset)" checkCounter,
     Test.that "sim: 4-bit Mealy shift register (1,0,1,1 -> 11, hold, reset)" checkShiftReg,
     Test.that "sim: 3-state traffic light FSM (G,G,G,Y,R,R,G,G)" checkTrafficLight,
