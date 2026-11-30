@@ -1,0 +1,70 @@
+# src/netlist.fpr -- Target-independent JSON RTL netlist backend (v1).
+#
+# Validates the Circuit first, then emits deterministic JSON describing all
+# nodes, registers, and output ports so external tools or FP-RISC programs
+# can inspect, transform, or visualise circuits without parsing Verilog.
+
+L = use "std/list".
+Ir = use "ir".
+Vl = use "validate".
+
+lb = chr 123.
+rb = chr 125.
+qt = chr 34.
+
+q : String -> String .
+q s = "{qt}{s}{qt}".
+
+intListJson : (xs : List Int | measure xs) -> String .
+intListJson xs = "[" + strJoin ", " (List.map str xs) + "]".
+
+opName : Ir.Op -> String .
+opName Ir.OpAnd = "and".
+opName Ir.OpOr  = "or".
+opName Ir.OpXor = "xor".
+opName Ir.OpNot = "not".
+opName Ir.OpAdd = "add".
+opName Ir.OpSub = "sub".
+opName Ir.OpMul = "mul".
+opName Ir.OpEq  = "eq".
+opName Ir.OpUlt = "ult".
+opName Ir.OpShl = "shl".
+opName Ir.OpShr = "shr".
+opName Ir.OpMux = "mux".
+opName (Ir.OpSlice hi lo) = "slice:{hi}:{lo}".
+opName Ir.OpConcat = "concat".
+opName (Ir.OpZext w) = "zext:{w}".
+opName (Ir.OpSext w) = "sext:{w}".
+opName (Ir.OpTrunc w) = "trunc:{w}".
+
+nodeJson : Ir.Node -> String .
+nodeJson (Ir.NInput id name w) =
+  "    {lb}{q "id"}: {id}, {q "kind"}: {q "input"}, {q "name"}: {q name}, {q "width"}: {w}{rb}".
+nodeJson (Ir.NConst id w v) =
+  "    {lb}{q "id"}: {id}, {q "kind"}: {q "const"}, {q "width"}: {w}, {q "value"}: {v}{rb}".
+nodeJson (Ir.NRegOut id name w initV) =
+  "    {lb}{q "id"}: {id}, {q "kind"}: {q "reg_out"}, {q "name"}: {q name}, {q "width"}: {w}, {q "init"}: {initV}{rb}".
+nodeJson (Ir.NComb id op args w) =
+  "    {lb}{q "id"}: {id}, {q "kind"}: {q "comb"}, {q "op"}: {q (opName op)}, {q "args"}: {intListJson args}, {q "width"}: {w}{rb}".
+
+regJson : Ir.RegSpec -> String .
+regJson (Ir.RegSpec name w initV nextId) =
+  "    {lb}{q "name"}: {q name}, {q "width"}: {w}, {q "init"}: {initV}, {q "next"}: {nextId}{rb}".
+
+outJson : Ir.OutputPort -> String .
+outJson (Ir.OutputPort name nid w) =
+  "    {lb}{q "name"}: {q name}, {q "node"}: {nid}, {q "width"}: {w}{rb}".
+
+# Public entry point: validate and emit a versioned JSON RTL netlist.
+emitNetlist : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result String (List Ir.Diagnostic) .
+emitNetlist modName c =
+  case Vl.validate c of
+      Err ds -> Err ds
+    | Ok vc ->
+        ns = strJoin ",\n" (List.map nodeJson vc.nodes);
+        rs = strJoin ",\n" (List.map regJson vc.regs);
+        os = strJoin ",\n" (List.map outJson vc.outputs);
+        nBlock = if List.len vc.nodes == 0 then "[]" else "[\n{ns}\n  ]";
+        rBlock = if List.len vc.regs == 0 then "[]" else "[\n{rs}\n  ]";
+        oBlock = if List.len vc.outputs == 0 then "[]" else "[\n{os}\n  ]";
+        Ok ("{lb}\n  {q "format"}: {q "fprisc-hdl-netlist/v1"},\n  {q "module"}: {q modName},\n  {q "nodes"}: {nBlock},\n  {q "regs"}: {rBlock},\n  {q "outputs"}: {oBlock}\n{rb}\n").

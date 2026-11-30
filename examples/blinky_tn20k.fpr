@@ -1,0 +1,21 @@
+# examples/blinky_tn20k.fpr -- Tang Nano 20K 6-LED counter (27 MHz clock).
+#
+# Uses a W-bit free-running counter and drives the 6 active-low onboard LEDs
+# from the top 6 bits (inverted so LEDs count up visibly).
+# For 27 MHz hardware, W = 28 gives ~0.6 Hz on the slowest LED.
+
+H = use "../hdl".
+
+circuitOf w =
+  cnt = H.regState "cnt" w 0;
+  next = H.add cnt (H.constBits w 1);
+  top6 = H.slice (w - 1) (w - 6) cnt;
+  ledActiveLow = H.bitNot top6;
+  H.elaborateSeq [H.regDef "cnt" w 0 next] [("led", ledActiveLow)].
+
+circuit = circuitOf 28.
+
+main =
+  case H.emitVerilog "blinky_tn20k" (H.optimise circuit) of
+      Ok v -> print v
+    | Err ds -> print (strJoin "\n" (List.map H.formatDiag ds)).

@@ -1,4 +1,4 @@
-# tests/run_all.fpr -- Milestones 1, 2 & 3 test suite for the FP-RISC HDL library.
+# tests/run_all.fpr -- Milestones 1-4 test suite for the FP-RISC HDL library.
 #
 # Run with:
 #   fpr run tests/run_all.fpr
@@ -22,6 +22,7 @@ TL = use "../examples/trafficlight".
 AL = use "../examples/alu".
 PW = use "../examples/pwm".
 UA = use "../examples/uart".
+BL = use "../examples/blinky_tn20k".
 
 # ---- Milestone 1: Exhaustive 1-bit full adder (8/8) ------------------------------------
 
@@ -187,10 +188,6 @@ checkRegFile =
   ra = H.inputBits "raddr" 2;
   rf = Mem.regFile "rf" 4 8 we wa wd ra;
   c = H.elaborateSeq rf.regs [("rdata", rf.rdata)];
-  # Cycle 0: write 0x42 to slot 1, read slot 1 (0 before edge)
-  # Cycle 1: write 0x99 to slot 3, read slot 1 (0x42)
-  # Cycle 2: we=0, read slot 3 (0x99)
-  # Cycle 3: we=0, read slot 2 (untouched -> 0)
   stim = [
     (False, [("we", H.bitsBool True),  ("waddr", H.bits 2 1), ("wdata", H.bits 8 66),  ("raddr", H.bits 2 1)]),
     (False, [("we", H.bitsBool True),  ("waddr", H.bits 2 3), ("wdata", H.bits 8 153), ("raddr", H.bits 2 1)]),
@@ -202,19 +199,6 @@ checkRegFile =
     | Ok rows -> extractInt "rdata" rows == [0, 66, 153, 0].
 
 checkUartTx =
-  # Transmit 0xA5 (0b10100101) with clkDiv = 2:
-  #   cycle 0: IDLE (tx=1, busy=0), start=1 kicks into START
-  #   cycles 1..2:   START (0, 0)
-  #   cycles 3..4:   bit 0 = 1 (1, 1)
-  #   cycles 5..6:   bit 1 = 0 (0, 0)
-  #   cycles 7..8:   bit 2 = 1 (1, 1)
-  #   cycles 9..10:  bit 3 = 0 (0, 0)
-  #   cycles 11..12: bit 4 = 0 (0, 0)
-  #   cycles 13..14: bit 5 = 1 (1, 1)
-  #   cycles 15..16: bit 6 = 0 (0, 0)
-  #   cycles 17..18: bit 7 = 1 (1, 1)
-  #   cycles 19..20: STOP (1, 1)
-  #   cycle 21:      IDLE (tx=1, busy=0)
   kick = (False, [("start", H.bitsBool True), ("data", H.bits 8 165)]);
   idle = (False, [("start", H.bitsBool False), ("data", H.bits 8 0)]);
   stim = kick :: repeatItem 21 idle;
@@ -223,6 +207,46 @@ checkUartTx =
   case H.runCycles UA.circuit stim of
       Err _ -> False
     | Ok rows -> extractInt "tx" rows == wantTx and extractInt "busy" rows == wantBusy.
+
+# ---- Milestone 4: Optimiser, stats, JSON netlist & Tang Nano 20K blinky ----------------
+
+checkOptimise =
+  # Build a circuit with foldable constants (10 + 20) * 2 = 60 added to input x
+  x = H.inputBits "x" 8;
+  cExpr = H.mul (H.add (H.constBits 8 10) (H.constBits 8 20)) (H.constBits 8 2);
+  out = H.add x cExpr;
+  raw = H.elaborate [("y", out)];
+  opt = H.optimise raw;
+  stRaw = H.stats raw;
+  stOpt = H.stats opt;
+  rRaw = H.evalCircuit raw [("x", H.bits 8 7)];
+  rOpt = H.evalCircuit opt [("x", H.bits 8 7)];
+  sameVal = case (rRaw, rOpt) of
+      (Ok o1, Ok o2) -> (case (H.getOutput "y" o1, H.getOutput "y" o2) of
+          (Ok b1, Ok b2) -> H.bitsValue b1 == 67 and H.bitsValue b2 == 67
+        | _ -> False)
+    | _ -> False;
+  # Raw has 3 comb ops (add, mul, add); optimised folds (10+20)*2 -> const 60, leaving 1 comb op!
+  sameVal and stRaw.comb == 3 and stOpt.comb == 1 and stOpt.maxDepth == 1.
+
+checkNetlist =
+  case H.emitNetlist "counter_8" CT.circuit of
+      Err _ -> False
+    | Ok j ->
+        Str.contains "fprisc-hdl-netlist/v1" j
+          and Str.contains "counter_8" j
+          and Str.contains "reg_out" j
+          and Str.contains "outputs" j.
+
+checkBlinky =
+  c6 = BL.circuitOf 6;
+  stim = repeatItem 4 (False, Nil);
+  # Active-low 6-bit LEDs on cycles 0..3: ~0=63, ~1=62, ~2=61, ~3=60
+  simOk = case H.runCycles c6 stim of
+      Err _ -> False
+    | Ok rows -> extractInt "led" rows == [63, 62, 61, 60];
+  vOk = Res.isOk (H.emitVerilog "blinky_tn20k" (H.optimise BL.circuit));
+  simOk and vOk.
 
 main =
   # Milestone 1 checks
@@ -243,6 +267,7 @@ main =
 
   faCirc = FA.circuit;
   faNodes = List.len faCirc.nodes;
+  faStats = H.stats faCirc;
 
   v1 = H.emitVerilog "full_adder" FA.circuit;
   v2 = H.emitVerilog "full_adder" FA.circuit;
@@ -276,6 +301,7 @@ main =
     Test.that "validate: rejects register init value out of range" (Res.isErr (H.validate badRegInit)),
     Test.that "validate: rejects duplicate register name" (Res.isErr (H.validate badRegDup)),
     Test.that "elaborate: deduplicates shared xor(a, b) in fullAdder (8 nodes)" (faNodes == 8),
+    Test.that "stats: fullAdder has 3 inputs, 5 comb ops, depth 3" (faStats.inputs == 3 and faStats.comb == 5 and faStats.maxDepth == 3),
     Test.that "sim: fullAdder exhaustive 8/8 truth table" (checkFA 0),
     Test.that "sim: 4-bit rippleAdder exhaustive 512/512 combinations" (checkRA4 ra4 0),
     Test.that "sim: mux/add/sub/slice/concat/zext primitives" checkPrimitives,
@@ -287,6 +313,9 @@ main =
     Test.that "comp: 4-bit PWM duty cycle (0/16, 5/16, 15/16)" checkPwm,
     Test.that "comp: 4x8 synchronous register file read/write/isolation" checkRegFile,
     Test.that "comp: 8N1 UART TX full 10-bit frame (0xA5, clkDiv=2)" checkUartTx,
+    Test.that "optimise: constant folding + dead-node pruning preserves semantics" checkOptimise,
+    Test.that "netlist: emits versioned JSON RTL netlist for counter_8" checkNetlist,
+    Test.that "fpga: Tang Nano 20K blinky simulation & Verilog emission" checkBlinky,
     Test.that "verilog: deterministic full_adder emission" vSame,
     Test.that "verilog: valid ripple_adder_4 emission" (Res.isOk vRa),
     Test.that "verilog: synchronous counter_8 with posedge clk & rst" vCtOk,

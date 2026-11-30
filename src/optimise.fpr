@@ -1,0 +1,129 @@
+# src/optimise.fpr -- Pure semantics-preserving IR optimisations and circuit analysis.
+#
+# Passes:
+#   1. foldConstants : evaluates combinational nodes with all-constant operands into NConst.
+#   2. pruneDead     : removes unreachable NConst / NComb nodes not feeding any output or register.
+# Analysis:
+#   stats            : counts inputs, constants, combinational ops, registers, outputs, and max logic depth.
+
+L = use "std/list".
+Bt = use "bits".
+Ir = use "ir".
+Sm = use "sim".
+
+# ---- 1. Constant folding ---------------------------------------------------------------
+
+findConst : (consts : List (Int, Bt.Bits) | measure consts) -> Int -> Result Bt.Bits String .
+findConst consts id = case consts of
+    Nil -> Err "not const"
+  | (k, v) :: rest -> if k == id then Ok v else findConst rest id.
+
+allConsts : List (Int, Bt.Bits) -> (args : List Int | measure args) -> Result (List Bt.Bits) String .
+allConsts consts args = case args of
+    Nil -> Ok Nil
+  | a :: rest ->
+      case findConst consts a of
+          Err e -> Err e
+        | Ok v ->
+            (case allConsts consts rest of
+                Err e -> Err e
+              | Ok vs -> Ok (v :: vs)).
+
+foldNodes : (nodes : List Ir.Node | measure nodes) -> List (Int, Bt.Bits) -> List Ir.Node -> List Ir.Node .
+foldNodes nodes consts acc = case nodes of
+    Nil -> L.reverse acc
+  | n :: rest -> case n of
+      Ir.NConst id w v ->
+        foldNodes rest ((id, Bt.mk w v) :: consts) (n :: acc)
+    | Ir.NComb id op args w ->
+        (case allConsts consts args of
+            Err _ -> foldNodes rest consts (n :: acc)
+          | Ok vals ->
+              (case Sm.evalOp op vals of
+                  Err _ -> foldNodes rest consts (n :: acc)
+                | Ok bv ->
+                    cn = Ir.NConst id w (Bt.valueOf bv);
+                    foldNodes rest ((id, bv) :: consts) (cn :: acc)))
+    | _ -> foldNodes rest consts (n :: acc).
+
+foldConstants : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+foldConstants c = { nodes = foldNodes c.nodes Nil Nil, regs = c.regs, outputs = c.outputs }.
+
+# ---- 2. Dead-node elimination (single reverse topological pass) ------------------------
+
+hasInt : (xs : List Int | measure xs) -> Int -> Bool .
+hasInt xs target = case xs of
+    Nil -> False
+  | x :: rest -> if x == target then True else hasInt rest target.
+
+addUnique : Int -> List Int -> List Int .
+addUnique x xs = if hasInt xs x then xs else x :: xs.
+
+addAll : (src : List Int | measure src) -> List Int -> List Int .
+addAll src dst = case src of
+    Nil -> dst
+  | x :: rest -> addAll rest (addUnique x dst).
+
+seedLive : List Ir.RegSpec -> List Ir.OutputPort -> List Int .
+seedLive regs outs =
+  rIds = List.map Ir.regNextId regs;
+  oIds = List.map Ir.outNodeId outs;
+  addAll rIds (addAll oIds Nil).
+
+# Walk nodes in reverse topological order: whenever a live NComb is seen, mark its args live.
+# Always keep NInput and NRegOut so port and register interfaces stay intact.
+pruneRev : (revNodes : List Ir.Node | measure revNodes) -> List Int -> List Ir.Node -> List Ir.Node .
+pruneRev revNodes live acc = case revNodes of
+    Nil -> acc
+  | n :: rest -> case n of
+      Ir.NInput _ _ _ -> pruneRev rest live (n :: acc)
+    | Ir.NRegOut _ _ _ _ -> pruneRev rest live (n :: acc)
+    | Ir.NConst id _ _ ->
+        if hasInt live id
+          then pruneRev rest live (n :: acc)
+          else pruneRev rest live acc
+    | Ir.NComb id _ args _ ->
+        if hasInt live id
+          then pruneRev rest (addAll args live) (n :: acc)
+          else pruneRev rest live acc.
+
+pruneDead : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+pruneDead c =
+  live0 = seedLive c.regs c.outputs;
+  kept = pruneRev (L.reverse c.nodes) live0 Nil;
+  { nodes = kept, regs = c.regs, outputs = c.outputs }.
+
+# Combined semantics-preserving optimisation pipeline.
+optimise : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+optimise c = pruneDead (foldConstants c).
+
+# ---- 3. Circuit resource & combinational depth analysis --------------------------------
+
+findDepth : (depths : List (Int, Int) | measure depths) -> Int -> Int .
+findDepth depths id = case depths of
+    Nil -> 0
+  | (k, d) :: rest -> if k == id then d else findDepth rest id.
+
+maxArgDepth : List (Int, Int) -> (args : List Int | measure args) -> Int -> Int .
+maxArgDepth depths args best = case args of
+    Nil -> best
+  | a :: rest ->
+      d = findDepth depths a;
+      maxArgDepth depths rest (if d > best then d else best).
+
+statsGo : (nodes : List Ir.Node | measure nodes) -> List (Int, Int) -> Int -> Int -> Int -> Int -> (Int, Int, Int, Int) .
+statsGo nodes depths nIn nCon nComb maxD = case nodes of
+    Nil -> (nIn, nCon, nComb, maxD)
+  | n :: rest -> case n of
+      Ir.NInput id _ _ -> statsGo rest ((id, 0) :: depths) (nIn + 1) nCon nComb maxD
+    | Ir.NRegOut id _ _ _ -> statsGo rest ((id, 0) :: depths) nIn nCon nComb maxD
+    | Ir.NConst id _ _ -> statsGo rest ((id, 0) :: depths) nIn (nCon + 1) nComb maxD
+    | Ir.NComb id _ args _ ->
+        d = 1 + maxArgDepth depths args 0;
+        md2 = if d > maxD then d else maxD;
+        statsGo rest ((id, d) :: depths) nIn nCon (nComb + 1) md2.
+
+stats : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> { inputs : Int, consts : Int, comb : Int, regs : Int, outputs : Int, maxDepth : Int } .
+stats c =
+  (nIn, nCon, nComb, maxD) = statsGo c.nodes Nil 0 0 0 0;
+  { inputs = nIn, consts = nCon, comb = nComb, regs = List.len c.regs, outputs = List.len c.outputs, maxDepth = maxD }.

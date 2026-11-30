@@ -1,8 +1,8 @@
-# hdl.fpr -- Public entry point for the FP-RISC HDL library (Milestones 1 & 2).
+# hdl.fpr -- Public entry point for the FP-RISC HDL library (Milestones 1-4).
 #
 #   H = use "hdl".
 #   c = H.elaborate [("sum", s), ("cout", co)].
-#   H.emitVerilog "full_adder" c
+#   H.emitVerilog "full_adder" (H.optimise c)
 
 Bt = use "src/bits".
 Ir = use "src/ir".
@@ -12,6 +12,10 @@ Vl = use "src/validate".
 Sm = use "src/sim".
 Vg = use "src/verilog".
 Vc = use "src/vcd".
+Nl = use "src/netlist".
+Op = use "src/optimise".
+
+bundleVersion = "0.4.0".
 
 # ---- Bits ------------------------------------------------------------------------------
 bits = Bt.mk.
@@ -61,10 +65,12 @@ sext = Sg.sext.
 trunc = Sg.trunc.
 serialReduce = Sg.serialReduce.
 
-# ---- Elaboration, validation, simulation & export --------------------------------------
+# ---- Elaboration, validation, optimisation, simulation & export ------------------------
 elaborate = El.elaborate.
 elaborateSeq = El.elaborateSeq.
 validate = Vl.validate.
+optimise = Op.optimise.
+stats = Op.stats.
 evalCircuit = Sm.evalCircuit.
 getOutput = Sm.getOutput.
 initState = Sm.initState.
@@ -72,5 +78,6 @@ step = Sm.step.
 runCycles = Sm.runCycles.
 runTrace = Sm.runTrace.
 emitVerilog = Vg.emitVerilog.
+emitNetlist = Nl.emitNetlist.
 emitVcd = Vc.emitVcd.
 formatDiag = Ir.formatDiag.
