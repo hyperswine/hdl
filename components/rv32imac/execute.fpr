@@ -1,0 +1,89 @@
+# Decode a canonical 32-bit instruction. State and bus handshakes live in control.
+H = use "../../hdl".
+S = use "signals".
+M = use "multiply".
+is = S.is.
+both = S.both.
+either = S.either.
+mux = H.mux.
+s = H.slice.
+b = H.bit.
+c = H.constBits.
+
+# Seven-bit instruction opcodes.
+loadCode = 3.
+fenceCode = 15.
+immCode = 19.
+auipcCode = 23.
+storeCode = 35.
+atomicCode = 47.
+regCode = 51.
+luiCode = 55.
+branchCode = 99.
+jalrCode = 103.
+jalCode = 111.
+
+circuit =
+  i = H.input32 "instruction";
+  pc = H.input32 "pc";
+  short = H.inputBool "short_insn";
+  a = H.input32 "a";
+  rt = H.input32 "bdata";
+  old = H.input32 "memory_word";
+  op = s 6 0 i;
+  f = s 14 12 i;
+  f7 = s 31 25 i;
+  amo = s 31 27 i;
+  opreg = is op regCode;
+  opimm = is op immCode;
+  memLoad = is op loadCode;
+  memStore = is op storeCode;
+  atomic = is op atomicCode;
+  lr = both atomic (is amo 2);
+  sc = both atomic (is amo 3);
+  mext = both opreg (is f7 1);
+  ii = H.sext 32 (s 31 20 i);
+  si = H.sext 32 (H.concat f7 (s 11 7 i));
+  bi = H.sext 32 (S.pack [b 31 i,b 7 i,s 30 25 i,s 11 8 i,c 1 0]);
+  ji = H.sext 32 (S.pack [b 31 i,s 19 12 i,b 20 i,s 30 21 i,c 1 0]);
+  ui = H.concat (s 31 12 i) (c 12 0);
+  rhs = mux opimm ii rt;
+  shift = H.zext 32 (s 4 0 rhs);
+  signedShift = both (b 30 i) (b 31 a);
+  right = mux signedShift (H.bitNot (H.shr (H.bitNot a) shift)) (H.shr a shift);
+  alu = S.decode f [
+    (0,mux (both opreg (b 30 i)) (H.sub a rhs) (H.add a rhs)), (1,H.shl a shift),
+    (2,H.zext 32 (S.signedLess a rhs)), (3,H.zext 32 (H.ult a rhs)),
+    (4,H.bitXor a rhs),(5,right),(6,H.bitOr a rhs),(7,H.bitAnd a rhs)] S.zero;
+  less = mux (b 1 f) (H.ult a rt) (S.signedLess a rt);
+  branch = H.xorGate (b 0 f) (mux (b 2 f) less (H.eq a rt));
+  sequential = H.add pc (mux short (H.const32 2) (H.const32 4));
+  target = S.choose [(is op jalCode,H.add pc ji),(is op jalrCode,H.bitAnd (H.add a ii) (H.const32 4294967294)),
+    (both (is op branchCode) branch,H.add pc bi)] sequential;
+  result = S.choose [(is op luiCode,ui),(is op auipcCode,H.add pc ui),(S.anyOf op [jalrCode,jalCode],sequential),
+    (mext,M.product a rt f)] alu;
+  regOK = either (S.anyOf f7 [0,1]) (both (is f7 32) (S.anyOf f [0,5]));
+  immOK = mux (is f 1) (is f7 0) (either (S.inv (is f 5)) (S.anyOf f7 [0,32]));
+  atomicOK = both (is f 2) (either (S.anyOf amo [0,1,3,4,8,12,16,20,24,28])
+                                      (both (is amo 2) (is (s 24 20 i) 0)));
+  valid = S.decode op [(luiCode,H.constBool True),(auipcCode,H.constBool True),(jalCode,H.constBool True),
+    (jalrCode,is f 0),(branchCode,S.anyOf f [0,1,4,5,6,7]),(immCode,immOK),(regCode,regOK),
+    (loadCode,S.anyOf f [0,1,2,4,5]),(storeCode,S.anyOf f [0,1,2]),(atomicCode,atomicOK),(fenceCode,is f 0)] (H.constBool False);
+  address = mux atomic a (H.add a (mux memStore si ii));
+  lane = s 1 0 address;
+  byteShift = H.zext 32 (H.concat lane (c 3 0));
+  shifted = H.shr old byteShift;
+  loadResult = S.decode f [(0,H.sext 32 (s 7 0 shifted)),(1,H.sext 32 (s 15 0 shifted)),
+    (4,H.zext 32 (s 7 0 shifted)),(5,H.zext 32 (s 15 0 shifted))] old;
+  misaligned = either (both (is (s 1 0 f) 1) (b 0 lane)) (both (is (s 1 0 f) 2) (S.inv (is lane 0)));
+  mask = H.shl (S.decode f [(0,c 4 1),(1,c 4 3)] (c 4 15)) (H.zext 4 lane);
+  minimum = fn lt -> mux lt old rt;
+  maximum = fn lt -> mux lt rt old;
+  modified = S.decode amo [(0,H.add old rt),(4,H.bitXor old rt),(8,H.bitOr old rt),(12,H.bitAnd old rt),
+    (16,minimum (S.signedLess old rt)),(20,maximum (S.signedLess old rt)),
+    (24,minimum (H.ult old rt)),(28,maximum (H.ult old rt))] rt;
+  H.elaborate [("valid",valid),("next_pc",target),("result",result),("addr",address),
+    ("load_op",memLoad),("store_op",memStore),("lr",lr),("sc",sc),("atomic_op",atomic),
+    ("divide_op",both mext (b 2 f)),("write_rd",S.anyOf op [loadCode,immCode,auipcCode,atomicCode,regCode,luiCode,jalrCode,jalCode]),
+    ("misaligned",misaligned),("mask",mask),("store_data",H.shl rt byteShift),
+    ("load_data",loadResult),("amo_data",modified)].

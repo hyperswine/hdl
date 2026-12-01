@@ -1,0 +1,28 @@
+# Restoring division, one quotient bit per clock. Inputs held until done.
+H = use "../../hdl".
+S = use "signals".
+circuit =
+  start = H.inputBool "start";
+  a = H.input32 "a";
+  b = H.input32 "b";
+  f = H.inputBits "funct" 3;
+  signedOp = S.inv (H.bit 0 f);
+  negA = S.both signedOp (H.bit 31 a);
+  negB = S.both signedOp (H.bit 31 b);
+  magnitude = fn neg x -> H.mux neg (S.neg x) x;
+  divisor = magnitude negB b;
+  count = H.register "steps" 6 0;
+  q = H.register "quotient" 32 0;
+  r = H.register "remainder" 32 0;
+  shifted = H.concat r.current (H.bit 31 q.current);
+  fits = S.inv (H.ult shifted (H.zext 33 divisor));
+  nextR = H.trunc 32 (H.mux fits (H.sub shifted (H.zext 33 divisor)) shifted);
+  nextQ = H.concat (H.slice 30 0 q.current) fits;
+  run = S.inv (S.is count.current 0);
+  quotient = H.mux (S.is b 0) (H.const32 4294967295) (magnitude (H.xorGate negA negB) q.current);
+  result = H.mux (H.bit 1 f) (magnitude negA r.current) quotient;
+  H.elaborateSeq [
+    count.bindNext (H.mux start (S.c 6 32) (H.mux run (H.sub count.current (S.c 6 1)) count.current)),
+    q.bindNext (H.mux start (magnitude negA a) (H.mux run nextQ q.current)),
+    r.bindNext (H.mux start S.zero (H.mux run nextR r.current))]
+    [("done",S.inv run),("result",result)].

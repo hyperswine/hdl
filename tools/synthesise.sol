@@ -3,7 +3,7 @@
 #
 # Toolchain: yosys + nextpnr-himbaechel + gowin_pack (OSS CAD Suite)
 # Auto-discovers OSS CAD Suite in $OSS_CAD_SUITE, ~/Documents/Libs/oss-cad-suite/bin,
-# or PATH, and splits self-contained Verilog+CST bundles emitted by
+# or PATH, and splits self-contained Verilog/RTLIL + CST bundles emitted by
 # `boards/tangnano20k.fpr` (falling back to constraints/tangnano20k.cst).
 #
 # Usage:
@@ -61,7 +61,8 @@ extractTop ls = case ls of
       else extractTop rest.
 
 splitBundle raw =
-  vMark = "=== VERILOG ===";
+  rtlil = Str.startsWith "=== RTLIL ===" raw;
+  vMark = if rtlil then "=== RTLIL ===" else "=== VERILOG ===";
   cMark = "=== CST ===";
   vi = Str.indexOf vMark raw;
   ci = Str.indexOf cMark raw;
@@ -70,8 +71,8 @@ splitBundle raw =
     cStart = ci + Str.len cMark;
     vt = Str.trim (Str.slice raw vStart ci);
     ct = Str.trim (Str.slice raw cStart (Str.len raw));
-    ("{vt}\n", Some "{ct}\n")
-  else (raw, None).
+    ("{vt}\n", Some "{ct}\n", rtlil)
+  else (raw, None, Str.startsWith ("module " + chr 92) raw).
 
 trySeeds pnrBin jPath pnrPath cst freq seeds = case seeds of
     Nil -> error "nextpnr-himbaechel failed for all seeds"
@@ -94,9 +95,14 @@ synthesise src topArg cstArg =
   packBin = findOss "gowin_pack";
   _ = C.setupDirs ["build"];
   raw = C.command [fprBin, "run", src];
-  (vText, mCst) = splitBundle raw;
-  top = case topArg of "" -> extractTop (Str.lines vText) | t -> t;
-  vPath = "build/{top}.v";
+  (rtlText, mCst, rtlil) = splitBundle raw;
+  inferred = extractTop (Str.lines rtlText);
+  top = case topArg of
+      "" -> if rtlil then Str.slice inferred 1 (Str.len inferred) else inferred
+    | t -> t;
+  ext = if rtlil then "il" else "v";
+  reader = if rtlil then "read_rtlil" else "read_verilog";
+  rtlPath = "build/{top}.{ext}";
   jPath = "build/{top}.json";
   pnrPath = "build/{top}_pnr.json";
   fsPath = "build/{top}.fs";
@@ -108,9 +114,9 @@ synthesise src topArg cstArg =
         p
     | None ->
         case cstArg of "" -> "constraints/tangnano20k.cst" | c -> c;
-  _ = C.writeText vPath vText;
-  _ = C.passed "emit {vPath}";
-  _ = C.command [yosysBin, "-q", "-p", "read_verilog {vPath}; synth_gowin -top {top} -json {jPath}"];
+  _ = C.writeText rtlPath rtlText;
+  _ = C.passed "emit {rtlPath}";
+  _ = C.command [yosysBin, "-q", "-p", "{reader} {rtlPath}; synth_gowin -top {top} -json {jPath}"];
   _ = C.passed "yosys synth_gowin {jPath}";
   _ = trySeeds pnrBin jPath pnrPath cstPath "27" ["1", "2", "3", "4", "5"];
   _ = C.command [packBin, "-d", "GW2A-18C", "-o", fsPath, pnrPath];

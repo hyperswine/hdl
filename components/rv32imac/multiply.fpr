@@ -1,0 +1,17 @@
+# Four unsigned 16x16 products fit the native 18x18 DSPs. The high word
+# subtracts the unsigned cross terms contributed by negative operands.
+H = use "../../hdl".
+S = use "signals".
+product a b funct =
+  lo = fn x -> H.zext 32 (H.slice 15 0 x);
+  hi = fn x -> H.zext 32 (H.slice 31 16 x);
+  p00 = H.mul (lo a) (lo b);
+  p01 = H.mul (lo a) (hi b);
+  p10 = H.mul (hi a) (lo b);
+  p11 = H.mul (hi a) (hi b);
+  mid = H.add (hi p00) (H.add (lo p01) (lo p10));
+  upper = H.add p11 (H.add (hi mid) (H.add (hi p01) (hi p10)));
+  signedA = S.both (S.anyOf funct [1,2]) (H.bit 31 a);
+  signedB = S.both (S.is funct 1) (H.bit 31 b);
+  corrected = H.sub (H.sub upper (H.mux signedA b S.zero)) (H.mux signedB a S.zero);
+  H.mux (S.is funct 0) (H.concat (H.trunc 16 mid) (H.trunc 16 p00)) corrected.

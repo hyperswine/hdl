@@ -1,0 +1,18 @@
+H = use "../../hdl".
+L = use "std/list".
+zero = H.const32 0.
+c = H.constBits.
+is sig n = H.eq sig (c (H.sigWidth sig) n).
+both = H.andGate.
+either = H.orGate.
+inv = H.notGate.
+bit = H.bit.
+mux = H.mux.
+pack parts = case parts of
+    first :: rest -> L.fold H.concat first rest
+  | Nil -> error "empty bit field".
+choose cases fallback = L.foldr (fn pair acc -> case pair of (test,value) -> mux test value acc) fallback cases.
+decode key cases fallback = choose (List.map (fn pair -> case pair of (n,val) -> (is key n,val)) cases) fallback.
+anyOf key values = L.fold either (H.constBool False) (List.map (is key) values).
+signedLess a b = mux (H.xorGate (bit 31 a) (bit 31 b)) (bit 31 a) (H.ult a b).
+neg x = H.sub zero x.

@@ -1,0 +1,18 @@
+# Both backends receive the same graph. tools/verify.sol checks the miter in Yosys.
+H = use "../hdl".
+a = H.inputBits "a" 5.
+b = H.inputBits "b" 5.
+s = H.inputBool "sel".
+q = H.regState "q" 5 21.
+circuit = H.elaborateSeq [H.regDef "q" 5 21 (H.mux s a q)] [
+  ("qout", q), ("inv", H.bitNot a), ("ab", H.bitAnd a b), ("either", H.bitOr a b),
+  ("different", H.bitXor a b), ("sum", H.add a b), ("diff", H.sub a b),
+  ("product", H.mul a b), ("equal", H.eq a b), ("less", H.ult a b),
+  ("leftshift", H.shl a b), ("rightshift", H.shr a b), ("joined", H.concat a b),
+  ("middle", H.slice 3 1 a), ("singlebit", H.slice 2 2 a),
+  ("narrow", H.trunc 1 b), ("wide", H.zext 60 b), ("signedwide", H.sext 60 a),
+  ("signbit", H.sext 5 s), ("constant", H.constBits 60 (BITSHIFTL 1 59 + 13))
+].
+
+need r = case r of Ok text -> text | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).
+main = print (need (H.emitVerilog "gold" circuit) + "\n=== RTLIL ===\n" + need (H.emitRtlil "gate" circuit)).

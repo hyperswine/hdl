@@ -1,0 +1,8 @@
+H = use "../../../hdl".
+U = use "../../../components/uart".
+code = H.inputBits "code" 8.
+counter = H.register "interval" 21 0.
+start = H.andGate (H.eq counter.current (H.constBits 21 0)) (H.notGate (H.eq code (H.constBits 8 0))).
+uart = U.uartTx "report" 234 start code.
+circuit = H.elaborateSeq (counter.bindNext (H.add counter.current (H.constBits 21 1)) :: uart.regs) [("tx",uart.tx)].
+main = case H.emitRtlil "rv_report" circuit of Ok il -> print il | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).

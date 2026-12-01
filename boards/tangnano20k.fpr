@@ -110,12 +110,15 @@ emitCst circuit =
         body = strJoin "\n\n" (header :: ls);
         Ok "{body}\n".
 
-# Emit a self-contained Verilog + CST bundle that `tools/synthesise.sol` parses automatically.
-emitBundle topName circuit =
-  case H.emitVerilog topName circuit of
+# Emit a self-contained RTL + CST bundle that `tools/synthesise.sol` parses automatically.
+bundle marker rtl circuit =
+  case rtl of
       Err ds -> Err (strJoin "\n" (List.map H.formatDiag ds))
     | Ok v ->
         case emitCst circuit of
             Err e -> Err e
-          | Ok cst -> Ok "=== VERILOG ===\n{v}\n=== CST ===\n{cst}".
+          | Ok cst -> Ok "=== {marker} ===\n{v}\n=== CST ===\n{cst}".
 
+
+emitBundle topName circuit = bundle "VERILOG" (H.emitVerilog topName circuit) circuit.
+emitRtlilBundle topName circuit = bundle "RTLIL" (H.emitRtlil topName circuit) circuit.

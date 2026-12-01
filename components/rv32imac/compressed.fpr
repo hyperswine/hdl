@@ -1,0 +1,56 @@
+# Expand RV32 integer C instructions; zero is the illegal instruction sentinel.
+H = use "../../hdl".
+S = use "signals".
+c = H.constBits.
+pack = S.pack.
+s = H.slice.
+b = H.bit.
+z = H.zext.
+sx = H.sext.
+is = S.is.
+sel = H.mux.
+
+imm op f rd rs value = pack [value,rs,c 3 f,rd,c 7 op].
+regOp f7 f rd rs rt = pack [c 7 f7,rt,rs,c 3 f,rd,c 7 51].
+store rs rt off = pack [s 11 5 off,rt,rs,c 3 2,s 4 0 off,c 7 35].
+jump rd off = pack [b 20 off,s 10 1 off,b 11 off,s 19 12 off,rd,c 7 111].
+branch f rs off = pack [b 12 off,s 10 5 off,c 5 0,rs,c 3 f,s 4 1 off,b 11 off,c 7 99].
+legal cond word = sel cond word S.zero.
+
+expand h =
+  bit = fn n -> b n h;
+  field = fn hi lo -> s hi lo h;
+  rd = field 11 7;
+  rt = field 6 2;
+  rp = H.concat (c 2 1) (field 9 7);
+  tp = H.concat (c 2 1) (field 4 2);
+  sign = bit 12;
+  ci = sx 12 (H.concat sign rt);
+  sp = c 5 2;
+  x0 = c 5 0;
+  x1 = c 5 1;
+  add4 = z 12 (pack [field 10 7,field 12 11,bit 5,bit 6,c 2 0]);
+  off = z 12 (pack [bit 5,field 12 10,bit 6,c 2 0]);
+  add16 = sx 12 (pack [sign,field 4 3,bit 5,bit 2,bit 6,c 4 0]);
+  joff = sx 21 (pack [sign,bit 8,field 10 9,bit 6,bit 7,bit 2,bit 11,field 5 3,c 1 0]);
+  boff = sx 13 (pack [sign,field 6 5,bit 2,field 11 10,field 4 3,c 1 0]);
+  lwsp = z 12 (pack [field 3 2,sign,field 6 4,c 2 0]);
+  swsp = z 12 (pack [field 8 7,field 12 9,c 2 0]);
+  rr = S.decode (field 6 5) [(0,regOp 32 0 rp rp tp),(1,regOp 0 4 rp rp tp),(2,regOp 0 6 rp rp tp),(3,regOp 0 7 rp rp tp)] S.zero;
+  arithmetic = S.decode (field 11 10) [
+    (0,legal (S.inv sign) (imm 19 5 rp rp (z 12 rt))),
+    (1,legal (S.inv sign) (imm 19 5 rp rp (pack [c 7 32,rt]))),
+    (2,imm 19 7 rp rp ci),(3,legal (S.inv sign) rr)] S.zero;
+  cr = sel (is rt 0)
+    (sel (is rd 0) (sel sign (H.const32 1048691) S.zero) (imm 103 0 (sel sign x1 x0) rd (c 12 0)))
+    (regOp 0 0 rd (sel sign rd x0) rt);
+  S.decode (H.concat (field 1 0) (field 15 13)) [
+    (0,legal (S.inv (is add4 0)) (imm 19 0 tp sp add4)), (2,imm 3 2 tp rp off), (6,store rp tp off),
+    (8,imm 19 0 rd rd ci), (9,jump x1 joff), (10,imm 19 0 rd x0 ci),
+    (11,sel (is rd 2) (legal (S.inv (is add16 0)) (imm 19 0 sp sp add16))
+      (legal (S.inv (is ci 0)) (pack [sx 20 ci,rd,c 7 55]))),
+    (12,arithmetic), (13,jump x0 joff), (14,branch 0 rp boff), (15,branch 1 rp boff),
+    (16,legal (S.inv sign) (imm 19 1 rd rd (z 12 rt))),
+    (18,legal (S.inv (is rd 0)) (imm 3 2 rd sp lwsp)), (20,cr), (22,store sp rt swsp)] S.zero.
+
+circuit = H.elaborate [("expanded", expand (H.inputBits "halfword" 16))].

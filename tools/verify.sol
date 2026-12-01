@@ -45,12 +45,25 @@ checkYosys xs = case xs of
       _ = C.passed "yosys {dst}";
       checkYosys rest.
 
+checkRtlil =
+  raw = C.command ["fpr", "run", "tests/rtlil_equivalence.fpr"];
+  mark = "=== RTLIL ===";
+  i = Str.indexOf mark raw;
+  _ = C.check "missing RTLIL equivalence fixture" (i >= 0);
+  gold = Str.slice raw 0 i;
+  gate = Str.slice raw (i + Str.len mark) (Str.len raw);
+  _ = C.writeText "build/rtlil_gold.v" gold;
+  _ = C.writeText "build/rtlil_gate.il" gate;
+  _ = C.live ["yosys", "-q", "-p", "read_verilog build/rtlil_gold.v; read_rtlil build/rtlil_gate.il; proc; check -assert; miter -equiv -flatten gold gate miter; hierarchy -top miter; opt; sat -verify -seq 4 -set-at 1 in_rst 1 -prove-skip 1 -prove trigger 0"];
+  _ = C.passed "RTLIL matches Verilog for all operators and four clock steps from reset";
+  Unit.
+
 >! _ = C.setupDirs ["build"];
    _ = emitAll examples;
    _ = if hasTool "iverilog"
      then checkIverilog examples
      else _ = print "SKIP  iverilog not found (install with: brew install icarus-verilog)"; Unit;
    _ = if hasTool "yosys"
-     then checkYosys examples
+     then _ = checkYosys examples; checkRtlil
      else _ = print "SKIP  yosys not found (install with: brew install yosys)"; Unit;
    Unit.

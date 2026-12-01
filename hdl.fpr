@@ -13,6 +13,7 @@ Sm = use "src/sim".
 Vg = use "src/verilog".
 Vc = use "src/vcd".
 Nl = use "src/netlist".
+Il = use "src/rtlil".
 Op = use "src/optimise".
 
 bundleVersion = "0.1.1".
@@ -80,5 +81,6 @@ runCycles = Sm.runCycles.
 runTrace = Sm.runTrace.
 emitVerilog = Vg.emitVerilog.
 emitNetlist = Nl.emitNetlist.
+emitRtlil = Il.emitRtlil.
 emitVcd = Vc.emitVcd.
 formatDiag = Ir.formatDiag.

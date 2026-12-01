@@ -1,0 +1,101 @@
+# Direct Yosys RTLIL backend. Private ($) wires cannot collide with public ports.
+L = use "std/list".
+S = use "std/string".
+Ir = use "ir".
+Vl = use "validate".
+
+publicName name = (chr 92) + name.
+node id = "$node{id}".
+state name = "$state_{name}".
+
+literal w value =
+  digits = List.map (fn i -> if band (BITSHIFTR value i) 1 == 1 then "1" else "0") (L.reverse (L.range 0 (w - 1)));
+  "{w}'" + strJoin "" digits.
+
+param name value = "    parameter {publicName name} {value}".
+pin name signal = "    connect {publicName name} {signal}".
+cell kind id params pins =
+  strJoin "\n" (["  cell ${kind} {id}"] + params + pins + ["  end"]).
+wire w name = "  wire width {w} {name}".
+connect lhs rhs = "  connect {lhs} {rhs}".
+
+binaryKind Ir.OpAnd = "and".
+binaryKind Ir.OpOr = "or".
+binaryKind Ir.OpXor = "xor".
+binaryKind Ir.OpAdd = "add".
+binaryKind Ir.OpSub = "sub".
+binaryKind Ir.OpMul = "mul".
+binaryKind Ir.OpEq = "eq".
+binaryKind Ir.OpUlt = "lt".
+binaryKind Ir.OpShl = "shl".
+binaryKind Ir.OpShr = "shr".
+binaryKind _ = error "unexpected binary operation".
+
+# $pos implements zero/sign extension and truncation using explicit widths.
+unary nodes kind signedA id a w =
+  cell kind "$op{id}" [param "A_SIGNED" (str signedA), param "A_WIDTH" (str (Vl.lookupWidth nodes a)), param "Y_WIDTH" (str w)]
+    [pin "A" (node a), pin "Y" (node id)].
+
+lowerOp nodes id op args w = case (op, args) of
+    (Ir.OpSlice hi lo, [a]) -> connect (node id) "{node a} [{hi}:{lo}]"
+  | (Ir.OpConcat, [a,b]) -> connect (node id) "{chr 123} {node a} {node b} {chr 125}"
+  | (Ir.OpNot, [a]) -> unary nodes "not" 0 id a w
+  | (Ir.OpZext _, [a]) -> unary nodes "pos" 0 id a w
+  | (Ir.OpSext _, [a]) -> unary nodes "pos" 1 id a w
+  | (Ir.OpTrunc _, [a]) -> unary nodes "pos" 0 id a w
+  | (Ir.OpMux, [s,t,f]) ->
+      cell "mux" "$op{id}" [param "WIDTH" (str w)]
+        [pin "A" (node f), pin "B" (node t), pin "S" (node s), pin "Y" (node id)]
+  | (_, [a,b]) ->
+      cell (binaryKind op) "$op{id}"
+        [param "A_SIGNED" "0", param "B_SIGNED" "0", param "A_WIDTH" (str (Vl.lookupWidth nodes a)),
+         param "B_WIDTH" (str (Vl.lookupWidth nodes b)), param "Y_WIDTH" (str w)]
+        [pin "A" (node a), pin "B" (node b), pin "Y" (node id)]
+  | _ -> error "unexpected operands in validated circuit".
+
+driver nodes n = case n of
+    Ir.NInput id name _ -> connect (node id) (publicName name)
+  | Ir.NConst id w value -> connect (node id) (literal w value)
+  | Ir.NRegOut id name _ _ -> connect (node id) (state name)
+  | Ir.NComb id op args w -> lowerOp nodes id op args w.
+
+registerCell (Ir.RegSpec name w reset next) =
+  cell "sdff" "$reg_{name}"
+    [param "WIDTH" (str w), param "CLK_POLARITY" "1", param "SRST_POLARITY" "1", param "SRST_VALUE" (literal w reset)]
+    [pin "CLK" (publicName "clk"), pin "SRST" (publicName "rst"), pin "D" (node next), pin "Q" (state name)].
+
+inputPorts : (nodes : List Ir.Node | measure nodes) -> List (String, String, Int) .
+inputPorts nodes = case nodes of
+    Nil -> Nil
+  | Ir.NInput _ name w :: rest -> ("input", name, w) :: inputPorts rest
+  | _ :: rest -> inputPorts rest.
+
+portDecls : (ports : List (String, String, Int) | measure ports) -> Int -> List String .
+portDecls ports index = case ports of
+    Nil -> Nil
+  | (direction,name,w) :: rest ->
+      "  wire width {w} {direction} {index} {publicName name}" :: portDecls rest (index + 1).
+
+# RTLIL identifiers end at whitespace. Reject control characters before rendering.
+validName name = strlen name > 0 and S.allChars (fn byte -> byte > 32 and byte != 127) name.
+
+portName (_,n,_) = n.
+
+emitRtlil : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result String (List Ir.Diagnostic) .
+emitRtlil modName c =
+  case Vl.validate c of
+      Err ds -> Err ds
+    | Ok vc ->
+        clockPorts = (case vc.regs of Nil -> Nil | _ -> [("input","clk",1), ("input","rst",1)]);
+        ports = clockPorts + inputPorts vc.nodes + List.map (fn o -> ("output", Ir.outName o, Ir.outWidth o)) vc.outputs;
+        names = List.map portName ports;
+        if not (L.all validName ([modName] + names + List.map Ir.regName vc.regs))
+          then Err [Ir.Diagnostic "rtlil" "empty name or whitespace/control character in identifier"]
+        else if L.any (fn n -> List.len (L.filter (fn other -> other == n) names) > 1) names
+          then Err [Ir.Diagnostic "rtlil" "duplicate port name (including implicit clk/rst)"]
+        else
+          decls = List.map (fn n -> wire (Ir.nodeWidth n) (node (Ir.nodeId n))) vc.nodes
+                + List.map (fn r -> wire (Ir.regWidth r) (state (Ir.regName r))) vc.regs;
+          outputs = List.map (fn o -> connect (publicName (Ir.outName o)) (node (Ir.outNodeId o))) vc.outputs;
+          Ok (strJoin "\n" (["module {publicName modName}"] + portDecls ports 1 + decls
+              + List.map (driver vc.nodes) vc.nodes + List.map registerCell vc.regs + outputs + ["end",""])).

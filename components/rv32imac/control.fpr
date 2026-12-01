@@ -1,0 +1,96 @@
+# One instruction and at most one word request in flight. An environment trap
+# stops retirement and exposes the faulting PC and RISC-V cause to the host.
+H = use "../../hdl".
+S = use "signals".
+is = S.is.
+both = S.both.
+either = S.either.
+mux = H.mux.
+c = H.constBits.
+
+fetchState = 0.
+crossState = 1.
+decodeState = 2.
+execState = 3.
+dataState = 4.
+modifyState = 5.
+divideState = 6.
+retireState = 7.
+trapState = 8.
+
+circuit =
+  stage = H.register "stage" 4 0;
+  pc = H.register "ip" 32 0;
+  raw = H.register "raw" 32 0;
+  insn = H.register "insn" 32 0;
+  old = H.register "old" 32 0;
+  reservation = H.register "reservation" 32 0;
+  reserved = H.register "reserved" 1 0;
+  scFailure = H.register "sc_failure" 1 0;
+  cause = H.register "cause" 4 0;
+  st = is stage.current;
+  fetch = st fetchState;
+  cross = st crossState;
+  decode = st decodeState;
+  exec = st execState;
+  data = st dataState;
+  modify = st modifyState;
+  dividing = st divideState;
+  retire = st retireState;
+  halted = st trapState;
+  ack = H.inputBool "ack";
+  fault = H.inputBool "fault";
+  rdata = H.input32 "rdata";
+  addr = H.input32 "effective";
+  valid = H.inputBool "valid";
+  atomic = H.inputBool "atomic_op";
+  lr = H.inputBool "lr";
+  sc = H.inputBool "sc";
+  store = H.inputBool "store_op";
+  load = H.inputBool "load_op";
+  divOp = H.inputBool "divide_op";
+  mem = either atomic (either load store);
+  failed = S.inv (both reserved.current (H.eq addr reservation.current));
+  skip = both sc failed;
+  high = H.bit 1 pc.current;
+  half = mux high (H.slice 31 16 rdata) (H.trunc 16 rdata);
+  needCross = both high (is (H.trunc 2 half) 3);
+  short = S.inv (is (H.trunc 2 raw.current) 3);
+  alignedPC = H.bitAnd pc.current (H.const32 4294967292);
+  memoryFault = both ack fault;
+  badAlign = both mem (H.inputBool "misaligned");
+  fetchStage = either fetch cross;
+  readOnly = either load lr;
+  dataFault = both (either data modify) memoryFault;
+  trap = either (both fetchStage memoryFault)
+    (either (both exec (either (S.inv valid) badAlign)) dataFault);
+  trapCause = S.choose [(fetchStage,c 4 1),(dataFault,mux readOnly (c 4 5) (c 4 7)),
+    (both valid badAlign,mux readOnly (c 4 4) (c 4 6)),(is insn.current 115,c 4 11),
+    (is insn.current 1048691,c 4 3)] (c 4 2);
+  nextStage = S.choose [(trap,c 4 trapState),(both fetch ack,mux needCross (c 4 crossState) (c 4 decodeState)),
+    (both cross ack,c 4 decodeState),(decode,c 4 execState),
+    (exec,S.choose [(divOp,c 4 divideState),(both mem (S.inv skip),c 4 dataState)] (c 4 retireState)),
+    (both data ack,mux (both atomic (S.inv (either lr sc))) (c 4 modifyState) (c 4 retireState)),
+    (both modify ack,c 4 retireState),(both dividing (H.inputBool "div_done"),c 4 retireState),(retire,c 4 fetchState)] stage.current;
+  newRaw = mux cross (H.concat (H.trunc 16 rdata) (H.trunc 16 raw.current))
+                     (mux high (H.zext 32 half) rdata);
+  wr = either modify (both data (either store sc));
+  clear = both exec (either sc (either store (both atomic (S.inv lr))));
+  wb = S.choose [(divOp,H.input32 "div_result"),(sc,H.zext 32 scFailure.current),
+    (atomic,old.current),(load,H.input32 "load_data")] (H.input32 "alu_result");
+  H.elaborateSeq [
+    stage.bindNext nextStage, pc.bindNext (mux retire (H.input32 "next_pc") pc.current),
+    raw.bindNext (mux (both fetchStage ack) newRaw raw.current),
+    insn.bindNext (mux decode (mux short (H.input32 "expanded") raw.current) insn.current),
+    old.bindNext (mux (both data ack) rdata old.current),
+    reservation.bindNext (mux (both data lr) addr reservation.current),
+    reserved.bindNext (S.choose [(clear,H.constBool False),(both lr (both data ack),H.constBool True)] reserved.current),
+    scFailure.bindNext (mux (both exec sc) failed scFailure.current),
+    cause.bindNext (mux trap trapCause cause.current)] [
+    ("bus_valid",either fetchStage (either data modify)),("bus_write",wr),
+    ("bus_addr",S.choose [(fetch,alignedPC),(cross,H.add alignedPC (H.const32 4))] addr),
+    ("bus_mask",mux modify (c 4 15) (H.inputBits "mask" 4)),
+    ("bus_wdata",mux modify (H.input32 "amo_data") (H.input32 "store_data")),
+    ("instruction",insn.current),("halfword",H.trunc 16 raw.current),("short_insn",short),
+    ("pc",pc.current),("memory_word",old.current),("div_start",both exec divOp),
+    ("rf_write",both retire (H.inputBool "write_rd")),("wb",wb),("halted",halted),("trap_cause",cause.current)].

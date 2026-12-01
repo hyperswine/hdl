@@ -1,0 +1,15 @@
+# The small RTL modules keep elaboration independent of repeated subexpressions
+# at component boundaries. Each module is emitted directly from the HDL graph.
+H = use "../../hdl".
+C = use "compressed".
+E = use "execute".
+D = use "divide".
+F = use "control".
+Mem = use "../memory".
+file =
+  rf = Mem.regFile2R1W "x" 32 32 True (H.inputBool "we") (H.inputBits "rd" 5)
+    (H.input32 "wd") (H.inputBits "rs1" 5) (H.inputBits "rs2" 5);
+  H.elaborateSeq rf.regs [("a",rf.rdata1),("bdata",rf.rdata2)].
+emit name graph = case H.emitRtlil name graph of Ok il -> il | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).
+main = print (strJoin "\n" [emit "rv_expand" C.circuit,emit "rv_execute" E.circuit,
+  emit "rv_divide" D.circuit,emit "rv_control" F.circuit,emit "rv_registers" file]).

@@ -66,7 +66,7 @@ From the repo root, put FP-RISC and OSS CAD Suite on PATH. On this Mac:
 ```sh
 export PATH="$HOME/Documents/Libs/oss-cad-suite/bin:$PATH"
 sh tools/tang-demo.sh trafficlight
-sol project.sol flash build/tangnano20k/trafficlight/trafficlight.fs
+fpr sol project.sol load build/tangnano20k/trafficlight/trafficlight.fs
 ```
 
 Substitute any example filename stem for `trafficlight`. Each demo uses the
@@ -88,6 +88,26 @@ visually confirmed that the six onboard LEDs counted in the expected binary patt
 | uart | LED0 shows TX and LED1 shows busy as the transmitter repeats 0x55 at visible speed. |
 | rv32cpu | Register x1 accumulates the sum from 5 down to 1 and stops at 15. |
 | blinky_tn20k | Six LEDs count in binary, advancing about every 0.155 seconds. |
+
+## Emit a Tang Nano netlist directly
+
+`H.emitRtlil moduleName circuit` returns Yosys RTLIL text or validation diagnostics.
+For a board design, `Board.emitRtlilBundle moduleName circuit` includes the
+pin constraints generated from its ports. The synthesis command reads RTLIL
+directly and uses Yosys to map the generic cells to Gowin primitives.
+
+```sh
+fpr sol project.sol synthesise examples/blinky_rtlil_tn20k.fpr
+```
+
+In `build/`, this produces `blinky_rtlil_tn20k.il` (direct netlist),
+`blinky_rtlil_tn20k.cst` (pin constraints), `blinky_rtlil_tn20k.json`
+(mapped netlist), `blinky_rtlil_tn20k_pnr.json` (routed design), and
+`blinky_rtlil_tn20k.fs` (bitstream).
+
+## RV32IMAC processor
+
+The [Tang Nano 20K processor](boards/tangnano20k/rv32imac/README.md) adds a multicycle RV32IMAC core with BRAM boot, DSP multiplication and onboard SDRAM.
 
 ## Licence
 

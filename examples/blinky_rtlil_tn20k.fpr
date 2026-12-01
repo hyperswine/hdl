@@ -1,0 +1,7 @@
+# Same board circuit as blinky_tn20k, emitted directly as Yosys RTLIL.
+H = use "../hdl".
+Board = use "../boards/tangnano20k".
+Blink = use "blinky_tn20k".
+main = case Board.emitRtlilBundle "blinky_rtlil_tn20k" (H.optimise Blink.circuit) of
+    Ok il -> print il
+  | Err message -> error message.
