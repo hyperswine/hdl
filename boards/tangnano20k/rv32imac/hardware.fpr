@@ -1,0 +1,6 @@
+H = use "../../../hdl".
+Core = use "../../../components/rv32imac/core".
+emit name graph = case H.emitGowinRtlil name graph of
+    Ok il -> il
+  | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).
+main = print (Core.modules emit).

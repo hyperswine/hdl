@@ -3,7 +3,12 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-out="$root/build/imac"
+mhz=${CLOCK_MHZ:-27}
+case "$mhz" in
+    27) board=system; out="$root/build/imac" ;;
+    54) board=system54; out="$root/build/imac-54" ;;
+    *) echo "CLOCK_MHZ must be 27 or 54" >&2; exit 2 ;;
+esac
 mkdir -p "$out"
 cd "$out"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$root/.cache}"
@@ -13,8 +18,6 @@ if [ -n "${OSS_CAD_SUITE:-}" ]; then
 fi
 fpr=${FPR:-fpr}
 yosys=${YOSYS:-yosys}
-"$fpr" run "$root/components/rv32imac/core.fpr" > core.il
-"$fpr" run "$here/report.fpr" > report.il
 riscv64-unknown-elf-as -march=rv32imac -mabi=ilp32 "${BOOT_ASM:-$root/tests/rv32imac/boot.S}" -o boot.o
 riscv64-unknown-elf-ld -m elf32lriscv -Ttext=0 -e _start boot.o -o boot.elf
 riscv64-unknown-elf-objcopy -O binary boot.elf boot.bin
@@ -25,19 +28,22 @@ image = Path("boot.bin").read_bytes()
 assert len(image) <= 8192, "boot image exceeds BRAM"
 Path("boot.hex").write_text("".join(f"{w:08x}\n" for w, in struct.iter_unpack("<I", image.ljust(8192, b"\0"))))
 PY
+"$fpr" run "$here/$board.fpr" > board.il
 if [ "${1:-}" = sim ]; then
-    "$yosys" -Q -q -p "read_rtlil core.il; read_rtlil report.il; check -assert; write_verilog -noattr generated.v"
-    iverilog -g2012 -s tb -o sim.vvp generated.v "$root/components/rv32imac/core.v" "$root/tests/rv32imac/tb.v"
-    vvp sim.vvp
-    iverilog -g2012 -s system_tb -o board.vvp generated.v "$root/components/rv32imac/core.v" \
-        "$here/top.v" "$here/sdram/memory.v" "$here/sdram/sdram.v" "$root/tests/rv32imac/system_tb.v"
-    vvp board.vvp
+    "$fpr" run "$root/components/rv32imac/core.fpr" > core.il
+    "$yosys" -Q -q -p "read_rtlil core.il; hierarchy -check -top rv32imac; check -assert; write_cxxrtl cpu.cc"
+    "$yosys" -Q -q -p "read_rtlil core.il; read_rtlil board.il; hierarchy -check -top system; check -assert; write_cxxrtl system.cc"
+    inc=$("${YOSYS_CONFIG:-yosys-config}" --datdir)/include/backends/cxxrtl/runtime
+    for model in cpu board; do
+        "${CXX:-c++}" -O2 -std=c++17 -DCLOCK_MHZ="$mhz" -I"$inc" -I. "$root/tests/rv32imac/${model}_sim.cc" -o "$model-sim"
+        "./$model-sim"
+    done
     exit
 fi
-# Read the processor directly as RTLIL. Verilog supplies the physical memory
-# interface, clocking and structural port connections.
-"$yosys" -Q -l synth.log -p "read_rtlil core.il; read_rtlil report.il; read_verilog -sv \"$root/components/rv32imac/core.v\" \"$here/top.v\" \"$here/sdram/sdram.v\" \"$here/sdram/memory.v\" \"$here/sdram/pll.v\"; synth_gowin -top top -json mapped.json" > /dev/null
+"$fpr" run "$here/hardware.fpr" > core.il
+# The HDL backend emits each eligible multiplier as a physical cell before synthesis.
+"$yosys" -Q -l synth.log -p 'read_rtlil core.il; read_rtlil board.il; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 4 t:MULT18X18; select -assert-any t:SPX9 t:SP t:pROM' > /dev/null
 nextpnr-himbaechel --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C \
-    --vopt "cst=$here/pins.cst" --freq 27 --json mapped.json --write board-routed.json \
+    --vopt "cst=$here/pins.cst" --freq "$mhz" --json mapped.json --write board-routed.json \
     --report board-timing.json
 gowin_pack -d GW2A-18C -o rv32imac.fs board-routed.json

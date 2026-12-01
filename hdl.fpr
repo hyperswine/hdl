@@ -82,5 +82,6 @@ runTrace = Sm.runTrace.
 emitVerilog = Vg.emitVerilog.
 emitNetlist = Nl.emitNetlist.
 emitRtlil = Il.emitRtlil.
+emitGowinRtlil = Il.emitGowinRtlil.
 emitVcd = Vc.emitVcd.
 formatDiag = Ir.formatDiag.

@@ -1,4 +1,4 @@
-"""Run upstream riscv-tests assembly programs on the generated Icarus CPU model."""
+"""Run upstream riscv-tests assembly programs on the generated CXXRTL CPU model."""
 import argparse
 from pathlib import Path
 import struct
@@ -28,10 +28,10 @@ for src in tests:
     image = (work/"test.bin").read_bytes()
     words = struct.iter_unpack("<I", image + bytes(-len(image) % 4))
     (work/"test.hex").write_text("".join(f"{v:08x}\n" for v, in words))
-    cmd = ["vvp", out/"sim.vvp", "+image=upstream/test.hex"]
+    cmd = [out/"cpu-sim", "upstream/test.hex"]
     # This execution environment traps the first misaligned halfword load.
     if src.stem == "ma_data":
-        cmd.append("+cause=4")
+        cmd.append("4")
     run = subprocess.run(cmd, cwd=out, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if run.returncode or "PASS" not in run.stdout:
         raise SystemExit(f"{src}: {run.stdout}")

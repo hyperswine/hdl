@@ -18,6 +18,12 @@ try:
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
     termios.tcflush(fd, termios.TCIFLUSH)
     deadline = time.monotonic() + 5
+    # The FTDI bridge can still deliver buffered startup bytes after tcflush.
+    # Frames are 78 ms apart. Start checking after the first inter-frame gap.
+    while select.select([fd], [], [], 0.04)[0]:
+        os.read(fd, 8192)
+        if time.monotonic() >= deadline:
+            raise SystemExit("diagnostic failed, no idle gap between frames")
     data = bytearray()
     while len(data) < 12 and time.monotonic() < deadline:
         if select.select([fd], [], [], 0.2)[0]:

@@ -17,10 +17,10 @@ Op = Type (
   | OpShr
   | OpMux
   | OpSlice hi lo
-  | OpConcat
-  | OpZext toW
-  | OpSext toW
-  | OpTrunc toW
+  | OpConcat # concatenate bits
+  | OpZext toW # zero extend
+  | OpSext toW # sign extend
+  | OpTrunc toW # truncate to width
 ).
 
 # Node: each node carries its unique integer id and explicit bit width.

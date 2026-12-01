@@ -48,6 +48,13 @@ extractLastLed rows =
       Nil -> 0
     | outs :: _ -> (case H.getOutput "led" outs of Ok b -> H.bitsValue b | Err _ -> 0).
 
+# Narrow unsigned operands may be widened for a full result before multiplying.
+# A 19th source bit (or sign extension) must survive through generic lowering.
+productHas emitter width extend token =
+  operand = fn name -> extend 32 (H.inputBits name width);
+  graph = H.elaborate [("product", H.mul (operand "a") (operand "b"))];
+  case emitter "multiply" graph of Ok text -> Str.contains token text | Err _ -> False.
+
 tests =
   # 1. Board CST auto-emission for uart_hello_tn20k
   uSim = UartDemo.circuitOf 2 4;
@@ -88,6 +95,10 @@ tests =
   rUartOk = takeN 15 rBytes == rExpected;
 
   [
+    Test.that "Gowin DSP: 18-bit unsigned operands bind to MULT18X18" (productHas H.emitGowinRtlil 18 H.zext "MULT18X18"),
+    Test.that "Gowin DSP: wide input retains generic multiply" (productHas H.emitGowinRtlil 19 H.zext "cell $mul "),
+    Test.that "Gowin DSP: sign extension retains generic multiply" (productHas H.emitGowinRtlil 16 H.sext "cell $mul "),
+    Test.that "generic RTLIL: target-independent multiplication" (productHas H.emitRtlil 16 H.zext "cell $mul "),
     Test.that "tangnano20k: emitCst emits only used board pins" cstOk,
     Test.that "tangnano20k: emitCst rejects unknown port names" badRejected,
     Test.that "uart_hello_tn20k: streams 'Hello...' over 8N1 UART TX" uStartsHello,

@@ -1,0 +1,67 @@
+# 27 or 54 MHz, 32-bit SDR, burst length one, CAS 2. Only one request is active.
+# Command, address and DQ controls are registered together on the core clock.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+c = H.constBits.
+is = S.is.
+both = S.both.
+mux = H.mux.
+powerUp = 0.
+configure = 1.
+idle = 2.
+access = 3.
+refreshing = 4.
+complete = 5.
+circuit scale =
+  countWidth = 12 + scale;
+  ageWidth = 8 + scale;
+  state = H.register "state" 3 powerUp;
+  count = H.register "count" countWidth 0;
+  age = H.register "refresh_age" ageWidth 0;
+  command = H.register "command" 3 7;
+  address = H.register "address_pins" 11 0;
+  bank = H.register "bank_pins" 2 0;
+  drive = H.register "drive" 1 0;
+  mask = H.register "mask_pins" 4 0;
+  savedMask = H.register "write_mask" 4 0;
+  column = H.register "column" 8 0;
+  write = H.register "write_request" 1 0;
+  payload = H.register "payload" 32 0;
+  result = H.register "read_result" 32 0;
+  addr = H.input32 "bus_addr";
+  phase = is state.current;
+  tick = is count.current;
+  at = fn st n -> both (phase st) (tick n);
+  due = is age.current (270 * scale - 1);
+  refresh = both (phase idle) due;
+  accept = both (phase idle) (both (S.inv due) (H.inputBool "ram_req"));
+  cas = at access (scale - 1);
+  writing = both cas write.current;
+  reading = both cas (S.inv write.current);
+  capture = both (at access (scale + 2)) (S.inv write.current);
+  nextState = S.choose [(at powerUp (5400 * scale),c 3 configure),(at configure (12 * scale),c 3 idle),
+    (refresh,c 3 refreshing),(accept,c 3 access),(at refreshing (4 * scale),c 3 idle),
+    (at access (scale + 3),c 3 complete),(phase complete,c 3 idle)] state.current;
+  precharge = at configure 0;
+  setMode = at configure (9 * scale);
+  issueRefresh = S.either refresh (S.either (at configure scale) (at configure (5 * scale)));
+  cmd = S.choose [(precharge,c 3 2),(issueRefresh,c 3 1),(setMode,c 3 0),
+    (accept,c 3 3),(writing,c 3 4),(reading,c 3 5)] (c 3 7);
+  newAddress = S.choose [(precharge,c 11 1024),(setMode,c 11 32),
+    (accept,H.slice 20 10 addr),(cas,H.concat (c 3 4) column.current)] address.current;
+  H.elaborateSeq [
+    state.bindNext nextState,
+    count.bindNext (mux (H.eq state.current nextState) (H.add count.current (c countWidth 1)) (c countWidth 0)),
+    age.bindNext (mux refresh (c ageWidth 0) (mux due age.current (H.add age.current (c ageWidth 1)))),
+    command.bindNext cmd,address.bindNext newAddress,
+    bank.bindNext (mux accept (H.slice 22 21 addr) bank.current),
+    column.bindNext (mux accept (H.slice 9 2 addr) column.current),
+    write.bindNext (mux accept (H.inputBool "bus_write") write.current),
+    payload.bindNext (mux accept (H.input32 "bus_wdata") payload.current),
+    savedMask.bindNext (mux accept (H.inputBits "bus_mask" 4) savedMask.current),
+    mask.bindNext (mux writing (H.bitNot savedMask.current) (c 4 0)),drive.bindNext writing,
+    result.bindNext (mux capture (H.input32 "dq_in") result.current)]
+    [("ram_done",phase complete),("ram_data",result.current),("dq_drive",drive.current),
+     ("dq_out",payload.current),("O_sdram_dqm",mask.current),("O_sdram_addr",address.current),
+     ("O_sdram_ba",bank.current),("O_sdram_ras_n",H.bit 2 command.current),
+     ("O_sdram_cas_n",H.bit 1 command.current),("O_sdram_wen_n",H.bit 0 command.current)].

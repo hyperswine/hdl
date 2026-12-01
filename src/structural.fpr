@@ -1,0 +1,60 @@
+# Structural RTLIL for hierarchy and device boundaries. Cells use named ports.
+I = use "rtlil".
+L = use "std/list".
+Ir = use "ir".
+Bits = use "bits".
+Str = use "std/string".
+
+ref name = if I.validName name then I.publicName name else error "invalid RTLIL name: {name}".
+select name hi lo = if lo < 0 or hi < lo then error "invalid slice of {name}" else "{ref name} [{hi}:{lo}]".
+pins names = List.map (fn name -> (name,ref name)) names.
+net (name,width) = I.wire width (ref name).
+ports direction entries = List.map (fn pair -> case pair of (n,w) -> (direction,n,w)) entries.
+moduleText name inputs outputs inouts wires body =
+  io = ports "input" inputs + ports "output" outputs + ports "inout" inouts;
+  entries = inputs + outputs + inouts + wires;
+  names = List.map (fn pair -> case pair of (n,_) -> n) entries;
+  if List.len names != List.len (L.unique names) or not (L.all (fn pair -> case pair of (n,w) -> I.validName n and w > 0) entries)
+    then error "duplicate or invalid wire in module {name}"
+    else strJoin "\n" (["module {ref name}"] + I.portDecls io 1 + List.map net wires + body + ["end",""]).
+lines prefix pairs = List.map (fn pair -> case pair of (n,v) -> "    {prefix} {ref n} {v}") pairs.
+instanceOf kind name params connections =
+  strJoin "\n" (["  cell {ref kind} {ref name}"] + lines "parameter" params + lines "connect" connections + ["  end"]).
+
+# Connect matching signal names by default, overriding slices or renamed pins.
+graphInstance kind name graph overrides =
+  clocks = (case graph.regs of Nil -> Nil | _ -> ["clk","rst"]);
+  inputs = List.map I.portName (I.inputPorts graph.nodes);
+  names = clocks + inputs + List.map Ir.outName graph.outputs;
+  defaults = L.filter (fn n -> not (L.any (fn pair -> case pair of (key,_) -> key == n) overrides)) names;
+  keys = List.map (fn pair -> case pair of (n,_) -> n) overrides;
+  if List.len keys != List.len (L.unique keys) or not (L.all (fn k -> L.any (fn n -> n == k) names) keys)
+    then error "duplicate or unknown port override for {kind}"
+    else instanceOf kind name Nil (pins defaults + overrides).
+
+# The data bus has a shared output enable. Split sense/drive signals are also
+# the boundary exposed to cycle simulators that do not resolve external pins.
+bidir name width pad drive enable sense =
+  I.cell "tribuf" (ref name) [I.param "WIDTH" (str width)]
+    [I.pin "A" (ref drive), I.pin "EN" (ref enable), I.pin "Y" (ref pad)]
+  + "\n" + I.connect (ref sense) (ref pad).
+
+# One rising-edge read port. INIT is packed highest-addressed word first.
+syncRom name aw width words clk addr data =
+  size = BITSHIFTL 1 aw;
+  if aw < 1 or aw > 24 or width < 1 or width > 60 or List.len words > size or not (L.all (Bits.fits width) words)
+    then error "invalid ROM dimensions or image"
+  else
+    padded = words + List.map (fn i -> 0) (L.range (List.len words) (size - 1));
+    init = "{size * width}'" + strJoin "" (List.map (I.literalDigits width) (L.reverse padded));
+    empty = (chr 123) + " " + (chr 125);
+    quotedName = Str.replace "\"" "\\\"" (Str.replace (chr 92) ((chr 92) + (chr 92)) name);
+    params = [("MEMID","\"${quotedName}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
+      ("RD_PORTS","1"),("RD_CLK_ENABLE","1'1"),("RD_CLK_POLARITY","1'1"),("RD_INIT_VALUE","{width}'x"),
+      ("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),("INIT",init),("WR_PORTS","0")];
+    zeros = ["RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST",
+             "WR_CLK_ENABLE","WR_CLK_POLARITY","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
+    cs = [("RD_ADDR",addr),("RD_DATA",ref data),("RD_CLK",ref clk),("RD_EN","1'1"),("RD_ARST","1'0"),("RD_SRST","1'0")];
+    strJoin "\n" (["  cell $mem_v2 {ref name}"] + lines "parameter" params
+      + lines "parameter" (List.map (fn n -> (n,"1'0")) zeros) + lines "connect" cs
+      + lines "connect" (List.map (fn n -> (n,empty)) ["WR_CLK","WR_DATA","WR_EN","WR_ADDR"]) + ["  end"]).

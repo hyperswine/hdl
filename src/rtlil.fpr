@@ -8,9 +8,11 @@ publicName name = (chr 92) + name.
 node id = "$node{id}".
 state name = "$state_{name}".
 
-literal w value =
+literalDigits w value =
   digits = List.map (fn i -> if band (BITSHIFTR value i) 1 == 1 then "1" else "0") (L.reverse (L.range 0 (w - 1)));
-  "{w}'" + strJoin "" digits.
+  strJoin "" digits.
+
+literal w value = "{w}'" + literalDigits w value.
 
 param name value = "    parameter {publicName name} {value}".
 pin name signal = "    connect {publicName name} {signal}".
@@ -53,7 +55,7 @@ lowerOp nodes id op args w = case (op, args) of
         [pin "A" (node a), pin "B" (node b), pin "Y" (node id)]
   | _ -> error "unexpected operands in validated circuit".
 
-driver nodes n = case n of
+genericDriver nodes n = case n of
     Ir.NInput id name _ -> connect (node id) (publicName name)
   | Ir.NConst id w value -> connect (node id) (literal w value)
   | Ir.NRegOut id name _ _ -> connect (node id) (state name)
@@ -81,8 +83,32 @@ validName name = strlen name > 0 and S.allChars (fn byte -> byte > 32 and byte !
 
 portName (_,n,_) = n.
 
-emitRtlil : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result String (List Ir.Diagnostic) .
-emitRtlil modName c =
+# Map only products whose operands provably fit the unsigned DSP inputs.
+# Other arithmetic retains the generic lowering.
+unsignedWidth : (nodes : List Ir.Node | measure nodes) -> List Ir.Node -> Int -> Int .
+unsignedWidth nodes all id = case nodes of
+    Nil -> 0
+  | n :: rest -> if Ir.nodeId n != id then unsignedWidth rest all id
+      else case n of
+          Ir.NComb _ (Ir.OpZext _) [src] _ -> Vl.lookupWidth all src
+        | _ -> Ir.nodeWidth n.
+
+gowinDriver nodes n = case n of
+    Ir.NComb id Ir.OpMul [a,b] w ->
+      wa = unsignedWidth nodes nodes a;
+      wb = unsignedWidth nodes nodes b;
+      operand = fn arg bits -> if bits == 18 then "{node arg} [17:0]" else
+        "{chr 123} {18 - bits}'0 {node arg} [{bits - 1}:0] {chr 125}";
+      out = "$product{id}";
+      if wa > 0 and wa <= 18 and wb > 0 and wb <= 18 and w <= 36 then
+        strJoin "\n" [wire 36 out,"  cell {publicName "MULT18X18"} $dsp{id}",
+          pin "A" (operand a wa),pin "B" (operand b wb),pin "DOUT" out,
+          strJoin "\n" (List.map (fn p -> pin p "1'0") ["ASIGN","BSIGN","ASEL","BSEL","CLK","CE","RESET"]),
+          pin "SIA" "18'0",pin "SIB" "18'0","  end",connect (node id) "{out} [{w - 1}:0]"]
+      else genericDriver nodes n
+  | _ -> genericDriver nodes n.
+
+emitUsing driver modName c =
   case Vl.validate c of
       Err ds -> Err ds
     | Ok vc ->
@@ -99,3 +125,6 @@ emitRtlil modName c =
           outputs = List.map (fn o -> connect (publicName (Ir.outName o)) (node (Ir.outNodeId o))) vc.outputs;
           Ok (strJoin "\n" (["module {publicName modName}"] + portDecls ports 1 + decls
               + List.map (driver vc.nodes) vc.nodes + List.map registerCell vc.regs + outputs + ["end",""])).
+
+emitRtlil = emitUsing genericDriver.
+emitGowinRtlil = emitUsing gowinDriver.

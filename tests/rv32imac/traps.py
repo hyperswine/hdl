@@ -21,7 +21,7 @@ cases = [
 ]
 for name, words, cause, offset in cases:
     (out/"trap.hex").write_text("".join(f"{word:08x}\n" for word in words))
-    run = subprocess.run(["vvp","sim.vvp","+image=trap.hex",f"+cause={cause}"],
+    run = subprocess.run([out/"cpu-sim","trap.hex",str(cause)],
                          cwd=out, capture_output=True,text=True,check=True)
     if f"at {0x80000000 + offset:08x}" not in run.stdout:
         raise SystemExit(f"{name}: {run.stdout}")

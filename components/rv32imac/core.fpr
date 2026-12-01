@@ -11,5 +11,25 @@ file =
     (H.input32 "wd") (H.inputBits "rs1" 5) (H.inputBits "rs2" 5);
   H.elaborateSeq rf.regs [("a",rf.rdata1),("bdata",rf.rdata2)].
 emit name graph = case H.emitRtlil name graph of Ok il -> il | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).
-main = print (strJoin "\n" [emit "rv_expand" C.circuit,emit "rv_execute" E.circuit,
-  emit "rv_divide" D.circuit,emit "rv_control" F.circuit,emit "rv_registers" file]).
+modules emitModule = strJoin "\n" [emitModule "rv_expand" C.circuit,emitModule "rv_execute" E.circuit,
+  emitModule "rv_divide" D.circuit,emitModule "rv_control" F.circuit,emitModule "rv_registers" file,shell].
+
+T = use "../../src/structural".
+inputs = [("clk",1),("rst",1),("ack",1),("fault",1),("rdata",32)].
+outputs = [("bus_valid",1),("bus_write",1),("bus_addr",32),("bus_wdata",32),("bus_mask",4),("halted",1),("trap_cause",4),("pc",32)].
+shell =
+  wires = [("instruction",32),("expanded",32),("memory_word",32),("effective",32),("next_pc",32),("alu_result",32),
+    ("a",32),("bdata",32),("wb",32),("load_data",32),("amo_data",32),("store_data",32),("div_result",32),
+    ("halfword",16),("mask",4)] + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op",
+    "load_op","misaligned","divide_op","div_start","div_done","write_rd","rf_write"];
+  field = T.select "instruction";
+  T.moduleText "rv32imac" inputs outputs Nil wires [
+    T.graphInstance "rv_expand" "expand" C.circuit Nil,
+    T.graphInstance "rv_registers" "regs" file [("we",T.ref "rf_write"),("wd",T.ref "wb"),("rd",field 11 7),
+      ("rs1",field 19 15),("rs2",field 24 20)],
+    T.graphInstance "rv_divide" "divide" D.circuit [("start",T.ref "div_start"),("funct",field 14 12),
+      ("b",T.ref "bdata"),("done",T.ref "div_done"),("result",T.ref "div_result")],
+    T.graphInstance "rv_execute" "execute" E.circuit [("result",T.ref "alu_result"),("addr",T.ref "effective")],
+    T.graphInstance "rv_control" "control" F.circuit Nil].
+
+main = print (modules emit).
