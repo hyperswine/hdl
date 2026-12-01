@@ -14,6 +14,8 @@ Vg = use "src/verilog".
 Vc = use "src/vcd".
 Nl = use "src/netlist".
 Il = use "src/rtlil".
+Structural = use "src/structural".
+syncRam = Structural.syncRam.
 Op = use "src/optimise".
 
 bundleVersion = "0.1.1".
@@ -53,6 +55,10 @@ bitNot = Sg.bitNot.
 add = Sg.add.
 sub = Sg.sub.
 mul = Sg.mul.
+# Full-width two's-complement product. Both extensions make the intended signs explicit.
+signedProduct a b =
+  width = Sg.sigWidth a + Sg.sigWidth b;
+  Sg.mul (Sg.sext width a) (Sg.sext width b).
 eq = Sg.eq.
 ult = Sg.ult.
 shl = Sg.shl.

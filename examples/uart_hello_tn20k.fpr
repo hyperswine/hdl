@@ -5,7 +5,7 @@
 # and periodically (~1 s). The 6 onboard LEDs display TX busy (LED5) and the
 # current character index (LED4..0).
 #
-# Uses boards/tangnano20k.fpr to emit BOTH Verilog and matching .cst constraints.
+# Uses boards/tangnano20k.fpr to emit both RTLIL and matching .cst constraints.
 
 H = use "../hdl".
 Uart = use "../components/uart".
@@ -59,7 +59,7 @@ circuitOf clkDiv pauseBits =
 circuit = circuitOf (Board.baudDiv 115200) 25.
 
 main =
-  case Board.emitBundle "uart_hello_tn20k" circuit of
+  case Board.emitRtlilBundle "uart_hello_tn20k" circuit of
       Ok out -> print out
     | Err e -> print "ERROR: {e}".
 

@@ -39,6 +39,8 @@ bidir name width pad drive enable sense =
     [I.pin "A" (ref drive), I.pin "EN" (ref enable), I.pin "Y" (ref pad)]
   + "\n" + I.connect (ref sense) (ref pad).
 
+escapedName name = Str.replace "\"" "\\\"" (Str.replace (chr 92) ((chr 92) + (chr 92)) name).
+
 # One rising-edge read port. INIT is packed highest-addressed word first.
 syncRom name aw width words clk addr data =
   size = BITSHIFTL 1 aw;
@@ -48,8 +50,7 @@ syncRom name aw width words clk addr data =
     padded = words + List.map (fn i -> 0) (L.range (List.len words) (size - 1));
     init = "{size * width}'" + strJoin "" (List.map (I.literalDigits width) (L.reverse padded));
     empty = (chr 123) + " " + (chr 125);
-    quotedName = Str.replace "\"" "\\\"" (Str.replace (chr 92) ((chr 92) + (chr 92)) name);
-    params = [("MEMID","\"${quotedName}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
+    params = [("MEMID","\"${escapedName name}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
       ("RD_PORTS","1"),("RD_CLK_ENABLE","1'1"),("RD_CLK_POLARITY","1'1"),("RD_INIT_VALUE","{width}'x"),
       ("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),("INIT",init),("WR_PORTS","0")];
     zeros = ["RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST",
@@ -58,3 +59,28 @@ syncRom name aw width words clk addr data =
     strJoin "\n" (["  cell $mem_v2 {ref name}"] + lines "parameter" params
       + lines "parameter" (List.map (fn n -> (n,"1'0")) zeros) + lines "connect" cs
       + lines "connect" (List.map (fn n -> (n,empty)) ["WR_CLK","WR_DATA","WR_EN","WR_ADDR"]) + ["  end"]).
+
+# One shared address, rising-edge read and write, old data on a write edge.
+# Byte enable bit 0 controls bits 7:0. Contents and initial output are unspecified.
+syncRam name aw width clk addr writeData byteEnable readData =
+  if aw < 1 or aw > 24 or width < 8 or width % 8 != 0 then error "invalid byte-write RAM dimensions"
+  else
+    size = BITSHIFTL 1 aw;
+    lanes = L.reverse (L.range 0 (width / 8 - 1));
+    strJoin "\n" (List.map (fn lane -> ramByte (name + "_" + str lane) aw size clk addr
+      (select writeData (lane * 8 + 7) (lane * 8)) (select byteEnable lane lane)
+      (select readData (lane * 8 + 7) (lane * 8))) lanes).
+
+ramByte name aw size clk addr writeData enable readData =
+    width = 8;
+    wrEn = (chr 123) + " " + strJoin " " (List.map (fn bit -> enable) (L.range 0 7)) + " " + (chr 125);
+    dims = [("MEMID","\"${escapedName name}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
+      ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","{width}'x"),("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),
+      ("INIT","{size * width}'x")];
+    set = ["RD_CLK_ENABLE","RD_CLK_POLARITY","WR_CLK_ENABLE","WR_CLK_POLARITY"];
+    clear = ["RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
+    ports = [("RD_ADDR",ref addr),("WR_ADDR",ref addr),("RD_DATA",readData),("WR_DATA",writeData),
+      ("RD_CLK",ref clk),("WR_CLK",ref clk),("RD_EN","1'1"),("WR_EN",wrEn),("RD_ARST","1'0"),("RD_SRST","1'0")];
+    strJoin "\n" (["  cell $mem_v2 {ref name}"] + lines "parameter" dims
+      + lines "parameter" (List.map (fn p -> (p,"1'1")) set) + lines "parameter" (List.map (fn p -> (p,"1'0")) clear)
+      + lines "connect" ports + ["  end"]).

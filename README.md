@@ -65,13 +65,23 @@ From the repo root, put FP-RISC and OSS CAD Suite on PATH. On this Mac:
 
 ```sh
 export PATH="$HOME/Documents/Libs/oss-cad-suite/bin:$PATH"
-sh tools/tang-demo.sh trafficlight
-fpr sol project.sol load build/tangnano20k/trafficlight/trafficlight.fs
+sh tools/tang-demo.sh counter sim
+sh tools/tang-demo.sh counter build
+fpr sol project.sol load build/tangnano20k/counter/counter.fs
 ```
 
-Substitute any example filename stem for `trafficlight`. Each demo uses the
-27 MHz oscillator and the six onboard LEDs. The upload targets volatile SRAM.
-Power cycling reloads the board's stored image.
+Use the same two commands with any name in the table below, or with
+`gray_tn20k`, `johnson_tn20k`, `bcd_hours_tn20k`, `lfsr_tn20k`,
+`rule30_tn20k`, `uart_hello_tn20k`, `rv32_tn20k`, `ram_checksum`, or `fir`.
+`sim` checks the example's expected LED transitions or UART output using
+accelerated timing. `build` synthesizes RTLIL and writes a 27 MHz bitstream to
+`build/tangnano20k/<name>/<name>.fs`. The project supplies the board wiring in HDL.
+The upload targets volatile SRAM. Power cycling reloads the board's stored image.
+
+The ten introductory demos also send the logical LED bits as bytes `0x40..0x7f`
+on the onboard USB UART at 115200 baud. To check a loaded counter, run
+`python3 tools/check-demo.py counter --port /dev/cu.usbserial-20250303171`
+with the serial device path for your board.
 
 On 2026-11-30, after loading `blinky_tn20k` into SRAM, the board operator
 visually confirmed that the six onboard LEDs counted in the expected binary pattern.
@@ -88,6 +98,59 @@ visually confirmed that the six onboard LEDs counted in the expected binary patt
 | uart | LED0 shows TX and LED1 shows busy as the transmitter repeats 0x55 at visible speed. |
 | rv32cpu | Register x1 accumulates the sum from 5 down to 1 and stops at 15. |
 | blinky_tn20k | Six LEDs count in binary, advancing about every 0.155 seconds. |
+
+## Byte-write RAM and signed DSP examples
+
+`H.syncRam name addressBits wordBits clk addr writeData byteEnable readData`
+emits a single-port synchronous RAM instance for a structural RTLIL module.
+Signal arguments are wire names. The depth is `2^addressBits` words, and the
+word width is a positive multiple of eight. At each rising edge the output
+takes the **old word** at the address, including on writes. Enable bit 0 writes
+bits 7–0. Disabled lanes retain their contents. Initial contents and the
+output before the first read are unspecified.
+
+[ram_checksum.fpr](examples/ram_checksum.fpr) fills 512 32-bit words and
+replaces alternating byte lanes. During each masked write it checks that the
+RAM returned the original word. It then reads every word and sends the 32-bit
+sum. The hardware build checks for block RAM after synthesis. This design
+uses four BSRAMs, one per byte lane.
+
+`H.signedProduct a b` returns a full-width two's-complement product with width
+equal to the sum of the input widths, within the library's 60-bit limit.
+The generic backend emits arithmetic. The Gowin backend recognizes the
+extended operands, drives the corresponding sign inputs on a `MULT18X18`
+when both operands fit 18 bits, and retains generic multiplication for wider
+operands. [fir.fpr](examples/fir.fpr) uses four signed 16-bit products and
+a 34-bit accumulator. Its test includes both signed extrema, negative taps,
+and a zero tail to flush the delay line. Synthesis must retain four DSPs.
+
+After loading either bitstream, compare its output with an independent
+software calculation, for example:
+
+```sh
+python3 tools/check-demo-uart.py fir --port /dev/cu.usbserial-20250303171
+python3 tools/check-demo-uart.py ram_checksum --port /dev/cu.usbserial-20250303171
+```
+
+The UART frame contains `0xa5`, a sample index or status tag, and five
+little-endian payload bytes. FIR results are sign-extended to 40 bits.
+The RAM success tag is `R`. A read-during-write mismatch produces `E`.
+
+### Tang Nano 20K verification, 2026-12-02
+
+All 19 examples listed above were simulated, routed at 27 MHz, loaded into
+SRAM, and checked over USB UART. For the LED examples the host checked the
+logical LED signals transmitted by the running FPGA. The UART greeter sent
+its complete message, and the RV32 board example reported `RV32I x1=0x37`.
+
+| Example | Routed hardware | Physical UART comparison |
+| --- | --- | --- |
+| `ram_checksum` | 4 BSRAMs | Three consecutive `R` frames with checksum `0xc5621f00`. The controller also checked the pre-write contents on all 512 masked writes. |
+| `fir` | 4 MULT18X18s | All 16 signed reference outputs matched in order for three consecutive passes, 336 bytes total. |
+
+The USB bridge briefly stopped forwarding FPGA bytes while JTAG remained
+available. A soft reboot of the BL616 debugger restored forwarding. The
+previously verified RV32IMAC UART diagnostic served as the control.
 
 ## Emit a Tang Nano netlist directly
 

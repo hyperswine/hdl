@@ -187,7 +187,7 @@ main = case H.runTrace U.circuit U.stimulus of
 
 ## Tang Nano 20K
 Synthesis needs yosys, `nextpnr-himbaechel` and `gowin_pack` (OSS CAD Suite; set `OSS_CAD_SUITE` to its root) and `FPR` set
-to a fpr built from main. `B.emitBundle top circuit` prints Verilog plus constraints for only the used ports. Port names are
+to a fpr built from main. `B.emitRtlilBundle top circuit` emits RTLIL and constraints for the used ports. `B.emitBundle` supplies Verilog for callers that need it. Port names are
 fixed: `clk`, `rst`, `btn_s1`, `btn_s2`, `led` (6 bits), `uart_tx`, `uart_rx`, `sd_*`. LEDs are active low
 (`B.ledsActiveLow`); the clock is 27 MHz (`B.baudDiv 115200`).
 ```haskell
@@ -199,7 +199,7 @@ circuit =
   H.elaborateSeq [t.bindNext (H.add t.current (H.constBits 26 1))]
     [("led", B.ledsActiveLow (H.slice 25 20 t.current))].
 
-main = case B.emitBundle "blink" circuit of Ok s -> print s | Err e -> error e.
+main = case B.emitRtlilBundle "blink" circuit of Ok s -> print s | Err e -> error e.
 ```
 ```sh
 export FPR=/path/to/fprisc/fpr
@@ -235,10 +235,11 @@ touches hardware:
 ## Development
 Run from the repository root with a main-built `fpr` first on PATH (the tools call `fpr`):
 ```sh
-fpr sol project.sol test      # 41 core + 5 board tests (about 15 s)
+fpr sol project.sol test      # 41 core + 11 board tests
 fpr sol project.sol verify    # emits 10 examples, then iverilog and yosys if installed
 fpr run examples/counter.fpr > build/counter.v      # Verilog for one example
-sh tools/tang-demo.sh counter # bitstream for a classic demo (OSS CAD Suite on PATH)
+sh tools/tang-demo.sh counter sim   # accelerated RTLIL simulation and LED sequence check
+sh tools/tang-demo.sh counter build # direct RTLIL bitstream (OSS CAD Suite on PATH)
 ```
 
 `project.sol build` currently fails to type-check `tools/build.sol` (`Str.split` argument); use `fpr run FILE > OUT` instead.

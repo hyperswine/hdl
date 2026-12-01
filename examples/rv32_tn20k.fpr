@@ -105,7 +105,7 @@ circuitOf clkDiv pauseBits =
 circuit = circuitOf (Board.baudDiv 115200) 25.
 
 main =
-  case Board.emitBundle "rv32_tn20k" circuit of
+  case Board.emitRtlilBundle "rv32_tn20k" circuit of
       Ok out -> print out
     | Err e -> print "ERROR: {e}".
 

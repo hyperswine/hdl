@@ -1,0 +1,52 @@
+# Board wiring shared by the introductory circuits. Use a short divider in simulation.
+H = use "../../hdl".
+T = use "../../src/structural".
+I = use "../../src/rtlil".
+U = use "../../components/uart".
+
+emit name circuit = case H.emitRtlil name circuit of Ok il -> il | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).
+timer bit =
+  width = bit + 10;
+  r = H.register "ticks" width 0;
+  H.elaborateSeq [r.bindNext (H.add r.current (H.constBits width 1))]
+    [("sample",H.slice (width - 1) (bit + 2) r.current),("slow",H.bit bit r.current)].
+# Report the displayed six bits roughly every 10 ms. Advance the sampling
+# phase within each interval to observe the complete PWM waveform.
+trace =
+  ticks = H.register "interval" 22 0;
+  sampleNow = H.eq (H.trunc 18 ticks.current) (H.zext 18 (H.slice 21 18 ticks.current));
+  logical = H.bitNot (H.inputBits "led_pins" 6);
+  uart = U.uartTx "trace" 234 sampleNow (H.concat (H.constBits 2 1) logical);
+  next = H.add ticks.current (H.constBits 22 1);
+  H.elaborateSeq (ticks.bindNext next :: uart.regs) [("uart_tx",uart.tx)].
+# A flip-flop starts high after configuration and releases reset on its first clock.
+startup name clk =
+  "  attribute "+ T.ref "init" + " 1'1\n" + I.wire 1 (T.ref name) + "\n" +
+  I.cell "dff" (T.ref ("powerup_" + name)) [I.param "WIDTH" "1",I.param "CLK_POLARITY" "1'1"]
+    [I.pin "CLK" (T.ref clk),I.pin "D" "1'0",I.pin "Q" (T.ref name)].
+cat parts = (chr 123) + " " + strJoin " " parts + " " + (chr 125).
+slow = [("clk",T.ref "slow"),("rst",T.ref "slow_rst")].
+fast = T.pins ["clk","rst"].
+sample = T.select "sample".
+r = T.ref.
+# Each entry gives local output wires, DUT connections, and the six logical LED bits.
+wiring name = case name of
+    "counter" -> ([("count",8)],slow + [("en","1'1")] + T.pins ["count"],T.select "count" 5 0)
+  | "uart" -> ([("tx",1),("busy",1)],slow + [("start","1'1"),("data","8'01010101")] + T.pins ["tx","busy"],cat ["4'0",r "busy",r "tx"])
+  | "fulladder" -> ([("sum",1),("cout",1)],[("a",sample 0 0),("b",sample 1 1),("cin",sample 2 2)] + T.pins ["sum","cout"],cat [sample 2 0,"1'0",r "cout",r "sum"])
+  | "rippleadder" -> ([("sum",4),("cout",1)],[("a",sample 3 0),("b",sample 7 4),("cin","1'0")] + T.pins ["sum","cout"],cat ["1'0",r "cout",r "sum"])
+  | "shiftreg" -> ([("q",4)],slow + [("shift","1'1"),("din",sample 0 0)] + T.pins ["q"],cat ["2'0",r "q"])
+  | "trafficlight" -> ([("red",1),("yellow",1),("green",1)],slow + T.pins ["red","yellow","green"],cat ["3'0",r "red",r "yellow",r "green"])
+  | "alu" -> ([("result",8),("neg",1),("zero",1)],[("op",sample 2 0),("a",r "sample"),("b","8'11")] + T.pins ["result","zero","neg"],cat [r "neg",r "zero",T.select "result" 3 0])
+  | "pwm" -> ([("pwm_out",1)],fast + [("duty",sample 3 0)] + T.pins ["pwm_out"],cat ["1'0",sample 3 0,r "pwm_out"])
+  | "rv32cpu" -> ([("x1",32)],slow + T.pins ["x1"],T.select "x1" 5 0)
+  | "blinky_tn20k" -> (Nil,fast + T.pins ["led"],r "led")
+  | _ -> error "unknown demo: {name}".
+board name circuit bit =
+  (wires,connections,display) = wiring name;
+  inv = I.cell "not" (r "active_low") [I.param "A_WIDTH" "6",I.param "Y_WIDTH" "6",I.param "A_SIGNED" "0"]
+    [I.pin "A" display,I.pin "Y" (r "led")];
+  top = T.moduleText "demo" [("clk",1)] [("led",6),("uart_tx",1)] Nil (wires + [("slow",1),("sample",8)])
+    ([startup "rst" "clk",startup "slow_rst" "slow",T.graphInstance "trace" "report" trace [("led_pins",r "led")],T.instanceOf "divider" "timebase" Nil (T.pins ["clk","rst","slow","sample"]),
+      T.instanceOf "example" "dut" Nil connections] + (if name == "blinky_tn20k" then Nil else [inv]));
+  strJoin "\n" [top,emit "divider" (timer bit),emit "trace" trace,emit "example" circuit].

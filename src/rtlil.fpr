@@ -83,27 +83,33 @@ validName name = strlen name > 0 and S.allChars (fn byte -> byte > 32 and byte !
 
 portName (_,n,_) = n.
 
-# Map only products whose operands provably fit the unsigned DSP inputs.
-# Other arithmetic retains the generic lowering.
-unsignedWidth : (nodes : List Ir.Node | measure nodes) -> List Ir.Node -> Int -> Int .
-unsignedWidth nodes all id = case nodes of
-    Nil -> 0
-  | n :: rest -> if Ir.nodeId n != id then unsignedWidth rest all id
+# A narrowed operand is valid when its extension reaches the full product width.
+dspOperand : (nodes : List Ir.Node | measure nodes) -> List Ir.Node -> Int -> (Int, Bool) .
+dspOperand nodes all id = case nodes of
+    Nil -> (0,False)
+  | n :: rest -> if Ir.nodeId n != id then dspOperand rest all id
       else case n of
-          Ir.NComb _ (Ir.OpZext _) [src] _ -> Vl.lookupWidth all src
-        | _ -> Ir.nodeWidth n.
+          Ir.NComb _ (Ir.OpZext _) [src] _ -> (Vl.lookupWidth all src,False)
+        | Ir.NComb _ (Ir.OpSext _) [src] _ -> (Vl.lookupWidth all src,True)
+        | _ -> (Ir.nodeWidth n,False).
+
+dspPin arg bits signed =
+  low = "{node arg} [{bits - 1}:0]";
+  if bits == 18 then low else
+    pad = if signed then strJoin " " (List.map (fn i -> "{node arg} [{bits - 1}]") (L.range 1 (18 - bits)))
+          else "{18 - bits}'0";
+    "{chr 123} {pad} {low} {chr 125}".
 
 gowinDriver nodes n = case n of
     Ir.NComb id Ir.OpMul [a,b] w ->
-      wa = unsignedWidth nodes nodes a;
-      wb = unsignedWidth nodes nodes b;
-      operand = fn arg bits -> if bits == 18 then "{node arg} [17:0]" else
-        "{chr 123} {18 - bits}'0 {node arg} [{bits - 1}:0] {chr 125}";
+      (wa,sa) = dspOperand nodes nodes a;
+      (wb,sb) = dspOperand nodes nodes b;
       out = "$product{id}";
       if wa > 0 and wa <= 18 and wb > 0 and wb <= 18 and w <= 36 then
         strJoin "\n" [wire 36 out,"  cell {publicName "MULT18X18"} $dsp{id}",
-          pin "A" (operand a wa),pin "B" (operand b wb),pin "DOUT" out,
-          strJoin "\n" (List.map (fn p -> pin p "1'0") ["ASIGN","BSIGN","ASEL","BSEL","CLK","CE","RESET"]),
+          pin "A" (dspPin a wa sa),pin "B" (dspPin b wb sb),pin "DOUT" out,
+          pin "ASIGN" (if sa then "1'1" else "1'0"),pin "BSIGN" (if sb then "1'1" else "1'0"),
+          strJoin "\n" (List.map (fn p -> pin p "1'0") ["ASEL","BSEL","CLK","CE","RESET"]),
           pin "SIA" "18'0",pin "SIB" "18'0","  end",connect (node id) "{out} [{w - 1}:0]"]
       else genericDriver nodes n
   | _ -> genericDriver nodes n.

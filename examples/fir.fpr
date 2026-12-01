@@ -1,0 +1,31 @@
+# Four signed 16-bit taps, with a 34-bit accumulator and one sample enable.
+H = use "../hdl".
+D = use "../components/decoder".
+F = use "../boards/tangnano20k/frame".
+L = use "std/list".
+
+filter4 advance sample k0 k1 k2 k3 =
+  z1 = H.register "z1" 16 0;
+  z2 = H.register "z2" 16 0;
+  z3 = H.register "z3" 16 0;
+  hold = fn reg x -> reg.bindNext (H.mux advance x reg.current);
+  samples = [sample,z1.current,z2.current,z3.current];
+  products = List.map (fn pair -> case pair of (x,k) -> H.sext 34 (H.signedProduct x k)) (L.zip samples [k0,k1,k2,k3]);
+  { regs = [hold z1 sample,hold z2 z1.current,hold z3 z2.current], sum = D.treeReduce H.add (H.constBits 34 0) products }.
+
+# Two's-complement encodings of +32767, -32768, -1, 0, +1, -16384,
+# +16384, -32768, +32767 and a zero tail that flushes the delay line.
+samples = [32767,32768,65535,0,1,49152,16384,32768,32767,0,0,0,0,0,0,0].
+coef = H.constBits 16.
+circuit divider =
+  index = H.register "sample_index" 4 0;
+  sample = D.muxList 4 index.current (H.constBits 16 0) (List.map (H.constBits 16) samples);
+  # Delay line shifts when the serializer accepts the final byte of this result.
+  advance = H.regState "advance" 1 0;
+  # Coefficients are -32768, +32767, -3 and +17.
+  fir = filter4 advance sample (coef 32768) (coef 32767) (coef 65533) (coef 17);
+  frame = F.frame divider (H.notGate advance) (H.zext 8 index.current) (H.sext 40 fir.sum);
+  H.elaborateSeq (fir.regs + frame.regs + [H.regDef "advance" 1 0 frame.done,
+    index.bindNext (H.mux advance (H.add index.current (H.constBits 4 1)) index.current)]) [("uart_tx",frame.tx)].
+board emitter divider = F.top + F.emit emitter "system" (circuit divider).
+main = print (board H.emitGowinRtlil 234).

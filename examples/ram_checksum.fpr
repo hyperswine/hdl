@@ -1,0 +1,38 @@
+# Fill 512 words, replace alternating byte lanes, and read back the checksum.
+H = use "../hdl".
+F = use "../boards/tangnano20k/frame".
+T = use "../src/structural".
+c = H.constBits.
+controller divider =
+  phase = H.register "phase" 2 0;
+  addr = H.register "index" 9 0;
+  sum = H.register "checksum" 32 0;
+  pending = H.register "pending" 1 0;
+  first = H.eq phase.current (c 2 0);
+  patch = H.eq phase.current (c 2 1);
+  read = H.eq phase.current (c 2 2);
+  report = H.eq phase.current (c 2 3);
+  last = H.eq addr.current (c 9 511);
+  base = H.add (H.const32 305419896) (H.zext 32 addr.current);
+  mask = H.mux first (c 4 15) (H.mux patch (H.mux (H.bit 0 addr.current) (c 4 10) (c 4 5)) (c 4 0));
+  expected = H.register "old_word" 32 0;
+  checking = H.register "checking_write" 1 0;
+  failed = H.register "collision_error" 1 0;
+  q = H.input32 "read_data";
+  mismatch = H.andGate checking.current (H.notGate (H.eq expected.current q));
+  tag = H.mux failed.current (c 8 69) (c 8 82);
+  frame = F.frame divider (H.andGate report (H.notGate pending.current)) tag (H.zext 40 sum.current);
+  H.elaborateSeq (frame.regs + [
+    phase.bindNext (H.mux (H.andGate last (H.notGate report)) (H.add phase.current (c 2 1)) phase.current),
+    addr.bindNext (H.mux report addr.current (H.add addr.current (c 9 1))),
+    pending.bindNext read,checking.bindNext patch,expected.bindNext base,
+    failed.bindNext (H.orGate failed.current mismatch),
+    sum.bindNext (H.mux pending.current (H.add sum.current q) sum.current)])
+    [("addr",addr.current),("mask",mask),("data",H.mux patch (H.bitXor base (H.const32 2779077210)) base),("uart_tx",frame.tx)].
+board emitter divider =
+  graph = controller divider;
+  system = T.moduleText "system" [("clk",1),("rst",1)] [("uart_tx",1)] Nil [("addr",9),("mask",4),("data",32),("read_data",32)] [
+    T.graphInstance "controller" "control" graph Nil,
+    H.syncRam "memory" 9 32 "clk" "addr" "data" "mask" "read_data"];
+  strJoin "\n" [F.top,system,F.emit emitter "controller" graph].
+main = print (board H.emitGowinRtlil 234).

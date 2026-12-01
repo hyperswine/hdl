@@ -1,0 +1,24 @@
+# Diagnostic frame: A5, index, five little-endian payload bytes (up to 40 bits).
+H = use "../../hdl".
+U = use "../../components/uart".
+D = use "../../components/decoder".
+T = use "../../src/structural".
+Demo = use "demo".
+frame divider ready index payload =
+  position = H.register "frame_pos" 3 0;
+  byte = D.muxList 3 position.current (H.constBits 8 0)
+    ([H.constBits 8 165,index] + List.map (fn lo -> H.slice (lo + 7) lo payload) [0,8,16,24,32]);
+  gap = H.register "frame_gap" 15 0;
+  enabled = H.andGate ready (H.eq gap.current (H.constBits 15 0));
+  uart = U.uartTx "serial" divider enabled byte;
+  accepted = H.andGate enabled (H.notGate uart.busy);
+  last = H.eq position.current (H.constBits 3 6);
+  next = H.mux last (H.constBits 3 0) (H.add position.current (H.constBits 3 1));
+  finished = H.andGate accepted last;
+  gapNext = H.mux finished (H.constBits 15 (divider * 64))
+    (H.mux (H.eq gap.current (H.constBits 15 0)) gap.current (H.sub gap.current (H.constBits 15 1)));
+  { regs = [position.bindNext (H.mux accepted next position.current),gap.bindNext gapNext] + uart.regs,
+    done = finished, tx = uart.tx }.
+top = T.moduleText "demo" [("clk",1)] [("uart_tx",1)] Nil Nil
+  [Demo.startup "rst" "clk",T.instanceOf "system" "example" Nil (T.pins ["clk","rst","uart_tx"])].
+emit emitter name circuit = case emitter name circuit of Ok il -> il | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).

@@ -97,7 +97,9 @@ tests =
   [
     Test.that "Gowin DSP: 18-bit unsigned operands bind to MULT18X18" (productHas H.emitGowinRtlil 18 H.zext "MULT18X18"),
     Test.that "Gowin DSP: wide input retains generic multiply" (productHas H.emitGowinRtlil 19 H.zext "cell $mul "),
-    Test.that "Gowin DSP: sign extension retains generic multiply" (productHas H.emitGowinRtlil 16 H.sext "cell $mul "),
+    Test.that "Gowin DSP: signed operands enable the DSP sign inputs" (productHas H.emitGowinRtlil 16 H.sext "ASIGN 1'1"),
+    Test.that "Gowin DSP: signed second operand drives BSIGN" (productHas H.emitGowinRtlil 18 H.sext "BSIGN 1'1"),
+    Test.that "Gowin DSP: wide signed input retains generic multiply" (productHas H.emitGowinRtlil 19 H.sext "cell $mul "),
     Test.that "generic RTLIL: target-independent multiplication" (productHas H.emitRtlil 16 H.zext "cell $mul "),
     Test.that "tangnano20k: emitCst emits only used board pins" cstOk,
     Test.that "tangnano20k: emitCst rejects unknown port names" badRejected,
