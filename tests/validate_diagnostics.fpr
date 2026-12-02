@@ -1,0 +1,101 @@
+# Validator diagnostics: twelve broken circuits, built directly in the IR, and
+# every diagnostic they produce, in order. Recorded from the list-based validator
+# before 2026-12-03; the map-based one gives the same text in the same order.
+H = use "../hdl".
+Ir = use "../src/ir".
+L = use "std/list".
+S = use "std/string".
+d = Ir.defaultDomain.
+fast = Ir.Domain "clk_fast" Ir.Rising (Ir.AsyncReset "rst_fast" False).
+c nodes regs outs = { nodes = nodes, regs = regs, outputs = outs }.
+inp id n w = Ir.NInput id n w.
+cases = [
+  ("ok", c [inp 0 "a" 4, inp 1 "b" 4, Ir.NComb 2 Ir.OpAdd [0,1] 4] Nil [Ir.OutputPort "y" 2 4]),
+  ("dup id", c [inp 0 "a" 4, inp 0 "b" 4] Nil [Ir.OutputPort "y" 0 4]),
+  ("undefined ref", c [inp 0 "a" 4, Ir.NComb 1 Ir.OpAdd [0,7] 4] Nil [Ir.OutputPort "y" 1 4]),
+  ("cycle", c [Ir.NComb 0 Ir.OpNot [1] 4, Ir.NComb 1 Ir.OpNot [0] 4] Nil [Ir.OutputPort "y" 1 4]),
+  ("widths", c [inp 0 "a" 4, inp 1 "b" 5, Ir.NComb 2 Ir.OpAdd [0,1] 4, Ir.NComb 3 Ir.OpEq [0,1] 2, Ir.NComb 4 Ir.OpMux [0,0,1] 4] Nil [Ir.OutputPort "y" 2 4]),
+  ("slice+ext", c [inp 0 "a" 4, Ir.NComb 1 (Ir.OpSlice 6 2) [0] 5, Ir.NComb 2 (Ir.OpZext 2) [0] 2, Ir.NComb 3 (Ir.OpTrunc 9) [0] 9, Ir.NComb 4 Ir.OpConcat [0,0] 9] Nil [Ir.OutputPort "y" 1 5]),
+  ("consts", c [Ir.NConst 0 4 99, Ir.NConst 1 0 0, Ir.NConst 2 61 1] Nil [Ir.OutputPort "y" 0 4]),
+  ("inputs", c [inp 0 "a" 4, inp 1 "a" 4, inp 2 "" 4, inp 3 "w" 70] Nil [Ir.OutputPort "y" 0 4]),
+  ("regs", c [inp 0 "a" 4, Ir.NRegOut 1 "q" 4 0, Ir.NRegOut 2 "ghost" 4 0, Ir.NRegOut 3 "r" 5 1]
+     [Ir.RegSpec "q" 4 0 0 d (0 - 1) False, Ir.RegSpec "q" 4 0 0 d (0 - 1) False, Ir.RegSpec "a" 4 0 0 d (0 - 1) False,
+      Ir.RegSpec "r" 4 0 0 d (0 - 1) False, Ir.RegSpec "clk" 4 0 0 d (0 - 1) False, Ir.RegSpec "big" 4 99 0 d (0 - 1) False,
+      Ir.RegSpec "nx" 4 0 42 d (0 - 1) False, Ir.RegSpec "en" 4 0 0 d 0 False, Ir.RegSpec "" 4 0 0 d (0 - 1) False]
+     [Ir.OutputPort "y" 1 4]),
+  ("domains", c [inp 0 "a" 4, Ir.NRegOut 1 "s" 4 0, Ir.NRegOut 2 "f" 4 0, inp 3 "rst_fast" 1]
+     [Ir.RegSpec "s" 4 0 2 d (0 - 1) False, Ir.RegSpec "f" 4 0 1 fast 99 False, Ir.RegSpec "rst" 4 0 0 (Ir.Domain "rst_fast" Ir.Rising Ir.NoReset) (0 - 1) False]
+     [Ir.OutputPort "y" 1 4]),
+  ("outputs", c [inp 0 "a" 4] Nil [Ir.OutputPort "y" 0 4, Ir.OutputPort "y" 0 4, Ir.OutputPort "" 0 4, Ir.OutputPort "z" 9 4, Ir.OutputPort "w" 0 3]),
+  ("no outputs", c [inp 0 "a" 4] Nil Nil)
+].
+show (name, circuit) = case H.validate circuit of
+    Ok _ -> "{name}: ok"
+  | Err ds -> "{name}:\n  " + strJoin "\n  " (List.map H.formatDiag ds).
+
+expected = [
+  "ok: ok",
+  "dup id:",
+  "  node 0: duplicate node id",
+  "undefined ref:",
+  "  node 1: references undefined or cyclic node 7",
+  "cycle:",
+  "  node 0: references undefined or cyclic node 1",
+  "widths:",
+  "  node 2: binary operand widths (4, 5) must match result width 4",
+  "  node 3: comparison output width must be 1, got 2",
+  "  node 3: comparison operand widths (4, 5) must match",
+  "  node 4: mux select width must be 1, got 4",
+  "  node 4: mux branch widths (4, 5) must match result width 4",
+  "slice+ext:",
+  "  node 1: slice [6:2] out of bounds for width 4",
+  "  node 2: extension from 4 to 2 (result 2) is invalid",
+  "  node 3: truncation from 4 to 9 (result 9) is invalid",
+  "  node 4: concat widths 4 + 4 != 9",
+  "consts:",
+  "  const node 0: constant 99 does not fit in 4 bits",
+  "  const node 1: width 0 out of range (1..60)",
+  "  const node 2: width 61 out of range (1..60)",
+  "inputs:",
+  "  input a: duplicate input port name",
+  "  node 2: input port name cannot be empty",
+  "  input w: width 70 out of range (1..60)",
+  "regs:",
+  "  node 2: undefined register ghost",
+  "  reg r: state reference (5b, init 1) disagrees with register spec",
+  "  reg q: duplicate register name",
+  "  reg a: register name collides with input port",
+  "  reg clk: register name collides with reserved clk/rst",
+  "  reg big: reset value 99 does not fit in 4 bits",
+  "  reg nx: next-state node 42 is undefined",
+  "  reg en: clock enable is 4 bits, expected 1",
+  "  reg: register name cannot be empty",
+  "domains:",
+  "  reg f: clock enable node 99 is undefined",
+  "  reg rst: register name collides with reserved clk/rst",
+  "  clock rst_fast: rst_fast is a clock in one domain and a reset in another",
+  "  input rst_fast: input port has the name of a clock or reset",
+  "  reg s: clocked by clk but reads a register clocked by clk_fast: cross domains with H.synchronise or a FIFO",
+  "  reg f: clocked by clk_fast but reads a register clocked by clk: cross domains with H.synchronise or a FIFO",
+  "outputs:",
+  "  output y: duplicate output port name",
+  "  output: output port name cannot be empty",
+  "  output z: drives undefined node 9",
+  "  output w: declared width 3 != node width 4",
+  "no outputs:",
+  "  circuit: circuit must declare at least one output"
+].
+
+actual = S.split "\n" (strJoin "\n" (List.map show cases)).
+
+firstDifference : (xs : List String | measure xs) -> List String -> Int -> String .
+firstDifference xs ys i = case xs of
+    Nil -> (case ys of Nil -> "" | y :: _ -> "line {i}: expected end, got {y}")
+  | x :: rest -> (case ys of
+        Nil -> "line {i}: expected {x}, got end"
+      | y :: more -> if x == y then firstDifference rest more (i + 1) else "line {i}: expected {x}, got {y}").
+
+main =
+  d = firstDifference expected actual 1;
+  if d == "" then print "ok - {List.len expected} lines of diagnostics for {List.len cases} circuits, identical\n1 passed"
+  else error "validator diagnostics changed: {d}".

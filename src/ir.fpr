@@ -2,6 +2,9 @@
 #
 # Simulation, validation, optimisation, and export backends (Verilog, VCD, netlists)
 # all operate on this single immutable graph representation.
+M = use "std/map".
+O = use "std/option".
+Ord = use "std/order".
 
 Op = Type (
     OpAnd
@@ -157,3 +160,18 @@ diagMsg (Diagnostic _ m) = m.
 
 formatDiag : Diagnostic -> String .
 formatDiag (Diagnostic w m) = "{w}: {m}".
+
+# ---- node index: look a node up by id in log time ------------------------------------
+# The first node with an id wins, as a search of the node list would find it.
+
+nodeIndex : List Node -> M.Map Int Node .
+nodeIndex nodes = List.fold (fn n m -> if M.member (nodeId n) m then m else M.insert (nodeId n) n m) (M.empty Ord.int) nodes.
+
+nodeAt : M.Map Int Node -> Int -> O.Option Node .
+nodeAt idx id = M.get id idx.
+
+# width of node id, or -1 when there is none
+widthAt : M.Map Int Node -> Int -> Int .
+widthAt idx id = case M.get id idx of
+    O.Some n -> nodeWidth n
+  | O.None -> 0 - 1.

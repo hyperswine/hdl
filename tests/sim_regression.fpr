@@ -1,0 +1,80 @@
+# Simulator regression: full traces of four designs, compared by hash with the
+# traces the list-based simulator produced before 2026-12-03 (identical line for
+# line when the vector-based simulator replaced it), plus a large register file
+# read back slot by slot.
+#
+# If a change alters a trace on purpose, print `traceText` and check the
+# difference before updating `expectedHash`.
+
+H = use "../hdl".
+Bt = use "../src/bits".
+RV = use "../examples/rv32_tn20k".
+UA = use "../examples/uart".
+D = use "domain_equivalence".
+Mem = use "../components/memory".
+L = use "std/list".
+Digest = use "std/digest".
+
+showVals vals = strJoin " " (List.map (fn p -> case p of (n, v) -> "{n}={H.bitsValue v}") vals).
+
+# RV32I system: 400 cycles, button pulses
+sys = RV.circuitOf 2 4.
+sysStim = List.map (fn i -> (i < 2, [("btn_s2", H.bits 1 (if i % 97 < 3 then 1 else 0))])) (L.range 0 399).
+
+# register file, 128 entries: writes with a varying enable, reads of other slots
+rf =
+  f = Mem.regFile2R1W "x" 128 32 True (H.inputBool "we") (H.inputBits "rd" 7) (H.input32 "wd") (H.inputBits "rs1" 7) (H.inputBits "rs2" 7);
+  H.elaborateSeq f.regs [("a", f.rdata1), ("b", f.rdata2)].
+rfStim = List.map (fn i -> (i == 0, [("we", H.bits 1 (if i % 5 == 3 then 0 else 1)), ("rd", H.bits 7 ((i * 37) % 128)),
+  ("wd", H.bits 32 ((i * 2654435761) % 4294967296)), ("rs1", H.bits 7 ((i * 11) % 128)), ("rs2", H.bits 7 ((i + 64) % 128))])) (L.range 0 299).
+
+uartStim = List.map (fn i -> (i == 0, [("start", H.bits 1 (if i % 40 == 2 then 1 else 0)), ("data", H.bits 8 (i % 256))])) (L.range 0 199).
+
+traceOf name c stim = case H.runTrace c stim of
+    Err e -> "{name}: ERROR {e}"
+  | Ok rows -> strJoin "\n" (List.map (fn r -> "{name} {r.cycle} rst={r.rst} | {showVals r.outputs} | {showVals r.regs}") rows).
+
+# clock domains: an interleaving of both clocks, edges and resets
+domSteps = List.map (fn i ->
+  clock = (if i % 3 == 0 then "clk_slow" else if i % 3 == 1 then "clk_fast" else "clk_fast (falling)");
+  resets = (if i == 0 then ["rst_fast", "rst_slow_n"] else if i % 41 == 7 then ["rst_slow_n"] else if i % 29 == 5 then ["rst_fast"] else Nil);
+  (clock, resets, [("go", H.bits 1 (if i % 4 == 1 then 0 else 1)), ("step", H.bits 4 (i % 16))])) (L.range 0 199).
+
+domRun : _ -> (steps : List (String, List String, List (String, Bt.Bits)) | measure steps) -> Int -> List String -> List String .
+domRun st steps i acc = case steps of
+    Nil -> L.reverse acc
+  | (clock, resets, ins) :: rest ->
+      (case H.stepClock D.circuit clock resets ins st of
+          Err e -> L.reverse ("dom ERROR {e}" :: acc)
+        | Ok (st2, outs) -> domRun st2 rest (i + 1) ("dom {i} {clock} | {showVals outs} | {showVals st2}" :: acc)).
+
+domStart = case H.initState D.circuit of Ok st -> st | Err e -> error e.
+
+traceText = strJoin "\n" [traceOf "sys" sys sysStim, traceOf "rf" rf rfStim, traceOf "uart" UA.circuit uartStim,
+  strJoin "\n" (domRun domStart domSteps 0 Nil)].
+
+expectedHash = "5d4eb2750a28e38467b0ad50cdc697d8a7d2e5bd821d9f38778e7c657eaecf9e".
+
+# 512 entries: write every slot, then read each back on both ports
+bigDepth = 512.
+big =
+  f = Mem.regFile2R1W "x" bigDepth 32 False (H.inputBool "we") (H.inputBits "rd" 9) (H.input32 "wd") (H.inputBits "rs1" 9) (H.inputBits "rs2" 9);
+  H.elaborateSeq f.regs [("a", f.rdata1), ("b", f.rdata2)].
+pattern i = (i * 2654435761 + 12345) % 4294967296.
+writeIn i = [("we", H.bits 1 1), ("rd", H.bits 9 i), ("wd", H.bits 32 (pattern i)), ("rs1", H.bits 9 0), ("rs2", H.bits 9 0)].
+readIn i = [("we", H.bits 1 0), ("rd", H.bits 9 0), ("wd", H.bits 32 0), ("rs1", H.bits 9 i), ("rs2", H.bits 9 (bigDepth - 1 - i))].
+bigStim = (True, writeIn 0) :: List.map (fn i -> (False, writeIn i)) (L.range 0 (bigDepth - 1)) + List.map (fn i -> (False, readIn i)) (L.range 0 (bigDepth - 1)).
+
+outVal o name = case H.getOutput name o of Ok v -> H.bitsValue v | Err _ -> 0 - 1.
+
+readsBack outs = 
+  reads = L.drop (bigDepth + 1) outs;
+  bad = L.filter (fn p -> case p of (i, o) -> outVal o "a" != pattern i or outVal o "b" != pattern (bigDepth - 1 - i)) (L.zip (L.range 0 (bigDepth - 1)) reads);
+  List.len reads == bigDepth and List.len bad == 0.
+
+expect name ok = if ok then "ok - {name}" else error "FAILED: {name}".
+
+main =
+  _ = print (expect "traces of four designs match the recorded hash ({strlen traceText} characters)" (Digest.sha256 traceText == expectedHash));
+  _ = print (expect "512-entry register file reads every slot back on both ports" (case H.runCycles big bigStim of Ok outs -> readsBack outs | Err e -> error e));
+  print "2 passed".

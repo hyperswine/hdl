@@ -3,6 +3,9 @@
 # Exports a simulation trace from `Sim.runTrace` to a standard `.vcd` string
 # compatible with GTKWave, Surfer, and other waveform viewers.
 
+M = use "std/map".
+O = use "std/option".
+Ord = use "std/order".
 L = use "std/list".
 Bt = use "bits".
 Ir = use "ir".
@@ -53,15 +56,25 @@ varDecls sigs = case sigs of
     Nil -> Nil
   | (name, w, sym) :: rest -> "$var wire {w} {sym} {name} $end" :: varDecls rest.
 
-lookupBits : (xs : List (String, Bt.Bits) | measure xs) -> String -> Int -> Bt.Bits .
-lookupBits xs name w = case xs of
-    Nil -> Bt.zero w
-  | (k, v) :: rest -> if k == name then v else lookupBits rest name w.
+# a row's values by name; the first binding of a name wins, as a list search would
+valueMap : List (String, Bt.Bits) -> M.Map String Bt.Bits .
+valueMap xs = List.fold addValue (M.empty Ord.string) xs.
 
-dumpNamed : (sigs : List (String, Int, String) | measure sigs) -> List (String, Bt.Bits) -> List String .
-dumpNamed sigs vals = case sigs of
+addValue : (String, Bt.Bits) -> M.Map String Bt.Bits -> M.Map String Bt.Bits .
+addValue (k, v) m = if M.member k m then m else M.insert k v m.
+
+lookupBits : M.Map String Bt.Bits -> String -> Int -> Bt.Bits .
+lookupBits vals name w = case M.get name vals of
+    O.Some v -> v
+  | O.None -> Bt.zero w.
+
+dumpNamed : List (String, Int, String) -> List (String, Bt.Bits) -> List String .
+dumpNamed sigs vals = dumpIn sigs (valueMap vals).
+
+dumpIn : (sigs : List (String, Int, String) | measure sigs) -> M.Map String Bt.Bits -> List String .
+dumpIn sigs vals = case sigs of
     Nil -> Nil
-  | (name, w, sym) :: rest -> formatVal sym (lookupBits vals name w) :: dumpNamed rest vals.
+  | (name, w, sym) :: rest -> formatVal sym (lookupBits vals name w) :: dumpIn rest vals.
 
 emitCycles : List (String, Int, String) -> List (String, Int, String) -> List (String, Int, String) -> (rows : List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) } | measure rows) -> List String .
 emitCycles inSigs regSigs outSigs rows = case rows of

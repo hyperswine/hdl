@@ -3,6 +3,7 @@ L = use "std/list".
 S = use "std/string".
 Ir = use "ir".
 Vl = use "validate".
+O = use "std/option".
 
 publicName name = (chr 92) + name.
 node id = "$node{id}".
@@ -34,8 +35,9 @@ binaryKind Ir.OpShr = "shr".
 binaryKind _ = error "unexpected binary operation".
 
 # $pos implements zero/sign extension and truncation using explicit widths.
+# `nodes` is the node index (Ir.nodeIndex)
 unary nodes kind signedA id a w =
-  cell kind "$op{id}" [param "A_SIGNED" (str signedA), param "A_WIDTH" (str (Vl.lookupWidth nodes a)), param "Y_WIDTH" (str w)]
+  cell kind "$op{id}" [param "A_SIGNED" (str signedA), param "A_WIDTH" (str (Ir.widthAt nodes a)), param "Y_WIDTH" (str w)]
     [pin "A" (node a), pin "Y" (node id)].
 
 lowerOp nodes id op args w = case (op, args) of
@@ -50,8 +52,8 @@ lowerOp nodes id op args w = case (op, args) of
         [pin "A" (node f), pin "B" (node t), pin "S" (node s), pin "Y" (node id)]
   | (_, [a,b]) ->
       cell (binaryKind op) "$op{id}"
-        [param "A_SIGNED" "0", param "B_SIGNED" "0", param "A_WIDTH" (str (Vl.lookupWidth nodes a)),
-         param "B_WIDTH" (str (Vl.lookupWidth nodes b)), param "Y_WIDTH" (str w)]
+        [param "A_SIGNED" "0", param "B_SIGNED" "0", param "A_WIDTH" (str (Ir.widthAt nodes a)),
+         param "B_WIDTH" (str (Ir.widthAt nodes b)), param "Y_WIDTH" (str w)]
         [pin "A" (node a), pin "B" (node b), pin "Y" (node id)]
   | _ -> error "unexpected operands in validated circuit".
 
@@ -110,14 +112,13 @@ validName name = strlen name > 0 and S.allChars (fn byte -> byte > 32 and byte !
 portName (_,n,_) = n.
 
 # A narrowed operand is valid when its extension reaches the full product width.
-dspOperand : (nodes : List Ir.Node | measure nodes) -> List Ir.Node -> Int -> (Int, Bool) .
-dspOperand nodes all id = case nodes of
-    Nil -> (0,False)
-  | n :: rest -> if Ir.nodeId n != id then dspOperand rest all id
-      else case n of
-          Ir.NComb _ (Ir.OpZext _) [src] _ -> (Vl.lookupWidth all src,False)
-        | Ir.NComb _ (Ir.OpSext _) [src] _ -> (Vl.lookupWidth all src,True)
-        | _ -> (Ir.nodeWidth n,False).
+dspOperand : _ -> Int -> (Int, Bool) .
+dspOperand idx id = case Ir.nodeAt idx id of
+    O.None -> (0,False)
+  | O.Some n -> (case n of
+        Ir.NComb _ (Ir.OpZext _) [src] _ -> (Ir.widthAt idx src,False)
+      | Ir.NComb _ (Ir.OpSext _) [src] _ -> (Ir.widthAt idx src,True)
+      | _ -> (Ir.nodeWidth n,False)).
 
 dspPin arg bits signed =
   low = "{node arg} [{bits - 1}:0]";
@@ -128,8 +129,8 @@ dspPin arg bits signed =
 
 gowinDriver nodes n = case n of
     Ir.NComb id Ir.OpMul [a,b] w ->
-      (wa,sa) = dspOperand nodes nodes a;
-      (wb,sb) = dspOperand nodes nodes b;
+      (wa,sa) = dspOperand nodes a;
+      (wb,sb) = dspOperand nodes b;
       out = "$product{id}";
       if wa > 0 and wa <= 18 and wb > 0 and wb <= 18 and w <= 36 then
         strJoin "\n" [wire 36 out,"  cell {publicName "MULT18X18"} $dsp{id}",
@@ -156,7 +157,7 @@ emitUsing driver modName c =
                 + List.map stateWire vc.regs;
           outputs = List.map (fn o -> connect (publicName (Ir.outName o)) (node (Ir.outNodeId o))) vc.outputs;
           Ok (strJoin "\n" (["module {publicName modName}"] + portDecls ports 1 + decls
-              + List.map (driver vc.nodes) vc.nodes + List.map registerCell vc.regs + outputs + ["end",""])).
+              + List.map (driver (Ir.nodeIndex vc.nodes)) vc.nodes + List.map registerCell vc.regs + outputs + ["end",""])).
 
 emitRtlil = emitUsing genericDriver.
 emitGowinRtlil = emitUsing gowinDriver.

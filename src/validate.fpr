@@ -4,47 +4,54 @@
 # port uniqueness, and synchronous register specifications.
 
 L = use "std/list".
+O = use "std/option".
 M = use "std/map".
 Ord = use "std/order".
 Bt = use "bits".
 Ir = use "ir".
-
-lookupWidth : (nodes : List Ir.Node | measure nodes) -> Int -> Int .
-lookupWidth nodes id = case nodes of
-    Nil -> 0 - 1
-  | n :: rest -> if Ir.nodeId n == id then Ir.nodeWidth n else lookupWidth rest id.
-
-hasId : (ids : List Int | measure ids) -> Int -> Bool .
-hasId ids target = case ids of
-    Nil -> False
-  | x :: rest -> if x == target then True else hasId rest target.
 
 hasName : (names : List String | measure names) -> String -> Bool .
 hasName names target = case names of
     Nil -> False
   | s :: rest -> if s == target then True else hasName rest target.
 
-findReg : (regs : List Ir.RegSpec | measure regs) -> String -> Result Ir.RegSpec String .
-findReg regs name = case regs of
-    Nil -> Err "undefined register {name}"
-  | r :: rest -> if Ir.regName r == name then Ok r else findReg rest name.
+# ---- lookups through maps: validation is n log n, not n^2 ------------------------------
+# Each map keeps the FIRST entry for a key, as the list searches it replaced did.
+
+widthMap : List Ir.Node -> M.Map Int Int .
+widthMap nodes = List.fold (fn n m -> if M.member (Ir.nodeId n) m then m else M.insert (Ir.nodeId n) (Ir.nodeWidth n) m) (M.empty Ord.int) nodes.
+
+# width of node id, or -1 when there is no such node
+widthIn : M.Map Int Int -> Int -> Int .
+widthIn widths id = M.getOr (0 - 1) id widths.
+
+regMap : List Ir.RegSpec -> M.Map String Ir.RegSpec .
+regMap regs = List.fold (fn r m -> if M.member (Ir.regName r) m then m else M.insert (Ir.regName r) r m) (M.empty Ord.string) regs.
+
+findRegIn : M.Map String Ir.RegSpec -> String -> Result Ir.RegSpec String .
+findRegIn regs name = case M.get name regs of
+    O.Some r -> Ok r
+  | O.None -> Err "undefined register {name}".
+
+noNames = M.empty Ord.string.
+noIds = M.empty Ord.int.
 
 validWidth : Int -> Bool .
 validWidth w = w >= 1 and w <= 60.
 
 # Validate all nodes in topological order (guarantees no combinational cycles).
-checkNodes : List Ir.Node -> List Ir.RegSpec -> (rem : List Ir.Node | measure rem) -> List Int -> List String -> List Ir.Diagnostic -> (List Ir.Diagnostic, List String) .
+checkNodes : M.Map Int Int -> M.Map String Ir.RegSpec -> (rem : List Ir.Node | measure rem) -> M.Map Int Bool -> M.Map String Bool -> List Ir.Diagnostic -> (List Ir.Diagnostic, M.Map String Bool) .
 checkNodes all regs rem seenIds seenInputs errs = case rem of
     Nil -> (errs, seenInputs)
   | n :: rest ->
       id = Ir.nodeId n;
-      e1 = if hasId seenIds id
+      e1 = if M.member id seenIds
         then Ir.Diagnostic "node {id}" "duplicate node id" :: errs
         else errs;
       (e2, seenInputs2) = checkOneNode all regs seenIds seenInputs n e1;
-      checkNodes all regs rest (id :: seenIds) seenInputs2 e2.
+      checkNodes all regs rest (M.insert id True seenIds) seenInputs2 e2.
 
-checkOneNode : List Ir.Node -> List Ir.RegSpec -> List Int -> List String -> Ir.Node -> List Ir.Diagnostic -> (List Ir.Diagnostic, List String) .
+checkOneNode : M.Map Int Int -> M.Map String Ir.RegSpec -> M.Map Int Bool -> M.Map String Bool -> Ir.Node -> List Ir.Diagnostic -> (List Ir.Diagnostic, M.Map String Bool) .
 checkOneNode all regs seenIds seenInputs n errs = case n of
     Ir.NInput id name w ->
       e1 = if not (validWidth w)
@@ -52,10 +59,10 @@ checkOneNode all regs seenIds seenInputs n errs = case n of
         else errs;
       e2 = if strlen name == 0
         then Ir.Diagnostic "node {id}" "input port name cannot be empty" :: e1
-        else if hasName seenInputs name
+        else if M.member name seenInputs
           then Ir.Diagnostic "input {name}" "duplicate input port name" :: e1
           else e1;
-      (e2, name :: seenInputs)
+      (e2, M.insert name True seenInputs)
   | Ir.NConst id w v ->
       e1 = if not (validWidth w)
         then Ir.Diagnostic "const node {id}" "width {w} out of range (1..60)" :: errs
@@ -69,7 +76,7 @@ checkOneNode all regs seenIds seenInputs n errs = case n of
         else if not (Bt.fits w initV)
           then Ir.Diagnostic "reg {name}" "reset value {initV} does not fit in {w} bits" :: errs
           else errs;
-      e2 = case findReg regs name of
+      e2 = case findRegIn regs name of
           Err msg -> Ir.Diagnostic "node {id}" msg :: e1
         | Ok r ->
             if Ir.regWidth r != w or Ir.regInit r != initV
@@ -84,16 +91,16 @@ checkOneNode all regs seenIds seenInputs n errs = case n of
       e3 = checkOp all id op args w e2;
       (e3, seenInputs).
 
-checkRefs : Int -> List Int -> (args : List Int | measure args) -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkRefs : Int -> M.Map Int Bool -> (args : List Int | measure args) -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkRefs id seenIds args errs = case args of
     Nil -> errs
   | a :: rest ->
-      e1 = if hasId seenIds a
+      e1 = if M.member a seenIds
         then errs
         else Ir.Diagnostic "node {id}" "references undefined or cyclic node {a}" :: errs;
       checkRefs id seenIds rest e1.
 
-checkOp : List Ir.Node -> Int -> Ir.Op -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkOp : M.Map Int Int -> Int -> Ir.Op -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkOp all id op args w errs = case op of
     Ir.OpNot -> checkUnarySame all id args w errs
   | Ir.OpAnd -> checkBinSame all id args w errs
@@ -113,30 +120,30 @@ checkOp all id op args w errs = case op of
   | Ir.OpSext toW -> checkExt all id args w toW errs
   | Ir.OpTrunc toW -> checkTrunc all id args w toW errs.
 
-checkUnarySame : List Ir.Node -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkUnarySame : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkUnarySame all id args w errs = case args of
     a :: Nil ->
-      wa = lookupWidth all a;
+      wa = widthIn all a;
       if wa >= 0 and wa != w
         then Ir.Diagnostic "node {id}" "operand width {wa} does not match result width {w}" :: errs
         else errs
   | _ -> Ir.Diagnostic "node {id}" "expected 1 operand" :: errs.
 
-checkBinSame : List Ir.Node -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkBinSame : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkBinSame all id args w errs = case args of
     a :: b :: Nil ->
-      wa = lookupWidth all a;
-      wb = lookupWidth all b;
+      wa = widthIn all a;
+      wb = widthIn all b;
       if wa >= 0 and wb >= 0 and (wa != wb or wa != w)
         then Ir.Diagnostic "node {id}" "binary operand widths ({wa}, {wb}) must match result width {w}" :: errs
         else errs
   | _ -> Ir.Diagnostic "node {id}" "expected 2 operands" :: errs.
 
-checkBinCmp : List Ir.Node -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkBinCmp : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkBinCmp all id args w errs = case args of
     a :: b :: Nil ->
-      wa = lookupWidth all a;
-      wb = lookupWidth all b;
+      wa = widthIn all a;
+      wb = widthIn all b;
       e1 = if w != 1
         then Ir.Diagnostic "node {id}" "comparison output width must be 1, got {w}" :: errs
         else errs;
@@ -145,12 +152,12 @@ checkBinCmp all id args w errs = case args of
         else e1
   | _ -> Ir.Diagnostic "node {id}" "expected 2 operands" :: errs.
 
-checkMux : List Ir.Node -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkMux : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkMux all id args w errs = case args of
     sel :: t :: f :: Nil ->
-      ws = lookupWidth all sel;
-      wt = lookupWidth all t;
-      wf = lookupWidth all f;
+      ws = widthIn all sel;
+      wt = widthIn all t;
+      wf = widthIn all f;
       e1 = if ws >= 0 and ws != 1
         then Ir.Diagnostic "node {id}" "mux select width must be 1, got {ws}" :: errs
         else errs;
@@ -159,10 +166,10 @@ checkMux all id args w errs = case args of
         else e1
   | _ -> Ir.Diagnostic "node {id}" "mux expects 3 operands (sel, true, false)" :: errs.
 
-checkSlice : List Ir.Node -> Int -> List Int -> Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkSlice : M.Map Int Int -> Int -> List Int -> Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkSlice all id args w hi lo errs = case args of
     a :: Nil ->
-      wa = lookupWidth all a;
+      wa = widthIn all a;
       if lo < 0 or hi < lo or (wa >= 0 and hi >= wa)
         then Ir.Diagnostic "node {id}" "slice [{hi}:{lo}] out of bounds for width {wa}" :: errs
         else if w != hi - lo + 1
@@ -170,35 +177,35 @@ checkSlice all id args w hi lo errs = case args of
           else errs
   | _ -> Ir.Diagnostic "node {id}" "slice expects 1 operand" :: errs.
 
-checkConcat : List Ir.Node -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkConcat : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkConcat all id args w errs = case args of
     a :: b :: Nil ->
-      wa = lookupWidth all a;
-      wb = lookupWidth all b;
+      wa = widthIn all a;
+      wb = widthIn all b;
       if wa >= 0 and wb >= 0 and wa + wb != w
         then Ir.Diagnostic "node {id}" "concat widths {wa} + {wb} != {w}" :: errs
         else errs
   | _ -> Ir.Diagnostic "node {id}" "concat expects 2 operands" :: errs.
 
-checkExt : List Ir.Node -> Int -> List Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkExt : M.Map Int Int -> Int -> List Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkExt all id args w toW errs = case args of
     a :: Nil ->
-      wa = lookupWidth all a;
+      wa = widthIn all a;
       if wa >= 0 and (toW < wa or toW != w)
         then Ir.Diagnostic "node {id}" "extension from {wa} to {toW} (result {w}) is invalid" :: errs
         else errs
   | _ -> Ir.Diagnostic "node {id}" "extension expects 1 operand" :: errs.
 
-checkTrunc : List Ir.Node -> Int -> List Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkTrunc : M.Map Int Int -> Int -> List Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkTrunc all id args w toW errs = case args of
     a :: Nil ->
-      wa = lookupWidth all a;
+      wa = widthIn all a;
       if wa >= 0 and (toW < 1 or toW > wa or toW != w)
         then Ir.Diagnostic "node {id}" "truncation from {wa} to {toW} (result {w}) is invalid" :: errs
         else errs
   | _ -> Ir.Diagnostic "node {id}" "truncation expects 1 operand" :: errs.
 
-checkRegs : List Ir.Node -> List String -> (regs : List Ir.RegSpec | measure regs) -> List String -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkRegs : M.Map Int Int -> M.Map String Bool -> (regs : List Ir.RegSpec | measure regs) -> M.Map String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkRegs all seenInputs regs seenRegs errs = case regs of
     Nil -> errs
   | Ir.RegSpec name w initV nextId dom enId _ :: rest ->
@@ -207,9 +214,9 @@ checkRegs all seenInputs regs seenRegs errs = case regs of
         then Ir.Diagnostic "reg" "register name cannot be empty" :: e0
         else if name == "clk" or name == "rst"
           then Ir.Diagnostic "reg {name}" "register name collides with reserved clk/rst" :: e0
-          else if hasName seenRegs name
+          else if M.member name seenRegs
             then Ir.Diagnostic "reg {name}" "duplicate register name" :: e0
-            else if hasName seenInputs name
+            else if M.member name seenInputs
               then Ir.Diagnostic "reg {name}" "register name collides with input port" :: e0
               else e0;
       e2 = if not (validWidth w)
@@ -217,18 +224,18 @@ checkRegs all seenInputs regs seenRegs errs = case regs of
         else if not (Bt.fits w initV)
           then Ir.Diagnostic "reg {name}" "reset value {initV} does not fit in {w} bits" :: e1
           else e1;
-      nw = lookupWidth all nextId;
+      nw = widthIn all nextId;
       e3 = if nw < 0
         then Ir.Diagnostic "reg {name}" "next-state node {nextId} is undefined" :: e2
         else if nw != w
           then Ir.Diagnostic "reg {name}" "next-state width {nw} != register width {w}" :: e2
           else e2;
-      checkRegs all seenInputs rest (name :: seenRegs) e3.
+      checkRegs all seenInputs rest (M.insert name True seenRegs) e3.
 
 # ---- clock domains ---------------------------------------------------------------------
 
 # a register's own domain and enable are well formed
-checkDomain : List Ir.Node -> String -> Ir.Domain -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkDomain : M.Map Int Int -> String -> Ir.Domain -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkDomain all name (Ir.Domain clock _ reset) enId errs =
   e1 = if strlen clock == 0
     then Ir.Diagnostic "reg {name}" "clock name cannot be empty" :: errs
@@ -242,29 +249,30 @@ checkDomain all name (Ir.Domain clock _ reset) enId errs =
         else e1;
   if enId < 0 then e2
   else
-    ew = lookupWidth all enId;
+    ew = widthIn all enId;
     if ew < 0 then Ir.Diagnostic "reg {name}" "clock enable node {enId} is undefined" :: e2
     else if ew != 1 then Ir.Diagnostic "reg {name}" "clock enable is {ew} bits, expected 1" :: e2
     else e2.
 
 # a name is one port: not a clock here and a reset there, and not also a data
 # input or a register (the default clk/rst keep their own messages above)
-checkPortNames : List Ir.RegSpec -> List String -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkPortNames : List Ir.RegSpec -> M.Map String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkPortNames regs inputs errs =
   clocks = Ir.distinctText (List.map (fn r -> Ir.domainClock (Ir.regDomain r)) regs) Nil;
   resets = Ir.distinctText (List.map (fn r -> Ir.resetName (Ir.domainReset (Ir.regDomain r))) regs) Nil;
   e1 = List.fold (fn n es -> if hasName resets n
       then Ir.Diagnostic "clock {n}" "{n} is a clock in one domain and a reset in another" :: es else es) errs clocks;
   ports = Ir.clockPorts regs;
-  e2 = List.fold (fn n es -> if n != "clk" and n != "rst" and hasName inputs n
+  e2 = List.fold (fn n es -> if n != "clk" and n != "rst" and M.member n inputs
       then Ir.Diagnostic "input {n}" "input port has the name of a clock or reset" :: es else es) e1 ports;
   List.fold (fn r es -> n = Ir.regName r; if n != "clk" and n != "rst" and hasName ports n
       then Ir.Diagnostic "reg {n}" "register has the name of a clock or reset" :: es else es) e2 regs.
 
-clockOf : (regs : List Ir.RegSpec | measure regs) -> String -> String .
-clockOf regs name = case regs of
-    Nil -> ""
-  | r :: rest -> if Ir.regName r == name then Ir.clockKey (Ir.regDomain r) else clockOf rest name.
+# the clock key of a register, "" for a name that is no register
+clockOf : M.Map String Ir.RegSpec -> String -> String .
+clockOf regs name = case M.get name regs of
+    O.Some r -> Ir.clockKey (Ir.regDomain r)
+  | O.None -> "".
 
 unionText : (xs : List String | measure xs) -> List String -> List String .
 unionText xs acc = case xs of
@@ -272,7 +280,7 @@ unionText xs acc = case xs of
   | x :: rest -> unionText rest (if hasName acc x then acc else x :: acc).
 
 # for every node, the clocks of the registers its value depends on
-clocksOfNodes : List Ir.RegSpec -> (nodes : List Ir.Node | measure nodes) -> M.Map Int (List String) -> M.Map Int (List String) .
+clocksOfNodes : M.Map String Ir.RegSpec -> (nodes : List Ir.Node | measure nodes) -> M.Map Int (List String) -> M.Map Int (List String) .
 clocksOfNodes regs nodes seen = case nodes of
     Nil -> seen
   | n :: rest -> (case n of
@@ -291,7 +299,7 @@ otherClocks ks own = case ks of
 # synchroniser (sync) is the exception: that is what it is for.
 checkCrossings : List Ir.Node -> List Ir.RegSpec -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkCrossings nodes regs errs =
-  seen = clocksOfNodes regs nodes (M.empty Ord.int);
+  seen = clocksOfNodes (regMap regs) nodes (M.empty Ord.int);
   List.fold (fn r es ->
     own = Ir.clockKey (Ir.regDomain r);
     reads = unionText (M.getOr Nil (Ir.regEnable r) seen) (M.getOr Nil (Ir.regNextId r) seen);
@@ -300,30 +308,31 @@ checkCrossings nodes regs errs =
       | k :: _ -> if Ir.regSync r then es
           else Ir.Diagnostic "reg {Ir.regName r}" "clocked by {own} but reads a register clocked by {k}: cross domains with H.synchronise or a FIFO" :: es) errs regs.
 
-checkOutputs : List Ir.Node -> (outs : List Ir.OutputPort | measure outs) -> List String -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkOutputs : M.Map Int Int -> (outs : List Ir.OutputPort | measure outs) -> M.Map String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkOutputs all outs seen errs = case outs of
     Nil -> errs
   | Ir.OutputPort name nid w :: rest ->
       e1 = if strlen name == 0
         then Ir.Diagnostic "output" "output port name cannot be empty" :: errs
-        else if hasName seen name
+        else if M.member name seen
           then Ir.Diagnostic "output {name}" "duplicate output port name" :: errs
           else errs;
-      nw = lookupWidth all nid;
+      nw = widthIn all nid;
       e2 = if nw < 0
         then Ir.Diagnostic "output {name}" "drives undefined node {nid}" :: e1
         else if nw != w
           then Ir.Diagnostic "output {name}" "declared width {w} != node width {nw}" :: e1
           else e1;
-      checkOutputs all rest (name :: seen) e2.
+      checkOutputs all rest (M.insert name True seen) e2.
 
 validate : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } (List Ir.Diagnostic) .
 validate c =
-  (e1, seenInputs) = checkNodes c.nodes c.regs c.nodes Nil Nil Nil;
-  e2a = checkRegs c.nodes seenInputs c.regs Nil e1;
+  widths = widthMap c.nodes;
+  (e1, seenInputs) = checkNodes widths (regMap c.regs) c.nodes noIds noNames Nil;
+  e2a = checkRegs widths seenInputs c.regs noNames e1;
   e2b = checkPortNames c.regs seenInputs e2a;
   e2 = checkCrossings c.nodes c.regs e2b;
-  e3 = checkOutputs c.nodes c.outputs Nil e2;
+  e3 = checkOutputs widths c.outputs noNames e2;
   e4 = if List.len c.outputs == 0
     then Ir.Diagnostic "circuit" "circuit must declare at least one output" :: e3
     else e3;

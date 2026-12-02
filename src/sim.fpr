@@ -5,8 +5,16 @@
 #   2. Reads outputs (pre-edge / Mealy outputs visible during the cycle).
 #   3. Updates all registers simultaneously on the rising edge (resetting to initVal
 #      when rst == True, otherwise loading each register's nextNodeId).
+#
+# A step costs time linear in the circuit (times a log for names): node values
+# live in a vector indexed by node id, and inputs and register state are looked
+# up through maps built once per step. The public state and outputs stay
+# association lists.
 
 L = use "std/list".
+M = use "std/map".
+O = use "std/option".
+Ord = use "std/order".
 Bt = use "bits".
 Ir = use "ir".
 Vl = use "validate".
@@ -16,21 +24,62 @@ findNamed xs name = case xs of
     Nil -> Err "missing value: {name}"
   | (k, v) :: rest -> if k == name then Ok v else findNamed rest name.
 
-findVal : (env : List (Int, Bt.Bits) | measure env) -> Int -> Result Bt.Bits String .
-findVal env id = case env of
-    Nil -> Err "missing node value: {id}"
-  | (k, v) :: rest -> if k == id then Ok v else findVal rest id.
+# a map from names; the first binding of a name wins, as a list search would
+nameMap : List (String, Bt.Bits) -> M.Map String Bt.Bits .
+nameMap xs = List.fold addName (M.empty Ord.string) xs.
 
-evalArgs : List (Int, Bt.Bits) -> (args : List Int | measure args) -> Result (List Bt.Bits) String .
-evalArgs env args = case args of
-    Nil -> Ok Nil
+addName : (String, Bt.Bits) -> M.Map String Bt.Bits -> M.Map String Bt.Bits .
+addName (k, v) m = if M.member k m then m else M.insert k v m.
+
+lookupName : M.Map String Bt.Bits -> String -> Result Bt.Bits String .
+lookupName m name = case M.get name m of
+    O.Some v -> Ok v
+  | O.None -> Err "missing value: {name}".
+
+# ---- node values: a vector of (width, value) pairs, two slots per node id -----------------
+# Width 0 marks a node not evaluated (yet): reading it is "missing node value".
+
+zeros : (n : Int | measure n) -> Vector Int -> Vector Int .
+zeros n v = if n <= 0 then v else zeros (n - 1) (Vec.push 0 v).
+
+maxNodeId : List Ir.Node -> Int .
+maxNodeId nodes = List.fold (fn n m -> if Ir.nodeId n > m then Ir.nodeId n else m) (0 - 1) nodes.
+
+# room for every node id of the circuit (ids are small and dense from elaboration)
+emptyValues : List Ir.Node -> Vector Int .
+emptyValues nodes = zeros (2 * (maxNodeId nodes + 1)) (Vec.new Unit).
+
+inRange : Int -> Vector Int -> (Bool, Vector Int) .
+inRange id vals =
+  (n, v) = Vec.len vals;
+  (id >= 0 and 2 * id + 1 < n, v).
+
+readVal : Int -> Vector Int -> (Result Bt.Bits String, Vector Int) .
+readVal id vals =
+  (ok, v0) = inRange id vals;
+  if not ok then (Err "missing node value: {id}", v0)
+  else
+    (w, v1) = Vec.get (2 * id) v0;
+    (x, v2) = Vec.get (2 * id + 1) v1;
+    if w == 0 then (Err "missing node value: {id}", v2) else (Ok (Bt.Bits w x), v2).
+
+writeVal : Int -> Bt.Bits -> Vector Int -> Vector Int .
+writeVal id (Bt.Bits w x) vals =
+  (ok, v0) = inRange id vals;
+  if not ok then v0 else Vec.set (2 * id + 1) x (Vec.set (2 * id) w v0).
+
+readArgs : (args : List Int | measure args) -> Vector Int -> (Result (List Bt.Bits) String, Vector Int) .
+readArgs args vals = case args of
+    Nil -> (Ok Nil, vals)
   | a :: rest ->
-      case findVal env a of
-          Err e -> Err e
-        | Ok v ->
-            (case evalArgs env rest of
-                Err e -> Err e
-              | Ok vs -> Ok (v :: vs)).
+      (r, v1) = readVal a vals;
+      case r of
+          Err e -> (Err e, v1)
+        | Ok x ->
+            (rs, v2) = readArgs rest v1;
+            (case rs of
+                Err e -> (Err e, v2)
+              | Ok xs -> (Ok (x :: xs), v2)).
 
 evalOp : Ir.Op -> List Bt.Bits -> Result Bt.Bits String .
 evalOp op vals = case op of
@@ -52,40 +101,44 @@ evalOp op vals = case op of
   | Ir.OpSext toW -> (case vals of a :: Nil -> Ok (Bt.bSext toW a) | _ -> Err "OpSext arity")
   | Ir.OpTrunc toW -> (case vals of a :: Nil -> Ok (Bt.bTrunc toW a) | _ -> Err "OpTrunc arity").
 
-evalNodes : List (String, Bt.Bits) -> List (String, Bt.Bits) -> (nodes : List Ir.Node | measure nodes) -> List (Int, Bt.Bits) -> Result (List (Int, Bt.Bits)) String .
-evalNodes ins regState nodes env = case nodes of
-    Nil -> Ok env
+# Evaluate every node in order into the value vector.
+evalNodes : M.Map String Bt.Bits -> M.Map String Bt.Bits -> (nodes : List Ir.Node | measure nodes) -> Vector Int -> (Result Unit String, Vector Int) .
+evalNodes ins regState nodes vals = case nodes of
+    Nil -> (Ok Unit, vals)
   | n :: rest ->
-      case evalOneNode ins regState env n of
-          Err e -> Err e
-        | Ok v -> evalNodes ins regState rest ((Ir.nodeId n, v) :: env).
+      (r, v1) = evalOneNode ins regState vals n;
+      case r of
+          Err e -> (Err e, v1)
+        | Ok x -> evalNodes ins regState rest (writeVal (Ir.nodeId n) x v1).
 
-evalOneNode : List (String, Bt.Bits) -> List (String, Bt.Bits) -> List (Int, Bt.Bits) -> Ir.Node -> Result Bt.Bits String .
-evalOneNode ins regState env n = case n of
+evalOneNode : M.Map String Bt.Bits -> M.Map String Bt.Bits -> Vector Int -> Ir.Node -> (Result Bt.Bits String, Vector Int) .
+evalOneNode ins regState vals n = case n of
     Ir.NInput _ name w ->
-      (case findNamed ins name of
-          Err e -> Err e
+      (case lookupName ins name of
+          Err e -> (Err e, vals)
         | Ok bv ->
             if Bt.widthOf bv != w
-              then Err "input {name}: expected {w} bits, got {Bt.widthOf bv}"
-              else Ok bv)
-  | Ir.NConst _ w v -> Ok (Bt.mk w v)
+              then (Err "input {name}: expected {w} bits, got {Bt.widthOf bv}", vals)
+              else (Ok bv, vals))
+  | Ir.NConst _ w v -> (Ok (Bt.mk w v), vals)
   | Ir.NRegOut _ name w initV ->
-      (case findNamed regState name of
-          Err _ -> Ok (Bt.mk w initV)
-        | Ok bv -> Ok bv)
+      (case M.get name regState of
+          O.None -> (Ok (Bt.mk w initV), vals)
+        | O.Some bv -> (Ok bv, vals))
   | Ir.NComb _ op args _ ->
-      (case evalArgs env args of
-          Err e -> Err e
-        | Ok vals -> evalOp op vals).
+      (r, v1) = readArgs args vals;
+      (case r of
+          Err e -> (Err e, v1)
+        | Ok xs -> (evalOp op xs, v1)).
 
-collectOutputs : List (Int, Bt.Bits) -> (outs : List Ir.OutputPort | measure outs) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
-collectOutputs env outs acc = case outs of
-    Nil -> Ok (L.reverse acc)
+collectOutputs : Vector Int -> (outs : List Ir.OutputPort | measure outs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector Int) .
+collectOutputs vals outs acc = case outs of
+    Nil -> (Ok (L.reverse acc), vals)
   | Ir.OutputPort name nid _ :: rest ->
-      case findVal env nid of
-          Err e -> Err e
-        | Ok v -> collectOutputs env rest ((name, v) :: acc).
+      (r, v1) = readVal nid vals;
+      case r of
+          Err e -> (Err e, v1)
+        | Ok v -> collectOutputs v1 rest ((name, v) :: acc).
 
 initRegs : (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) .
 initRegs regs = case regs of
@@ -96,27 +149,30 @@ initRegs regs = case regs of
 # asserted: its reset is asserted. An asynchronous reset needs no edge; a
 # synchronous one does; a register without a reset ignores it. A clock enable
 # that is low holds the value.
-nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> List (String, Bt.Bits) -> List (Int, Bt.Bits) -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
-nextRegs ticks asserted st env regs acc = case regs of
-    Nil -> Ok (L.reverse acc)
+nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> M.Map String Bt.Bits -> Vector Int -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector Int) .
+nextRegs ticks asserted st vals regs acc = case regs of
+    Nil -> (Ok (L.reverse acc), vals)
   | r :: rest ->
       Ir.RegSpec name w initV nextId dom enId _ = r;
-      held = (case findNamed st name of Ok v -> v | Err _ -> Bt.mk w initV);
+      held = (case M.get name st of O.Some v -> v | O.None -> Bt.mk w initV);
       resets = asserted r and (case Ir.domainReset dom of
           Ir.NoReset -> False
         | Ir.AsyncReset _ _ -> True
         | Ir.SyncReset _ _ -> ticks r);
-      if resets then nextRegs ticks asserted st env rest ((name, Bt.mk w initV) :: acc)
-      else if not (ticks r) then nextRegs ticks asserted st env rest ((name, held) :: acc)
+      if resets then nextRegs ticks asserted st vals rest ((name, Bt.mk w initV) :: acc)
+      else if not (ticks r) then nextRegs ticks asserted st vals rest ((name, held) :: acc)
       else
-        enabled = (if enId < 0 then Ok True else (case findVal env enId of Err e -> Err e | Ok v -> Ok (Bt.toBool v)));
+        (enabled, v1) = (if enId < 0 then (Ok True, vals) else
+            (re, ve) = readVal enId vals;
+            (case re of Err e -> (Err e, ve) | Ok x -> (Ok (Bt.toBool x), ve)));
         case enabled of
-            Err e -> Err e
-          | Ok False -> nextRegs ticks asserted st env rest ((name, held) :: acc)
+            Err e -> (Err e, v1)
+          | Ok False -> nextRegs ticks asserted st v1 rest ((name, held) :: acc)
           | Ok True ->
-              (case findVal env nextId of
-                  Err e -> Err e
-                | Ok v -> nextRegs ticks asserted st env rest ((name, v) :: acc)).
+              (rn, v2) = readVal nextId v1;
+              (case rn of
+                  Err e -> (Err e, v2)
+                | Ok x -> nextRegs ticks asserted st v2 rest ((name, x) :: acc)).
 
 # ---- Public combinational API ----------------------------------------------------------
 
@@ -125,9 +181,12 @@ evalCircuit c inputs =
   case Vl.validate c of
       Err ds -> Err (strJoin "; " (List.map Ir.formatDiag ds))
     | Ok vc ->
-        case evalNodes inputs (initRegs vc.regs) vc.nodes Nil of
+        (r, v1) = evalNodes (nameMap inputs) (nameMap (initRegs vc.regs)) vc.nodes (emptyValues vc.nodes);
+        (outs, v2) = collectOutputs v1 vc.outputs Nil;
+        _ = Vec.free v2;
+        case r of
             Err e -> Err e
-          | Ok env -> collectOutputs env vc.outputs Nil.
+          | Ok _ -> outs.
 
 getOutput : String -> (outs : List (String, Bt.Bits) | measure outs) -> Result Bt.Bits String .
 getOutput name outs = findNamed outs name.
@@ -142,15 +201,20 @@ initState c =
 
 advance : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
 advance c ticks asserted inputs st =
-  case evalNodes inputs st c.nodes Nil of
+  regMap = nameMap st;
+  # All three passes run; after a failure the later ones only find missing
+  # values. The first error is reported, in the order nodes, outputs, registers.
+  (r, v1) = evalNodes (nameMap inputs) regMap c.nodes (emptyValues c.nodes);
+  (ro, v2) = collectOutputs v1 c.outputs Nil;
+  (rs, v3) = nextRegs ticks asserted regMap v2 c.regs Nil;
+  _ = Vec.free v3;
+  case r of
       Err e -> Err e
-    | Ok env ->
-        (case collectOutputs env c.outputs Nil of
-            Err e -> Err e
-          | Ok outs ->
-              (case nextRegs ticks asserted st env c.regs Nil of
-                  Err e -> Err e
-                | Ok st2 -> Ok (st2, outs))).
+    | Ok _ -> (case ro of
+        Err e -> Err e
+      | Ok outs -> (case rs of
+          Err e -> Err e
+        | Ok st2 -> Ok (st2, outs))).
 
 # Advance one cycle of EVERY clock at once. rst asserts every reset. Returns
 # (nextRegState, cycleOutputs). For a circuit with one clock this is the cycle.

@@ -103,6 +103,24 @@ size of the circuit, not of its expression tree. `src/elaborate_exact.fpr` is th
 elaborator, kept as the reference: `tests/elaborate_equivalence.fpr` checks both give the same
 circuit.
 
+## Size and speed
+
+Every stage after elaboration takes time near-linear in the size of the circuit. Validation,
+optimisation and both emitters look nodes up through maps. The simulator keeps node values in a
+vector indexed by node id, and looks up inputs and register state through maps built once per
+step. On a 2048-entry, 32-bit register file (18,434 nodes, 2,047 registers):
+
+| stage | before 2026-12-03 | now |
+|---|---|---|
+| validate | 0.94 s | 0.05 s |
+| one simulated cycle | 637 ms | 5.0 ms |
+| optimise | 0.65 s | 0.02 s |
+| Verilog / RTLIL (each including validation) | 1.52 s / 1.16 s | 0.07 s / 0.07 s |
+
+Elaboration itself takes about 0.06 s at that size. Results are unchanged: `tests/sim_regression.fpr`
+checks full traces of four designs against a hash recorded from the old simulator, and
+`tests/validate_diagnostics.fpr` checks every diagnostic for twelve broken circuits, in order.
+
 ## Run an example on the Tang Nano 20K
 
 From the repo root, put FP-RISC and OSS CAD Suite on PATH. On this Mac:
