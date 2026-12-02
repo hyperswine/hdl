@@ -4,6 +4,7 @@
 # Feedback is introduced exclusively via explicit named registers and `mealy`.
 
 Ir = use "ir".
+O = use "std/option".
 
 # Expr: pure hardware expression tree (elaborated into a deduplicated graph).
 # A combinational node carries a structural hash of itself, computed once when
@@ -68,8 +69,9 @@ mkComb op args w = EComb op args w (hashArgs (hashInts hashSeed (104 :: w :: opC
 # Signal wraps an Expr with its explicit bit width.
 Signal = Type (Signal width expr).
 
-# RegDef binds a named synchronous register to its next-state Signal.
-RegDef = Type (RegDef name width initVal nextSig).
+# RegDef binds a named register to its next-state Signal, in a clock domain,
+# with an optional 1-bit clock enable; sync marks a synchroniser's first stage.
+RegDef = Type (RegDef name width initVal nextSig domain enable sync).
 
 sigWidth : Signal -> Int .
 sigWidth (Signal w _) = w.
@@ -102,18 +104,55 @@ regState : String -> Int -> Int -> Signal .
 regState name w initVal = Signal w (ERegState name w initVal).
 
 regDef : String -> Int -> Int -> Signal -> RegDef .
-regDef name w initVal nextSig = RegDef name w initVal nextSig.
+regDef name w initVal nextSig = RegDef name w initVal nextSig Ir.defaultDomain O.None False.
 
 # A register declaration owns the identity shared by its read port and next-state definition.
-register : String -> Int -> Int -> { current : Signal, bindNext : Signal -> RegDef } .
-register name w initVal =
-  { current = regState name w initVal, bindNext = regDef name w initVal }.
+# bindNextEn en next: the register loads `next` only while the 1-bit `en` is high (a
+# clock enable on the flip-flop, not a multiplexer in front of it).
+register : String -> Int -> Int -> { current : Signal, bindNext : Signal -> RegDef, bindNextEn : Signal -> Signal -> RegDef } .
+register name w initVal = registerIn Ir.defaultDomain name w initVal.
+
+# The same, in a clock domain of your choosing.
+registerIn : Ir.Domain -> String -> Int -> Int -> { current : Signal, bindNext : Signal -> RegDef, bindNextEn : Signal -> Signal -> RegDef } .
+registerIn dom name w initVal =
+  { current = regState name w initVal,
+    bindNext = fn nextSig -> RegDef name w initVal nextSig dom O.None False,
+    bindNextEn = fn en nextSig -> RegDef name w initVal nextSig dom (O.Some en) False }.
+
+# ---- clock domains ----------------------------------------------------------------------
+# clockDomain "clk48" (syncReset "rst48")   rising edge of clk48
+# fallingEdge d                             the same clock and reset, falling edge
+clockDomain : String -> Ir.Reset -> Ir.Domain .
+clockDomain clock reset = Ir.Domain clock Ir.Rising reset.
+
+fallingEdge : Ir.Domain -> Ir.Domain .
+fallingEdge (Ir.Domain c _ r) = Ir.Domain c Ir.Falling r.
+
+defaultDomain = Ir.defaultDomain.
+noReset = Ir.NoReset.
+syncReset name = Ir.SyncReset name True.
+syncResetLow name = Ir.SyncReset name False.
+asyncReset name = Ir.AsyncReset name True.
+asyncResetLow name = Ir.AsyncReset name False.
+
+# Bring a signal from another clock domain into `dom` through two flip-flops
+# (`name`_meta then `name`_sync). Only the first stage may read another domain;
+# use the returned signal, never the input, on the `dom` side. Suitable for
+# single bits and slowly changing or Gray-coded values, not for a bus whose
+# bits change together.
+synchronise : Ir.Domain -> String -> Signal -> { out : Signal, regs : List RegDef } .
+synchronise dom name sig =
+  w = sigWidth sig;
+  meta = regState "{name}_meta" w 0;
+  { out = regState "{name}_sync" w 0,
+    regs = [RegDef "{name}_meta" w 0 sig dom O.None True,
+            RegDef "{name}_sync" w 0 meta dom O.None False] }.
 
 # Register with synchronous enable: holds current value when en == 0.
 regWithEn : String -> Int -> Int -> Signal -> Signal -> RegDef .
 regWithEn name w initVal en nextSig =
   st = regState name w initVal;
-  RegDef name w initVal (mux en nextSig st).
+  RegDef name w initVal (mux en nextSig st) Ir.defaultDomain O.None False.
 
 # Mealy state-transition abstraction:
 #   stepFn : stateSig -> inputSig -> (nextStateSig, outputSig)
@@ -122,7 +161,7 @@ mealy : String -> Int -> Int -> (Signal -> Signal -> (Signal, Signal)) -> Signal
 mealy name w initVal stepFn inp =
   st = regState name w initVal;
   (nextSt, outSig) = stepFn st inp;
-  (outSig, RegDef name w initVal nextSt).
+  (outSig, RegDef name w initVal nextSt Ir.defaultDomain O.None False).
 
 # ---- combinational gates & bitwise operations ------------------------------------------
 

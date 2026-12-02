@@ -58,12 +58,27 @@ checkRtlil =
   _ = C.passed "RTLIL matches Verilog for all operators and four clock steps from reset";
   Unit.
 
+# Clock domains: two clocks, a falling edge, synchronous and asynchronous
+# resets, a clock enable and a register with no reset. clk2fflogic models the
+# clocks and resets as free inputs, so the proof covers every interleaving of
+# them over eight steps.
+checkDomains =
+  raw = C.command ["fpr", "run", "tests/domain_equivalence.fpr"];
+  mark = "=== RTLIL ===";
+  i = Str.indexOf mark raw;
+  _ = C.check "missing clock-domain equivalence fixture" (i >= 0);
+  _ = C.writeText "build/domain_gold.v" (Str.slice raw 0 i);
+  _ = C.writeText "build/domain_gate.il" (Str.slice raw (i + Str.len mark) (Str.len raw));
+  _ = C.live ["yosys", "-q", "-p", "read_verilog build/domain_gold.v; read_rtlil build/domain_gate.il; proc; check -assert; clk2fflogic; miter -equiv -flatten gold gate miter; hierarchy -top miter; opt; sat -verify -seq 8 -set-init-zero -prove trigger 0"];
+  _ = C.passed "RTLIL matches Verilog across clock domains, resets and enables for eight steps";
+  Unit.
+
 >! _ = C.setupDirs ["build"];
    _ = emitAll examples;
    _ = if hasTool "iverilog"
      then checkIverilog examples
      else _ = print "SKIP  iverilog not found (install with: brew install icarus-verilog)"; Unit;
    _ = if hasTool "yosys"
-     then _ = checkYosys examples; checkRtlil
+     then _ = checkYosys examples; _ = checkRtlil; checkDomains
      else _ = print "SKIP  yosys not found (install with: brew install yosys)"; Unit;
    Unit.

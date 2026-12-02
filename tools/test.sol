@@ -8,4 +8,5 @@ C = use "sol/lib/project".
 >! _ = C.live ["fpr", "run", "tests/run_all.fpr"];
    _ = C.live ["fpr", "run", "tests/test_boards.fpr"];
    _ = C.live ["fpr", "run", "tests/elaborate_equivalence.fpr"];
+   _ = C.live ["fpr", "run", "tests/clock_domains.fpr"];
    Unit.

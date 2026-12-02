@@ -59,6 +59,50 @@ regs = pcReg.bindNext nextPc :: rf.write wbEn rd wbData;
 
 Supply one definition for each referenced register when assembling the circuit. Validation reports missing or duplicate definitions and width mismatches. Instance names still identify registers within the circuit, so give independent instances distinct names. Existing callers can continue to use `regState`, `regDef`, `mealy` and the one-call register-file constructors.
 
+## Clock domains
+
+A register belongs to a clock domain: a clock, an edge, and a reset. `H.register` uses the default
+domain (rising `clk`, synchronous active-high `rst`), so designs written before domains existed emit
+exactly what they did. Everything else is `H.registerIn`:
+
+```
+fast = H.clockDomain "clk_fast" (H.syncReset "rst_fast").
+slow = H.clockDomain "clk_slow" (H.asyncResetLow "rst_slow_n").
+free = H.fallingEdge (H.clockDomain "clk_fast" H.noReset).   # falling edge, no reset: starts at its initial value
+
+count = H.registerIn fast "count" 4 3.
+countDef = count.bindNextEn go (H.add count.current step).   # a clock enable on the flip-flop
+
+top = H.synchronise slow "top" (H.bit 3 count.current).      # two flip-flops into the slow domain
+ones = H.registerIn slow "ones" 5 0.
+onesDef = ones.bindNext (H.add ones.current (H.zext 5 top.out)).
+
+circuit = H.elaborateSeq ([countDef, onesDef] + top.regs) [("ones", ones.current)].
+```
+
+- **Resets:** `H.syncReset`, `H.asyncReset`, their active-low forms `H.syncResetLow` and
+  `H.asyncResetLow`, and `H.noReset`. Reset has priority over the clock enable.
+- **Ports:** each clock and reset name becomes a 1-bit input, clocks first (`H.clockPorts c.regs`).
+- **Crossings are checked.** `H.validate` refuses a register whose next state or enable reads a
+  register of another clock (the other edge of the same clock counts as another). The one
+  exception is the first stage of `H.synchronise`. A synchroniser suits single bits and slowly
+  changing or Gray-coded values, not a bus whose bits change together.
+- **Simulation:** `H.step` advances every clock at once, as before. `H.stepClock c clock resets
+  inputs state` advances one clock (`"clk_fast"`, or `"clk_fast (falling)"` for a falling-edge
+  domain: `H.clockKey`) with the named resets asserted; other clocks' registers hold, and an
+  asserted asynchronous reset acts on any step.
+- **Backends:** Verilog gets one `always` block per domain; RTLIL gets `$sdff`, `$adff` or `$dff`
+  cells (`e` variants with an enable) and an `init` attribute for a register with no reset.
+  `sol project.sol verify` proves the two equal for `tests/domain_equivalence.fpr` in Yosys.
+
+## Shared logic
+
+A Signal is an expression, and using one in several places shares it: elaboration recognises a
+sub-expression it has already built by a structural hash and walks it once, so cost follows the
+size of the circuit, not of its expression tree. `src/elaborate_exact.fpr` is the previous, exact
+elaborator, kept as the reference: `tests/elaborate_equivalence.fpr` checks both give the same
+circuit.
+
 ## Run an example on the Tang Nano 20K
 
 From the repo root, put FP-RISC and OSS CAD Suite on PATH. On this Mac:

@@ -61,10 +61,36 @@ genericDriver nodes n = case n of
   | Ir.NRegOut id name _ _ -> connect (node id) (state name)
   | Ir.NComb id op args w -> lowerOp nodes id op args w.
 
-registerCell (Ir.RegSpec name w reset next) =
-  cell "sdff" "$reg_{name}"
-    [param "WIDTH" (str w), param "CLK_POLARITY" "1", param "SRST_POLARITY" "1", param "SRST_VALUE" (literal w reset)]
-    [pin "CLK" (publicName "clk"), pin "SRST" (publicName "rst"), pin "D" (node next), pin "Q" (state name)].
+# The flip-flop cell for a register's domain: $sdff / $adff / $dff, with an
+# "e" suffix when it has a clock enable (reset has priority over the enable).
+polarity high = if high then "1" else "0".
+registerCell (Ir.RegSpec name w initV next (Ir.Domain clock edge reset) enId _) =
+  clkPol = polarity (edge == Ir.Rising);
+  suffix = if enId < 0 then "" else "e";
+  enParams = if enId < 0 then Nil else [param "EN_POLARITY" "1"];
+  enPins = if enId < 0 then Nil else [pin "EN" (node enId)];
+  ends = [pin "D" (node next), pin "Q" (state name)];
+  case reset of
+      Ir.SyncReset rn high ->
+        cell ("sdff" + suffix) "$reg_{name}"
+          ([param "WIDTH" (str w), param "CLK_POLARITY" clkPol, param "SRST_POLARITY" (polarity high), param "SRST_VALUE" (literal w initV)] + enParams)
+          ([pin "CLK" (publicName clock), pin "SRST" (publicName rn)] + enPins + ends)
+    | Ir.AsyncReset rn high ->
+        cell ("adff" + suffix) "$reg_{name}"
+          ([param "WIDTH" (str w), param "CLK_POLARITY" clkPol, param "ARST_POLARITY" (polarity high), param "ARST_VALUE" (literal w initV)] + enParams)
+          ([pin "CLK" (publicName clock), pin "ARST" (publicName rn)] + enPins + ends)
+    | Ir.NoReset ->
+        cell ("dff" + suffix) "$reg_{name}"
+          ([param "WIDTH" (str w), param "CLK_POLARITY" clkPol] + enParams)
+          ([pin "CLK" (publicName clock)] + enPins + ends).
+
+# a register with no reset starts at its initial value: an init attribute
+stateWire r =
+  w = Ir.regWidth r;
+  start = (case Ir.domainReset (Ir.regDomain r) of
+      Ir.NoReset -> "  attribute {publicName "init"} {literal w (Ir.regInit r)}\n"
+    | _ -> "");
+  start + wire w (state (Ir.regName r)).
 
 inputPorts : (nodes : List Ir.Node | measure nodes) -> List (String, String, Int) .
 inputPorts nodes = case nodes of
@@ -118,7 +144,7 @@ emitUsing driver modName c =
   case Vl.validate c of
       Err ds -> Err ds
     | Ok vc ->
-        clockPorts = (case vc.regs of Nil -> Nil | _ -> [("input","clk",1), ("input","rst",1)]);
+        clockPorts = List.map (fn n -> ("input", n, 1)) (Ir.clockPorts vc.regs);
         ports = clockPorts + inputPorts vc.nodes + List.map (fn o -> ("output", Ir.outName o, Ir.outWidth o)) vc.outputs;
         names = List.map portName ports;
         if not (L.all validName ([modName] + names + List.map Ir.regName vc.regs))
@@ -127,7 +153,7 @@ emitUsing driver modName c =
           then Err [Ir.Diagnostic "rtlil" "duplicate port name (including implicit clk/rst)"]
         else
           decls = List.map (fn n -> wire (Ir.nodeWidth n) (node (Ir.nodeId n))) vc.nodes
-                + List.map (fn r -> wire (Ir.regWidth r) (state (Ir.regName r))) vc.regs;
+                + List.map stateWire vc.regs;
           outputs = List.map (fn o -> connect (publicName (Ir.outName o)) (node (Ir.outNodeId o))) vc.outputs;
           Ok (strJoin "\n" (["module {publicName modName}"] + portDecls ports 1 + decls
               + List.map (driver vc.nodes) vc.nodes + List.map registerCell vc.regs + outputs + ["end",""])).

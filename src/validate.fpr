@@ -4,6 +4,8 @@
 # port uniqueness, and synchronous register specifications.
 
 L = use "std/list".
+M = use "std/map".
+Ord = use "std/order".
 Bt = use "bits".
 Ir = use "ir".
 
@@ -199,16 +201,17 @@ checkTrunc all id args w toW errs = case args of
 checkRegs : List Ir.Node -> List String -> (regs : List Ir.RegSpec | measure regs) -> List String -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkRegs all seenInputs regs seenRegs errs = case regs of
     Nil -> errs
-  | Ir.RegSpec name w initV nextId :: rest ->
+  | Ir.RegSpec name w initV nextId dom enId _ :: rest ->
+      e0 = checkDomain all name dom enId errs;
       e1 = if strlen name == 0
-        then Ir.Diagnostic "reg" "register name cannot be empty" :: errs
+        then Ir.Diagnostic "reg" "register name cannot be empty" :: e0
         else if name == "clk" or name == "rst"
-          then Ir.Diagnostic "reg {name}" "register name collides with reserved clk/rst" :: errs
+          then Ir.Diagnostic "reg {name}" "register name collides with reserved clk/rst" :: e0
           else if hasName seenRegs name
-            then Ir.Diagnostic "reg {name}" "duplicate register name" :: errs
+            then Ir.Diagnostic "reg {name}" "duplicate register name" :: e0
             else if hasName seenInputs name
-              then Ir.Diagnostic "reg {name}" "register name collides with input port" :: errs
-              else errs;
+              then Ir.Diagnostic "reg {name}" "register name collides with input port" :: e0
+              else e0;
       e2 = if not (validWidth w)
         then Ir.Diagnostic "reg {name}" "width {w} out of range (1..60)" :: e1
         else if not (Bt.fits w initV)
@@ -221,6 +224,81 @@ checkRegs all seenInputs regs seenRegs errs = case regs of
           then Ir.Diagnostic "reg {name}" "next-state width {nw} != register width {w}" :: e2
           else e2;
       checkRegs all seenInputs rest (name :: seenRegs) e3.
+
+# ---- clock domains ---------------------------------------------------------------------
+
+# a register's own domain and enable are well formed
+checkDomain : List Ir.Node -> String -> Ir.Domain -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkDomain all name (Ir.Domain clock _ reset) enId errs =
+  e1 = if strlen clock == 0
+    then Ir.Diagnostic "reg {name}" "clock name cannot be empty" :: errs
+    else errs;
+  e2 = case reset of
+      Ir.NoReset -> e1
+    | _ ->
+        rn = Ir.resetName reset;
+        if strlen rn == 0 then Ir.Diagnostic "reg {name}" "reset name cannot be empty" :: e1
+        else if rn == clock then Ir.Diagnostic "reg {name}" "{rn} is both the clock and the reset" :: e1
+        else e1;
+  if enId < 0 then e2
+  else
+    ew = lookupWidth all enId;
+    if ew < 0 then Ir.Diagnostic "reg {name}" "clock enable node {enId} is undefined" :: e2
+    else if ew != 1 then Ir.Diagnostic "reg {name}" "clock enable is {ew} bits, expected 1" :: e2
+    else e2.
+
+# a name is one port: not a clock here and a reset there, and not also a data
+# input or a register (the default clk/rst keep their own messages above)
+checkPortNames : List Ir.RegSpec -> List String -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkPortNames regs inputs errs =
+  clocks = Ir.distinctText (List.map (fn r -> Ir.domainClock (Ir.regDomain r)) regs) Nil;
+  resets = Ir.distinctText (List.map (fn r -> Ir.resetName (Ir.domainReset (Ir.regDomain r))) regs) Nil;
+  e1 = List.fold (fn n es -> if hasName resets n
+      then Ir.Diagnostic "clock {n}" "{n} is a clock in one domain and a reset in another" :: es else es) errs clocks;
+  ports = Ir.clockPorts regs;
+  e2 = List.fold (fn n es -> if n != "clk" and n != "rst" and hasName inputs n
+      then Ir.Diagnostic "input {n}" "input port has the name of a clock or reset" :: es else es) e1 ports;
+  List.fold (fn r es -> n = Ir.regName r; if n != "clk" and n != "rst" and hasName ports n
+      then Ir.Diagnostic "reg {n}" "register has the name of a clock or reset" :: es else es) e2 regs.
+
+clockOf : (regs : List Ir.RegSpec | measure regs) -> String -> String .
+clockOf regs name = case regs of
+    Nil -> ""
+  | r :: rest -> if Ir.regName r == name then Ir.clockKey (Ir.regDomain r) else clockOf rest name.
+
+unionText : (xs : List String | measure xs) -> List String -> List String .
+unionText xs acc = case xs of
+    Nil -> acc
+  | x :: rest -> unionText rest (if hasName acc x then acc else x :: acc).
+
+# for every node, the clocks of the registers its value depends on
+clocksOfNodes : List Ir.RegSpec -> (nodes : List Ir.Node | measure nodes) -> M.Map Int (List String) -> M.Map Int (List String) .
+clocksOfNodes regs nodes seen = case nodes of
+    Nil -> seen
+  | n :: rest -> (case n of
+        Ir.NRegOut id name _ _ -> clocksOfNodes regs rest (M.insert id [clockOf regs name] seen)
+      | Ir.NComb id _ args _ ->
+          from = List.fold (fn a acc -> unionText (M.getOr Nil a seen) acc) Nil args;
+          clocksOfNodes regs rest (M.insert id from seen)
+      | _ -> clocksOfNodes regs rest seen).
+
+otherClocks : (ks : List String | measure ks) -> String -> List String .
+otherClocks ks own = case ks of
+    Nil -> Nil
+  | k :: rest -> if k == own or k == "" then otherClocks rest own else k :: otherClocks rest own.
+
+# A register may read registers of its own clock only. The first stage of a
+# synchroniser (sync) is the exception: that is what it is for.
+checkCrossings : List Ir.Node -> List Ir.RegSpec -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkCrossings nodes regs errs =
+  seen = clocksOfNodes regs nodes (M.empty Ord.int);
+  List.fold (fn r es ->
+    own = Ir.clockKey (Ir.regDomain r);
+    reads = unionText (M.getOr Nil (Ir.regEnable r) seen) (M.getOr Nil (Ir.regNextId r) seen);
+    case otherClocks reads own of
+        Nil -> es
+      | k :: _ -> if Ir.regSync r then es
+          else Ir.Diagnostic "reg {Ir.regName r}" "clocked by {own} but reads a register clocked by {k}: cross domains with H.synchronise or a FIFO" :: es) errs regs.
 
 checkOutputs : List Ir.Node -> (outs : List Ir.OutputPort | measure outs) -> List String -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkOutputs all outs seen errs = case outs of
@@ -242,7 +320,9 @@ checkOutputs all outs seen errs = case outs of
 validate : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } (List Ir.Diagnostic) .
 validate c =
   (e1, seenInputs) = checkNodes c.nodes c.regs c.nodes Nil Nil Nil;
-  e2 = checkRegs c.nodes seenInputs c.regs Nil e1;
+  e2a = checkRegs c.nodes seenInputs c.regs Nil e1;
+  e2b = checkPortNames c.regs seenInputs e2a;
+  e2 = checkCrossings c.nodes c.regs e2b;
   e3 = checkOutputs c.nodes c.outputs Nil e2;
   e4 = if List.len c.outputs == 0
     then Ir.Diagnostic "circuit" "circuit must declare at least one output" :: e3

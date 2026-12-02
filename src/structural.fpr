@@ -23,7 +23,7 @@ instanceOf kind name params connections =
 
 # Connect matching signal names by default, overriding slices or renamed pins.
 graphInstance kind name graph overrides =
-  clocks = (case graph.regs of Nil -> Nil | _ -> ["clk","rst"]);
+  clocks = Ir.clockPorts graph.regs;
   inputs = List.map I.portName (I.inputPorts graph.nodes);
   names = clocks + inputs + List.map Ir.outName graph.outputs;
   defaults = L.filter (fn n -> not (L.any (fn pair -> case pair of (key,_) -> key == n) overrides)) names;

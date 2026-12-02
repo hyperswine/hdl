@@ -7,6 +7,7 @@
 # reference its tests compare against (the two must give identical circuits).
 
 L = use "std/list".
+O = use "std/option".
 Ir = use "ir".
 Sg = use "signal".
 
@@ -52,10 +53,13 @@ elabArgs nextId nodes args = case args of
 elabRegs : Int -> List Ir.Node -> (regs : List Sg.RegDef | measure regs) -> List Ir.RegSpec -> (Int, List Ir.Node, List Ir.RegSpec) .
 elabRegs nextId nodes regs acc = case regs of
     Nil -> (nextId, nodes, L.reverse acc)
-  | Sg.RegDef name w initVal (Sg.Signal _ nextExpr) :: rest ->
+  | Sg.RegDef name w initVal (Sg.Signal _ nextExpr) dom enable sync :: rest ->
       (_, nextId0, nodes0) = internNode nextId nodes (Ir.NRegOut nextId name w initVal);
       (nextNid, nextId1, nodes1) = elabExpr nextId0 nodes0 nextExpr;
-      elabRegs nextId1 nodes1 rest (Ir.RegSpec name w initVal nextNid :: acc).
+      (enId, nextId2, nodes2) = (case enable of
+          O.None -> (0 - 1, nextId1, nodes1)
+        | O.Some (Sg.Signal _ enExpr) -> elabExpr nextId1 nodes1 enExpr);
+      elabRegs nextId2 nodes2 rest (Ir.RegSpec name w initVal nextNid dom enId sync :: acc).
 
 elabOutputs : Int -> List Ir.Node -> (outs : List (String, Sg.Signal) | measure outs) -> List Ir.OutputPort -> (List Ir.Node, List Ir.OutputPort) .
 elabOutputs nextId nodes outs acc = case outs of

@@ -88,10 +88,13 @@ elabArgs st args = case args of
 elabRegs : _ -> (regs : List Sg.RegDef | measure regs) -> List Ir.RegSpec -> (_, List Ir.RegSpec) .
 elabRegs st regs acc = case regs of
     Nil -> (st, L.reverse acc)
-  | Sg.RegDef name w initVal (Sg.Signal _ nextExpr) :: rest ->
+  | Sg.RegDef name w initVal (Sg.Signal _ nextExpr) dom enable sync :: rest ->
       (_, st0) = elabExpr st (Sg.ERegState name w initVal);
       (nextNid, st1) = elabExpr st0 nextExpr;
-      elabRegs st1 rest (Ir.RegSpec name w initVal nextNid :: acc).
+      (enId, st2) = (case enable of
+          O.None -> (0 - 1, st1)
+        | O.Some (Sg.Signal _ enExpr) -> elabExpr st1 enExpr);
+      elabRegs st2 rest (Ir.RegSpec name w initVal nextNid dom enId sync :: acc).
 
 elabOutputs : _ -> (outs : List (String, Sg.Signal) | measure outs) -> List Ir.OutputPort -> (_, List Ir.OutputPort) .
 elabOutputs st outs acc = case outs of

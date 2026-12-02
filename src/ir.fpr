@@ -33,8 +33,24 @@ Node = Type (
   | NComb id op args width
 ).
 
-# RegSpec: synchronous register specification updated on rising clock edge.
-RegSpec = Type (RegSpec name width initVal nextNodeId).
+# A clock domain: the clock a register is updated by, on which edge, and how
+# it is reset. Clock and reset names become input ports of the module.
+#   NoReset                    the register starts at initVal (power-up value)
+#   SyncReset name activeHigh  loads initVal on a clock edge while asserted
+#   AsyncReset name activeHigh loads initVal at once while asserted
+Edge = Type (Rising | Falling).
+Reset = Type (NoReset | SyncReset name activeHigh | AsyncReset name activeHigh).
+Domain = Type (Domain clock edge reset).
+
+# what every register had before domains existed: posedge clk, synchronous
+# active-high rst
+defaultDomain = Domain "clk" Rising (SyncReset "rst" True).
+
+# RegSpec: a register, updated on its domain's clock edge.
+#   enable  node id of a 1-bit clock enable, or -1 for always enabled
+#   sync    True for a synchroniser's first stage: the one place a register
+#           may read another clock domain
+RegSpec = Type (RegSpec name width initVal nextNodeId domain enable sync).
 
 # OutputPort: names an output wire and points to its driving node id + width.
 OutputPort = Type (OutputPort name nodeId width).
@@ -56,16 +72,73 @@ nodeWidth (NRegOut _ _ w _) = w.
 nodeWidth (NComb _ _ _ w) = w.
 
 regName : RegSpec -> String .
-regName (RegSpec n _ _ _) = n.
+regName (RegSpec n _ _ _ _ _ _) = n.
 
 regWidth : RegSpec -> Int .
-regWidth (RegSpec _ w _ _) = w.
+regWidth (RegSpec _ w _ _ _ _ _) = w.
 
 regInit : RegSpec -> Int .
-regInit (RegSpec _ _ initV _) = initV.
+regInit (RegSpec _ _ initV _ _ _ _) = initV.
 
 regNextId : RegSpec -> Int .
-regNextId (RegSpec _ _ _ nid) = nid.
+regNextId (RegSpec _ _ _ nid _ _ _) = nid.
+
+regDomain : RegSpec -> Domain .
+regDomain (RegSpec _ _ _ _ d _ _) = d.
+
+regEnable : RegSpec -> Int .
+regEnable (RegSpec _ _ _ _ _ en _) = en.
+
+regSync : RegSpec -> Bool .
+regSync (RegSpec _ _ _ _ _ _ s) = s.
+
+domainClock : Domain -> String .
+domainClock (Domain c _ _) = c.
+
+domainEdge : Domain -> Edge .
+domainEdge (Domain _ e _) = e.
+
+domainReset : Domain -> Reset .
+domainReset (Domain _ _ r) = r.
+
+# "" for NoReset
+resetName : Reset -> String .
+resetName NoReset = "".
+resetName (SyncReset n _) = n.
+resetName (AsyncReset n _) = n.
+
+# two registers are clocked together when clock and edge agree
+clockKey : Domain -> String .
+clockKey (Domain c Rising _) = c.
+clockKey (Domain c Falling _) = "{c} (falling)".
+
+hasText : (xs : List String | measure xs) -> String -> Bool .
+hasText xs t = case xs of
+    Nil -> False
+  | x :: rest -> x == t or hasText rest t.
+
+distinctText : (xs : List String | measure xs) -> List String -> List String .
+distinctText xs acc = case xs of
+    Nil -> acc
+  | x :: rest -> distinctText rest (if x == "" or hasText acc x then acc else acc + [x]).
+
+# The clock and reset input ports a circuit's registers need: clocks in order
+# of first use, then resets. ["clk", "rst"] for registers in the default domain.
+clockPorts : List RegSpec -> List String .
+clockPorts regs =
+  clocks = distinctText (List.map (fn r -> domainClock (regDomain r)) regs) Nil;
+  distinctText (List.map (fn r -> resetName (domainReset (regDomain r))) regs) clocks.
+
+# the distinct domains, in order of first use
+domainsOf : (regs : List RegSpec | measure regs) -> List Domain -> List Domain .
+domainsOf regs acc = case regs of
+    Nil -> acc
+  | r :: rest -> d = regDomain r; domainsOf rest (if hasDomain acc d then acc else acc + [d]).
+
+hasDomain : (ds : List Domain | measure ds) -> Domain -> Bool .
+hasDomain ds d = case ds of
+    Nil -> False
+  | x :: rest -> x == d or hasDomain rest d.
 
 outName : OutputPort -> String .
 outName (OutputPort n _ _) = n.

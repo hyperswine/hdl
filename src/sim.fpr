@@ -90,18 +90,33 @@ collectOutputs env outs acc = case outs of
 initRegs : (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) .
 initRegs regs = case regs of
     Nil -> Nil
-  | Ir.RegSpec name w initV _ :: rest -> (name, Bt.mk w initV) :: initRegs rest.
+  | Ir.RegSpec name w initV _ _ _ _ :: rest -> (name, Bt.mk w initV) :: initRegs rest.
 
-nextRegs : Bool -> List (Int, Bt.Bits) -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
-nextRegs rst env regs acc = case regs of
+# One register's next value. ticks: its clock has an active edge this step;
+# asserted: its reset is asserted. An asynchronous reset needs no edge; a
+# synchronous one does; a register without a reset ignores it. A clock enable
+# that is low holds the value.
+nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> List (String, Bt.Bits) -> List (Int, Bt.Bits) -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
+nextRegs ticks asserted st env regs acc = case regs of
     Nil -> Ok (L.reverse acc)
-  | Ir.RegSpec name w initV nextId :: rest ->
-      if rst
-        then nextRegs rst env rest ((name, Bt.mk w initV) :: acc)
-        else
-          case findVal env nextId of
-              Err e -> Err e
-            | Ok v -> nextRegs rst env rest ((name, v) :: acc).
+  | r :: rest ->
+      Ir.RegSpec name w initV nextId dom enId _ = r;
+      held = (case findNamed st name of Ok v -> v | Err _ -> Bt.mk w initV);
+      resets = asserted r and (case Ir.domainReset dom of
+          Ir.NoReset -> False
+        | Ir.AsyncReset _ _ -> True
+        | Ir.SyncReset _ _ -> ticks r);
+      if resets then nextRegs ticks asserted st env rest ((name, Bt.mk w initV) :: acc)
+      else if not (ticks r) then nextRegs ticks asserted st env rest ((name, held) :: acc)
+      else
+        enabled = (if enId < 0 then Ok True else (case findVal env enId of Err e -> Err e | Ok v -> Ok (Bt.toBool v)));
+        case enabled of
+            Err e -> Err e
+          | Ok False -> nextRegs ticks asserted st env rest ((name, held) :: acc)
+          | Ok True ->
+              (case findVal env nextId of
+                  Err e -> Err e
+                | Ok v -> nextRegs ticks asserted st env rest ((name, v) :: acc)).
 
 # ---- Public combinational API ----------------------------------------------------------
 
@@ -125,18 +140,31 @@ initState c =
       Err ds -> Err (strJoin "; " (List.map Ir.formatDiag ds))
     | Ok vc -> Ok (initRegs vc.regs).
 
-# Advance one synchronous clock cycle. Returns (nextRegState, cycleOutputs).
-step : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Bool -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
-step c rst inputs st =
+advance : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
+advance c ticks asserted inputs st =
   case evalNodes inputs st c.nodes Nil of
       Err e -> Err e
     | Ok env ->
         (case collectOutputs env c.outputs Nil of
             Err e -> Err e
           | Ok outs ->
-              (case nextRegs rst env c.regs Nil of
+              (case nextRegs ticks asserted st env c.regs Nil of
                   Err e -> Err e
                 | Ok st2 -> Ok (st2, outs))).
+
+# Advance one cycle of EVERY clock at once. rst asserts every reset. Returns
+# (nextRegState, cycleOutputs). For a circuit with one clock this is the cycle.
+step : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Bool -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
+step c rst inputs st = advance c (fn r -> True) (fn r -> rst) inputs st.
+
+# Advance one active edge of the clock named `clock` (both its rising and
+# falling domains tick only on their own edge: name the domain's clock key,
+# Ir.clockKey). `resets` names the resets asserted during this step. Registers
+# of other clocks hold; an asserted asynchronous reset acts on any clock's step.
+stepClock : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> String -> List String -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
+stepClock c clock resets inputs st =
+  advance c (fn r -> Ir.clockKey (Ir.regDomain r) == clock)
+            (fn r -> Ir.hasText resets (Ir.resetName (Ir.domainReset (Ir.regDomain r)))) inputs st.
 
 # Run a multi-cycle stimulus list [(rst, inputs), ...] and return per-cycle outputs.
 runCycles : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (Bool, List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .

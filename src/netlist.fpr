@@ -48,8 +48,22 @@ nodeJson (Ir.NComb id op args w) =
   "    {lb}{q "id"}: {id}, {q "kind"}: {q "comb"}, {q "op"}: {q (opName op)}, {q "args"}: {intListJson args}, {q "width"}: {w}{rb}".
 
 regJson : Ir.RegSpec -> String .
-regJson (Ir.RegSpec name w initV nextId) =
-  "    {lb}{q "name"}: {q name}, {q "width"}: {w}, {q "init"}: {initV}, {q "next"}: {nextId}{rb}".
+regJson (Ir.RegSpec name w initV nextId dom enId sync) =
+  "    {lb}{q "name"}: {q name}, {q "width"}: {w}, {q "init"}: {initV}, {q "next"}: {nextId}{domainJson dom enId sync}{rb}".
+
+# A register in the default domain with no enable is written as before; any
+# other adds its clock, edge, reset, enable node and synchroniser mark.
+domainJson : Ir.Domain -> Int -> Bool -> String .
+domainJson dom enId sync =
+  if dom == Ir.defaultDomain and enId < 0 and not sync then ""
+  else
+    Ir.Domain clock edge reset = dom;
+    edgeText = (case edge of Ir.Rising -> "rising" | Ir.Falling -> "falling");
+    resetText = (case reset of
+        Ir.NoReset -> "{q "reset"}: null"
+      | Ir.SyncReset n high -> "{q "reset"}: {lb}{q "name"}: {q n}, {q "kind"}: {q "sync"}, {q "active"}: {q (if high then "high" else "low")}{rb}"
+      | Ir.AsyncReset n high -> "{q "reset"}: {lb}{q "name"}: {q n}, {q "kind"}: {q "async"}, {q "active"}: {q (if high then "high" else "low")}{rb}");
+    ", {q "clock"}: {q clock}, {q "edge"}: {q edgeText}, {resetText}, {q "enable"}: {enId}, {q "sync"}: {if sync then "true" else "false"}".
 
 outJson : Ir.OutputPort -> String .
 outJson (Ir.OutputPort name nid w) =

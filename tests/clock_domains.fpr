@@ -1,0 +1,75 @@
+# Clock domains: validation of crossings, and simulation one clock at a time.
+H = use "../hdl".
+D = use "domain_equivalence".
+S = use "std/string".
+
+fast = H.clockDomain "clk_fast" (H.syncReset "rst_fast").
+slow = H.clockDomain "clk_slow" (H.asyncResetLow "rst_slow_n").
+
+expect name ok = if ok then "ok - {name}" else error "FAILED: {name}".
+
+diags c = case H.validate c of Ok _ -> "" | Err ds -> strJoin "; " (List.map H.formatDiag ds).
+
+# a slow register reading a fast one directly
+a = H.registerIn fast "a" 4 0.
+b = H.registerIn slow "b" 4 0.
+unsafeCrossing = H.elaborateSeq [a.bindNext (H.add a.current (H.constBits 4 1)), b.bindNext a.current] [("b", b.current)].
+# the same through a clock enable
+c = H.registerIn slow "c" 4 0.
+enableCrossing = H.elaborateSeq [a.bindNext a.current, c.bindNextEn (H.bit 0 a.current) (H.constBits 4 1)] [("c", c.current)].
+# the falling edge of the same clock is another domain
+f = H.registerIn (H.fallingEdge fast) "f" 4 0.
+edgeCrossing = H.elaborateSeq [a.bindNext a.current, f.bindNext a.current] [("f", f.current)].
+# one name as a clock and as a reset
+odd = H.registerIn (H.clockDomain "rst_fast" H.noReset) "odd" 1 0.
+nameClash = H.elaborateSeq [a.bindNext a.current, odd.bindNext odd.current] [("o", odd.current)].
+wideEnable = H.elaborateSeq [a.bindNextEn a.current a.current] [("a", a.current)].
+
+bitsOf outs name = case H.getOutput name outs of Ok v -> H.bitsValue v | Err _ -> 0 - 1.
+
+# run steps: each is (clock key, asserted resets, go, step)
+run : _ -> (steps : List (String, List String, Int, Int) | measure steps) -> _ -> _ .
+run st steps last = case steps of
+    Nil -> last
+  | (clock, resets, go, n) :: rest ->
+      (case H.stepClock D.circuit clock resets [("go", H.bits 1 go), ("step", H.bits 4 n)] st of
+          Err e -> error e
+        | Ok (st2, outs) -> run st2 rest (st2, outs)).
+
+regOf (st, outs) name = case H.getOutput name st of Ok v -> H.bitsValue v | Err _ -> 0 - 1.
+
+design = D.circuit.
+start = case H.initState D.circuit of Ok st -> st | Err e -> error e.
+fastTick go n = ("clk_fast", Nil, go, n).
+slowTick = ("clk_slow", Nil, 0, 0).
+
+main =
+  _ = print (expect "the synchronised design validates" (diags D.circuit == ""));
+  _ = print (expect "a direct crossing is refused" (S.contains "reg b: clocked by clk_slow but reads a register clocked by clk_fast" (diags unsafeCrossing)));
+  _ = print (expect "a crossing through a clock enable is refused" (S.contains "reg c: clocked by clk_slow but reads a register clocked by clk_fast" (diags enableCrossing)));
+  _ = print (expect "the other edge of a clock is another domain" (S.contains "reg f: clocked by clk_fast (falling) but reads a register clocked by clk_fast" (diags edgeCrossing)));
+  _ = print (expect "a name cannot be a clock and a reset" (S.contains "rst_fast is a clock in one domain and a reset in another" (diags nameClash)));
+  _ = print (expect "a clock enable must be one bit" (S.contains "clock enable is 4 bits" (diags wideEnable)));
+  _ = print (expect "clock and reset ports, clocks first" (H.clockPorts design.regs == ["clk_fast", "clk_slow", "rst_fast", "rst_slow_n"]));
+  # count starts at 3; three enabled fast ticks of +2, one disabled
+  r1 = run start [fastTick 1 2, fastTick 1 2, fastTick 0 2, fastTick 1 2] (start, Nil);
+  _ = print (expect "fast ticks move only the fast domain; a low enable holds" (regOf r1 "count" == 9 and regOf r1 "ones" == 0 and regOf r1 "half" == 5));
+  # count = 9 has its top bit set: two slow ticks carry it through the synchroniser, the third counts it
+  (st1, _) = r1;
+  r2 = run st1 [slowTick, slowTick, slowTick] r1;
+  _ = print (expect "slow ticks carry the bit through two stages, then count it" (regOf r2 "top_sync" == 1 and regOf r2 "ones" == 1 and regOf r2 "count" == 9));
+  # the falling-edge register ticks on its own key
+  (st2, _) = r2;
+  r3 = run st2 [("clk_fast (falling)", Nil, 0, 0)] r2;
+  _ = print (expect "the falling edge is stepped on its own" (regOf r3 "half" == 6 and regOf r3 "count" == 9));
+  # an asynchronous reset acts on another clock's step; a synchronous one needs its own clock
+  (st3, _) = r3;
+  r4 = run st3 [("clk_fast", ["rst_slow_n"], 0, 0)] r3;
+  _ = print (expect "an asynchronous reset needs no edge of its clock" (regOf r4 "ones" == 0 and regOf r4 "top_sync" == 0 and regOf r4 "count" == 9));
+  (st4, _) = r4;
+  r5 = run st4 [("clk_slow", ["rst_fast"], 0, 0)] r4;
+  r6 = run st4 [("clk_fast", ["rst_fast"], 0, 0)] r4;
+  _ = print (expect "a synchronous reset waits for its clock" (regOf r5 "count" == 9 and regOf r6 "count" == 3));
+  # no reset: the register keeps counting whatever is asserted
+  _ = print (expect "a register with no reset ignores resets" (regOf (run st4 [("clk_fast (falling)", ["rst_fast", "rst_slow_n"], 0, 0)] r4) "half" == 7));
+  print "13 passed".

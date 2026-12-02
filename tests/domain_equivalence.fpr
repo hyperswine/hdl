@@ -1,0 +1,29 @@
+# One design using every kind of register the domains allow; both backends
+# receive the same graph. tools/verify.sol checks the miter in Yosys.
+H = use "../hdl".
+
+fast = H.clockDomain "clk_fast" (H.syncReset "rst_fast").
+slow = H.clockDomain "clk_slow" (H.asyncResetLow "rst_slow_n").
+free = H.fallingEdge (H.clockDomain "clk_fast" H.noReset).
+
+go = H.inputBool "go".
+step = H.inputBits "step" 4.
+
+# fast: a counter with a clock enable
+count = H.registerIn fast "count" 4 3.
+countDef = count.bindNextEn go (H.add count.current step).
+
+# slow: takes the counter's top bit through a synchroniser, and counts its ones
+top = H.synchronise slow "top" (H.bit 3 count.current).
+ones = H.registerIn slow "ones" 5 0.
+onesDef = ones.bindNext (H.add ones.current (H.zext 5 top.out)).
+
+# falling edge of the fast clock, no reset: starts at 5
+half = H.registerIn free "half" 3 5.
+halfDef = half.bindNext (H.add half.current (H.constBits 3 1)).
+
+circuit = H.elaborateSeq ([countDef, onesDef, halfDef] + top.regs)
+  [("count", count.current), ("ones", ones.current), ("half", half.current)].
+
+need r = case r of Ok text -> text | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).
+main = print (need (H.emitVerilog "gold" circuit) + "\n=== RTLIL ===\n" + need (H.emitRtlil "gate" circuit)).

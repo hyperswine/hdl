@@ -36,7 +36,7 @@ collectInputs nodes = case nodes of
 collectRegs : (regs : List Ir.RegSpec | measure regs) -> List (String, Int) .
 collectRegs regs = case regs of
     Nil -> Nil
-  | Ir.RegSpec name w _ _ :: rest -> (name, w) :: collectRegs rest.
+  | Ir.RegSpec name w _ _ _ _ _ :: rest -> (name, w) :: collectRegs rest.
 
 collectOuts : (outs : List Ir.OutputPort | measure outs) -> List (String, Int) .
 collectOuts outs = case outs of

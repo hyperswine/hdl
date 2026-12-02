@@ -49,7 +49,10 @@ outputDecls outs = case outs of
 regDecls : (regs : List Ir.RegSpec | measure regs) -> List String .
 regDecls regs = case regs of
     Nil -> Nil
-  | Ir.RegSpec name w _ _ :: rest -> "    reg {widthDecl w}{regSym name};" :: regDecls rest.
+  | Ir.RegSpec name w initV _ dom _ _ :: rest ->
+      # a register with no reset starts at its initial value
+      start = (case Ir.domainReset dom of Ir.NoReset -> " = {w}'d{initV}" | _ -> "");
+      "    reg {widthDecl w}{regSym name}{start};" :: regDecls rest.
 
 emitBody : List Ir.Node -> (rem : List Ir.Node | measure rem) -> List String .
 emitBody all rem = case rem of
@@ -115,21 +118,46 @@ emitOp all op args w = case op of
 emitResetLines : (regs : List Ir.RegSpec | measure regs) -> List String .
 emitResetLines regs = case regs of
     Nil -> Nil
-  | Ir.RegSpec name w initV _ :: rest ->
+  | Ir.RegSpec name w initV _ _ _ _ :: rest ->
       "            {regSym name} <= {w}'d{initV};" :: emitResetLines rest.
 
-emitNextLines : List Ir.Node -> (regs : List Ir.RegSpec | measure regs) -> List String .
-emitNextLines all regs = case regs of
+# `pad` indents: 12 spaces under a reset's else, 8 with no reset
+emitNextLines : List Ir.Node -> String -> (regs : List Ir.RegSpec | measure regs) -> List String .
+emitNextLines all pad regs = case regs of
     Nil -> Nil
-  | Ir.RegSpec name _ _ nextId :: rest ->
-      "            {regSym name} <= {exprOf all nextId};" :: emitNextLines all rest.
+  | Ir.RegSpec name _ _ nextId _ enId _ :: rest ->
+      guard = if enId < 0 then "" else "if ({exprOf all enId}) ";
+      "{pad}{guard}{regSym name} <= {exprOf all nextId};" :: emitNextLines all pad rest.
+
+inDomain : Ir.Domain -> (regs : List Ir.RegSpec | measure regs) -> List Ir.RegSpec .
+inDomain d regs = case regs of
+    Nil -> Nil
+  | r :: rest -> if Ir.regDomain r == d then r :: inDomain d rest else inDomain d rest.
+
+# One always block per clock domain, in order of first use. Reset has priority
+# over the clock enable.
+emitDomainBlock : List Ir.Node -> List Ir.RegSpec -> Ir.Domain -> String .
+emitDomainBlock all regs dom =
+  Ir.Domain clock edge reset = dom;
+  mine = inDomain dom regs;
+  edgeWord = (case edge of Ir.Rising -> "posedge" | Ir.Falling -> "negedge");
+  case reset of
+      Ir.NoReset ->
+        "\n    always @({edgeWord} {clock}) begin\n{strJoin "\n" (emitNextLines all "        " mine)}\n    end\n"
+    | _ ->
+        (rn, high, async) = (case reset of
+            Ir.AsyncReset n h -> (n, h, True)
+          | Ir.SyncReset n h -> (n, h, False)
+          | Ir.NoReset -> ("", True, False));
+        also = if async then " or {if high then "posedge" else "negedge"} {rn}" else "";
+        test = if high then rn else "!{rn}";
+        rstLines = strJoin "\n" (emitResetLines mine);
+        nxtLines = strJoin "\n" (emitNextLines all "            " mine);
+        "\n    always @({edgeWord} {clock}{also}) begin\n        if ({test}) begin\n{rstLines}\n        end else begin\n{nxtLines}\n        end\n    end\n".
 
 emitAlwaysBlock : List Ir.Node -> List Ir.RegSpec -> String .
 emitAlwaysBlock _ Nil = "".
-emitAlwaysBlock all regs =
-  rstLines = strJoin "\n" (emitResetLines regs);
-  nxtLines = strJoin "\n" (emitNextLines all regs);
-  "\n    always @(posedge clk) begin\n        if (rst) begin\n{rstLines}\n        end else begin\n{nxtLines}\n        end\n    end\n".
+emitAlwaysBlock all regs = strJoin "" (List.map (emitDomainBlock all regs) (Ir.domainsOf regs Nil)).
 
 emitAssigns : List Ir.Node -> (outs : List Ir.OutputPort | measure outs) -> List String .
 emitAssigns all outs = case outs of
@@ -142,8 +170,7 @@ emitVerilog modName c =
   case Vl.validate c of
       Err ds -> Err ds
     | Ok vc ->
-        hasSeq = List.len vc.regs > 0;
-        clkPorts = if hasSeq then ["    input wire clk", "    input wire rst"] else Nil;
+        clkPorts = List.map (fn n -> "    input wire {n}") (Ir.clockPorts vc.regs);
         ports = clkPorts + inputDecls vc.nodes + outputDecls vc.outputs;
         portBlock = strJoin ",\n" ports;
         regLines = regDecls vc.regs;

@@ -99,9 +99,7 @@ emitPorts ps = case ps of
 
 # Emit a complete Gowin .cst file containing ONLY the ports used by `circuit`.
 emitCst circuit =
-  seqPorts = case circuit.regs of
-      Nil -> Nil
-    | _ -> [("clk", 1), ("rst", 1)];
+  seqPorts = List.map (fn n -> (n, 1)) (H.clockPorts circuit.regs);
   allPorts = L.append seqPorts (L.append (collectInputs circuit.nodes) (collectOutputs circuit.outputs));
   case emitPorts allPorts of
       Err e -> Err e

@@ -54,6 +54,7 @@ Sg  = use "hdl/src/signal".           # only for type names: Sg.Signal, Sg.RegDe
 | arithmetic | `add sub mul eq ult shl shr` (unsigned; wraps; shifting by `w` or more gives 0) |
 | wiring | `slice hi lo s`, `bit i s`, `concat hi lo`, `zext w s`, `sext w s`, `trunc w s`, `sigWidth s` |
 | state | `register name w init`, `regState`, `regDef`, `regWithEn name w init en next`, `mealy` |
+| clock domains | `clockDomain clock reset`, `fallingEdge d`, `syncReset`/`asyncReset`/`syncResetLow`/`asyncResetLow name`, `noReset`, `registerIn d name w init` (also gives `bindNextEn en next`: a clock enable), `synchronise d name sig` -> `{out, regs}`, `clockPorts regs`, `stepClock c clock resets inputs st` |
 | build | `elaborate [(name, sig)]`, `elaborateSeq [regDef] [(name, sig)]` |
 | check | `validate c : Result Circuit [Diagnostic]`, `formatDiag d` |
 | improve | `optimise c` (constant folding, dead nodes), `stats c` (comb, regs, maxDepth, ...) |
@@ -109,7 +110,7 @@ main =
 Prints `maj=1 hi=12`, then a Verilog-2001 module.
 
 ## Sequential example
-`H.register` (0.1.1) returns `{ current, bindNext }`: read `current` anywhere, and call `bindNext next` exactly once. A
+`H.register` (0.1.1) returns `{ current, bindNext }` (and `bindNextEn en next`, a clock enable; `H.registerIn domain` is the same in another clock domain, and `validate` refuses a register that reads another clock except through `H.synchronise`): read `current` anywhere, and call `bindNext next` exactly once. A
 component returns its outputs plus its register definitions; the caller collects them for `elaborateSeq`. Name instances
 apart.
 ```haskell
