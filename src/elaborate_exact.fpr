@@ -1,0 +1,76 @@
+# src/elaborate_exact.fpr -- The reference elaborator: exact, and slow on shared logic.
+#
+# Identical sub-expressions are deduplicated by full structural comparison
+# against every node so far, and a sub-expression used twice is walked twice.
+# That is exact by construction but takes time exponential in the depth of
+# shared logic. src/elaborate.fpr is the one to use; this one stays as the
+# reference its tests compare against (the two must give identical circuits).
+
+L = use "std/list".
+Ir = use "ir".
+Sg = use "signal".
+
+findNode : (nodes : List Ir.Node | measure nodes) -> Ir.Node -> Int .
+findNode nodes target = case nodes of
+    Nil -> 0 - 1
+  | n :: rest -> if sameNode n target then Ir.nodeId n else findNode rest target.
+
+sameNode : Ir.Node -> Ir.Node -> Bool .
+sameNode (Ir.NInput _ n1 w1) (Ir.NInput _ n2 w2) = n1 == n2 and w1 == w2.
+sameNode (Ir.NConst _ w1 v1) (Ir.NConst _ w2 v2) = w1 == w2 and v1 == v2.
+sameNode (Ir.NRegOut _ n1 w1 i1) (Ir.NRegOut _ n2 w2 i2) = n1 == n2 and w1 == w2 and i1 == i2.
+sameNode (Ir.NComb _ op1 a1 w1) (Ir.NComb _ op2 a2 w2) = op1 == op2 and a1 == a2 and w1 == w2.
+sameNode _ _ = False.
+
+internNode : Int -> List Ir.Node -> Ir.Node -> (Int, Int, List Ir.Node) .
+internNode nextId nodes candidate =
+  existing = findNode nodes candidate;
+  if existing >= 0
+    then (existing, nextId, nodes)
+    else (nextId, nextId + 1, candidate :: nodes).
+
+elabExpr : Int -> List Ir.Node -> (e : Sg.Expr | measure e) -> (Int, Int, List Ir.Node) .
+elabExpr nextId nodes e = case e of
+    Sg.EInput name w ->
+      internNode nextId nodes (Ir.NInput nextId name w)
+  | Sg.EConst w v ->
+      internNode nextId nodes (Ir.NConst nextId w v)
+  | Sg.ERegState name w initVal ->
+      internNode nextId nodes (Ir.NRegOut nextId name w initVal)
+  | Sg.EComb op args w _ ->
+      (argIds, nextId2, nodes2) = elabArgs nextId nodes args;
+      internNode nextId2 nodes2 (Ir.NComb nextId2 op argIds w).
+
+elabArgs : Int -> List Ir.Node -> (args : List Sg.Expr | measure args) -> (List Int, Int, List Ir.Node) .
+elabArgs nextId nodes args = case args of
+    Nil -> (Nil, nextId, nodes)
+  | a :: rest ->
+      (id, nextId1, nodes1) = elabExpr nextId nodes a;
+      (ids, nextId2, nodes2) = elabArgs nextId1 nodes1 rest;
+      (id :: ids, nextId2, nodes2).
+
+elabRegs : Int -> List Ir.Node -> (regs : List Sg.RegDef | measure regs) -> List Ir.RegSpec -> (Int, List Ir.Node, List Ir.RegSpec) .
+elabRegs nextId nodes regs acc = case regs of
+    Nil -> (nextId, nodes, L.reverse acc)
+  | Sg.RegDef name w initVal (Sg.Signal _ nextExpr) :: rest ->
+      (_, nextId0, nodes0) = internNode nextId nodes (Ir.NRegOut nextId name w initVal);
+      (nextNid, nextId1, nodes1) = elabExpr nextId0 nodes0 nextExpr;
+      elabRegs nextId1 nodes1 rest (Ir.RegSpec name w initVal nextNid :: acc).
+
+elabOutputs : Int -> List Ir.Node -> (outs : List (String, Sg.Signal) | measure outs) -> List Ir.OutputPort -> (List Ir.Node, List Ir.OutputPort) .
+elabOutputs nextId nodes outs acc = case outs of
+    Nil -> (L.reverse nodes, L.reverse acc)
+  | (name, Sg.Signal w expr) :: rest ->
+      (id, nextId1, nodes1) = elabExpr nextId nodes expr;
+      elabOutputs nextId1 nodes1 rest (Ir.OutputPort name id w :: acc).
+
+# Elaborate a sequential circuit with explicit registers and named outputs.
+elaborateSeq : List Sg.RegDef -> List (String, Sg.Signal) -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+elaborateSeq regs outs =
+  (nextId1, nodes1, regSpecs) = elabRegs 0 Nil regs Nil;
+  (nodes2, outPorts) = elabOutputs nextId1 nodes1 outs Nil;
+  { nodes = nodes2, regs = regSpecs, outputs = outPorts }.
+
+# Elaborate a pure combinational circuit (no registers).
+elaborate : List (String, Sg.Signal) -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+elaborate outs = elaborateSeq Nil outs.

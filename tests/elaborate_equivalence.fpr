@@ -1,0 +1,47 @@
+# The fast elaborator (src/elaborate.fpr) and the exact reference
+# (src/elaborate_exact.fpr) must give the same circuit: same nodes, ids and order.
+H = use "../hdl".
+El = use "../src/elaborate".
+Ex = use "../src/elaborate_exact".
+Mem = use "../components/memory".
+L = use "std/list".
+
+a = H.inputBits "a" 5.
+b = H.inputBits "b" 5.
+s = H.inputBool "sel".
+q = H.regState "q" 5 21.
+
+# x(n) = x(n-1) + x(n-1): one node a level, but a tree of 2^n leaves
+doubled : (n : Int | measure n) -> _ -> _ .
+doubled n x = if n <= 0 then x else doubled (n - 1) (H.add x x).
+
+# shared operands in different shapes
+mixed =
+  t = H.bitXor a b;
+  u = H.add t (H.bitAnd t a);
+  [("u", u), ("v", H.mux s u t), ("w", H.concat (H.slice 3 1 u) (H.zext 7 t)), ("t", t)].
+
+rf = Mem.regFile2R1W "x" 8 16 True (H.inputBool "we") (H.inputBits "rd" 3) (H.inputBits "wd" 16)
+  (H.inputBits "rs1" 3) (H.inputBits "rs2" 3).
+
+designs = [
+  ("ops and one register", [H.regDef "q" 5 21 (H.mux s a q)],
+     [("qout", q), ("sum", H.add a b), ("again", H.add a b), ("less", H.ult a b), ("wide", H.sext 60 a)]),
+  ("shared operands", Nil, mixed),
+  ("doubling, depth 12", Nil, [("y", doubled 12 a)]),
+  ("register file 8x16", rf.regs, [("a", rf.rdata1), ("b", rf.rdata2)])
+].
+
+same (name, regs, outs) =
+  fast = El.elaborateSeq regs outs;
+  exact = Ex.elaborateSeq regs outs;
+  if fast.nodes == exact.nodes and fast.regs == exact.regs and fast.outputs == exact.outputs
+    then "ok - {name}: {List.len fast.nodes} nodes, identical"
+    else error "elaborators differ on {name}".
+
+# deep sharing the exact elaborator cannot finish: 200 levels is 2^200 leaves as a tree
+deep =
+  c = El.elaborate [("y", doubled 200 a)];
+  if List.len c.nodes == 201 then "ok - doubling, depth 200: 201 nodes" else error "depth 200: {List.len c.nodes} nodes".
+
+main = _ = List.map (fn d -> print (same d)) designs; _ = print deep; print "5 passed".

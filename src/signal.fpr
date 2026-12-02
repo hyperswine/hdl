@@ -5,13 +5,65 @@
 
 Ir = use "ir".
 
-# Expr: pure hardware expression tree (elaborated into a deduplicated graph)
+# Expr: pure hardware expression tree (elaborated into a deduplicated graph).
+# A combinational node carries a structural hash of itself, computed once when
+# it is built from its operands' hashes, so the elaborator can recognise a
+# sub-expression it has already seen without walking it again (shared logic
+# would otherwise be walked once per use: exponential in its depth).
 Expr = Type (
     EInput name width
   | EConst width value
   | ERegState name width initVal
-  | EComb op args width
+  | EComb op args width hash
 ).
+
+# ---- structural hashes: three residues, each below 2^30 --------------------------------
+hashP1 = 1000000007. hashP2 = 998244353. hashP3 = 1000000009.
+hashM1 = 1000003. hashM2 = 998877. hashM3 = 777767.
+
+residue : Int -> Int -> Int .
+residue x p = ((x % p) + p) % p.
+
+hashStep : (Int, Int, Int) -> Int -> (Int, Int, Int) .
+hashStep (a, b, c) x =
+  ((a * hashM1 + residue x hashP1 + 1) % hashP1,
+   (b * hashM2 + residue x hashP2 + 1) % hashP2,
+   (c * hashM3 + residue x hashP3 + 1) % hashP3).
+
+hashInts : (Int, Int, Int) -> (xs : List Int | measure xs) -> (Int, Int, Int) .
+hashInts h xs = case xs of
+    Nil -> h
+  | x :: rest -> hashInts (hashStep h x) rest.
+
+hashName : (Int, Int, Int) -> String -> Int -> (rem : Int | measure rem) -> (Int, Int, Int) .
+hashName h name i rem =
+  if rem <= 0 then h else hashName (hashStep h (charAt name i)) name (i + 1) (rem - 1).
+
+hashSeed = (17, 29, 43).
+
+opCode : Ir.Op -> List Int .
+opCode op = case op of
+    Ir.OpAnd -> [1] | Ir.OpOr -> [2] | Ir.OpXor -> [3] | Ir.OpNot -> [4]
+  | Ir.OpAdd -> [5] | Ir.OpSub -> [6] | Ir.OpMul -> [7] | Ir.OpEq -> [8]
+  | Ir.OpUlt -> [9] | Ir.OpShl -> [10] | Ir.OpShr -> [11] | Ir.OpMux -> [12]
+  | Ir.OpSlice hi lo -> [13, hi, lo] | Ir.OpConcat -> [14]
+  | Ir.OpZext toW -> [15, toW] | Ir.OpSext toW -> [16, toW] | Ir.OpTrunc toW -> [17, toW].
+
+exprHash : Expr -> (Int, Int, Int) .
+exprHash e = case e of
+    EInput name w -> hashName (hashInts hashSeed [101, w]) name 0 (strlen name)
+  | EConst w v -> hashInts hashSeed [102, w, v]
+  | ERegState name w initVal -> hashName (hashInts hashSeed [103, w, initVal]) name 0 (strlen name)
+  | EComb _ _ _ h -> h.
+
+hashArgs : (Int, Int, Int) -> (args : List Expr | measure args) -> (Int, Int, Int) .
+hashArgs h args = case args of
+    Nil -> h
+  | a :: rest -> (x, y, z) = exprHash a; hashArgs (hashInts h [x, y, z]) rest.
+
+# the one way a combinational node is built
+mkComb : Ir.Op -> List Expr -> Int -> Expr .
+mkComb op args w = EComb op args w (hashArgs (hashInts hashSeed (104 :: w :: opCode op)) args).
 
 # Signal wraps an Expr with its explicit bit width.
 Signal = Type (Signal width expr).
@@ -75,13 +127,13 @@ mealy name w initVal stepFn inp =
 # ---- combinational gates & bitwise operations ------------------------------------------
 
 comb1 : Ir.Op -> Int -> Signal -> Signal .
-comb1 op w (Signal _ ea) = Signal w (EComb op [ea] w).
+comb1 op w (Signal _ ea) = Signal w (mkComb op [ea] w).
 
 comb2 : Ir.Op -> Int -> Signal -> Signal -> Signal .
-comb2 op w (Signal _ ea) (Signal _ eb) = Signal w (EComb op [ea, eb] w).
+comb2 op w (Signal _ ea) (Signal _ eb) = Signal w (mkComb op [ea, eb] w).
 
 comb3 : Ir.Op -> Int -> Signal -> Signal -> Signal -> Signal .
-comb3 op w (Signal _ ea) (Signal _ eb) (Signal _ ec) = Signal w (EComb op [ea, eb, ec] w).
+comb3 op w (Signal _ ea) (Signal _ eb) (Signal _ ec) = Signal w (mkComb op [ea, eb, ec] w).
 
 andGate : Signal -> Signal -> Signal .
 andGate a b = comb2 Ir.OpAnd (sigWidth a) a b.
