@@ -31,7 +31,7 @@ the entire AMO and invalidation of LR reservations.
 | 0x80000000–0x807fffff | 8 MiB onboard SDR SDRAM, executable, with byte write enables and refresh |
 
 Unmapped accesses and writes to boot ROM fault. The board drives the CPU and
-SDRAM controller at 27 MHz by default, or 54 MHz with the faster PLL setting. Four unsigned 16×16 partial products implement
+SDRAM controller at 54 MHz by default, with a selectable 27 MHz setting. Four unsigned 16×16 partial products implement
 32-bit multiplication using the 18×18 DSPs. Division takes 32 restoring
 steps. The CPU modules are in `components/rv32imac/*.fpr`. They emit RTLIL.
 The HDL structural API in `src/structural.fpr` connects their named ports.
@@ -57,14 +57,13 @@ sh boards/tangnano20k/rv32imac/build.sh sim
 python3 tests/rv32imac/traps.py
 python3 tests/rv32imac/upstream.py /path/to/riscv-tests
 sh boards/tangnano20k/rv32imac/build.sh
-openFPGALoader -b tangnano20k build/imac/rv32imac.fs
+openFPGALoader -b tangnano20k build/imac-54/rv32imac.fs
 python3 tests/rv32imac/read_status.py /dev/cu.usbserial-20250303171
 ```
 
-To build the 54 MHz image, run
-`CLOCK_MHZ=54 sh boards/tangnano20k/rv32imac/build.sh`.
-The bitstream is `build/imac-54/rv32imac.fs`. Add `sim` to run the
-54 MHz board simulation. Both settings use 115200 baud, a 200 µs SDRAM
+For 27 MHz, set `CLOCK_MHZ=27` when running the build or tests.
+The 27 MHz build writes `build/imac/rv32imac.fs`. Add `sim` to the build
+command to simulate the selected clock setting. Both settings use 115200 baud, a 200 µs SDRAM
 power-up delay, and a nominal 10 µs refresh interval.
 
 The upstream harness supports riscv-software-src/riscv-tests revision

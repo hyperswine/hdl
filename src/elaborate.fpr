@@ -23,6 +23,8 @@ Sg = use "signal".
 # byId: id -> (node, hash)
 start = { next = 0, nodes = Nil, seen = M.empty Ord.int, byId = M.empty Ord.int }.
 
+# Only the first two residues are packed. Each is below 2^30, so the key
+# is below 2^60 and fits a tagged Int on the 64-bit elaboration host.
 keyOf : (Int, Int, Int) -> Int .
 keyOf (a, b, _) = a * 1073741824 + b.
 

@@ -1,8 +1,7 @@
 """Check trap cause and faulting PC on the generated RV32IMAC core."""
 import subprocess
-from pathlib import Path
 
-out = Path(__file__).resolve().parents[2] / "build/imac"
+from build_dir import out
 # Start at 0x80000000 via the common simulation boot stub.
 cases = [
     ("ecall", [0x00000073], 11, 0),

@@ -68,4 +68,4 @@ emitBoard scale = case File.readBytes "boot.bin" of
     Err msg -> error msg
   | Ok bytes -> print (strJoin "\n" [Core.emit "fabric" fabric,Core.emit "sdram" (Ram.circuit scale),
       Core.emit "rv_report" (Serial.circuit scale),system scale (List.map (bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),top scale]).
-main = emitBoard 1.
+main = emitBoard 2.

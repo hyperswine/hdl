@@ -1,0 +1,2 @@
+Board = use "system".
+main = Board.emitBoard 1.

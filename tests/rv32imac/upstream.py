@@ -4,8 +4,9 @@ from pathlib import Path
 import struct
 import subprocess
 
+from build_dir import out
+
 here = Path(__file__).resolve().parent
-out = here.parents[1] / "build/imac"
 parser = argparse.ArgumentParser()
 parser.add_argument("checkout", type=Path, help="riscv-software-src/riscv-tests checkout")
 suite = parser.parse_args().checkout.resolve() / "isa"

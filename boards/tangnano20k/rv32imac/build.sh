@@ -3,10 +3,10 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-mhz=${CLOCK_MHZ:-27}
+mhz=${CLOCK_MHZ:-54}
 case "$mhz" in
-    27) board=system; out="$root/build/imac" ;;
-    54) board=system54; out="$root/build/imac-54" ;;
+    27) board=system27; out="$root/build/imac" ;;
+    54) board=system; out="$root/build/imac-54" ;;
     *) echo "CLOCK_MHZ must be 27 or 54" >&2; exit 2 ;;
 esac
 mkdir -p "$out"
