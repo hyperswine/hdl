@@ -9,7 +9,6 @@
 #   fpr sol project.sol load [build/uart_hello_tn20k.fs]
 #   fpr sol project.sol flash [build/uart_hello_tn20k.fs]
 
-unsafe program.
 
 C = use "sol/lib/project".
 

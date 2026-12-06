@@ -5,7 +5,6 @@
 #   fpr sol tools/flash.sol [build/blinky_tn20k.fs]            # SRAM load (non-destructive)
 #   fpr sol tools/flash.sol --flash build/blinky_tn20k.fs      # SPI flash (persistent)
 
-unsafe program.
 
 C = use "sol/lib/project".
 
@@ -19,6 +18,7 @@ isExec p =
       ProcessResult 0 _ _ -> True
     | _ -> False.
 
+pickBin : (cs : List String | measure cs) -> String .
 pickBin cs = case cs of
     Nil ->
       (case C.observe ["/usr/bin/which", "openFPGALoader"] of

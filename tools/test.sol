@@ -1,7 +1,6 @@
 #!/usr/bin/env sol
 # tools/test.sol -- Run the HDL library test suite (core + Tang Nano 20K board tests).
 
-unsafe program.
 
 C = use "sol/lib/project".
 

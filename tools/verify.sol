@@ -2,8 +2,6 @@
 # tools/verify.sol -- Emit Verilog for all examples and cross-check with
 # iverilog / yosys when installed on PATH.
 
-unsafe program.
-
 C = use "sol/lib/project".
 
 examples = [
@@ -23,6 +21,7 @@ hasTool name =
   r = C.observe ["/usr/bin/which", name];
   case r of ProcessResult code _ _ -> code == 0.
 
+emitAll : (xs : List (String, String) | measure xs) -> Unit .
 emitAll xs = case xs of
     Nil -> Unit
   | (src, dst) :: rest ->
@@ -31,6 +30,7 @@ emitAll xs = case xs of
       _ = C.passed "emit {dst}";
       emitAll rest.
 
+checkIverilog : (xs : List (String, String) | measure xs) -> Unit .
 checkIverilog xs = case xs of
     Nil -> Unit
   | (_, dst) :: rest ->
@@ -38,6 +38,7 @@ checkIverilog xs = case xs of
       _ = C.passed "iverilog {dst}";
       checkIverilog rest.
 
+checkYosys : (xs : List (String, String) | measure xs) -> Unit .
 checkYosys xs = case xs of
     Nil -> Unit
   | (_, dst) :: rest ->

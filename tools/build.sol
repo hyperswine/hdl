@@ -4,12 +4,11 @@
 # Usage:
 #   sol tools/build.sol examples/counter.fpr [build/counter.v]
 
-unsafe program.
 
 C = use "sol/lib/project".
 
 outPathOf src =
-  parts = Str.split "/" src;
+  parts = Str.split 47 src;
   base = case List.rev parts of f :: _ -> f | Nil -> "out.fpr";
   stem = Str.replace ".fpr" "" base;
   "build/{stem}.v".

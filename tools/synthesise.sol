@@ -9,7 +9,6 @@
 # Usage:
 #   fpr sol tools/synthesise.sol [<example.fpr> [<top_module> [<constraints.cst>]]]
 
-unsafe program.
 
 C = use "sol/lib/project".
 
@@ -23,6 +22,7 @@ isExec p =
       ProcessResult 0 _ _ -> True
     | _ -> False.
 
+pickBin : (candidates : List String | measure candidates) -> String -> String .
 pickBin candidates fallback = case candidates of
     Nil ->
       (case C.observe ["/usr/bin/which", fallback] of
@@ -47,6 +47,7 @@ findFpr =
   cs = case envFpr of "" -> base | s -> s :: base;
   pickBin cs "fpr".
 
+extractTop : (ls : List String | measure ls) -> String .
 extractTop ls = case ls of
     Nil -> "top"
   | l :: rest ->
@@ -74,6 +75,7 @@ splitBundle raw =
     ("{vt}\n", Some "{ct}\n", rtlil)
   else (raw, None, Str.startsWith ("module " + chr 92) raw).
 
+trySeeds : _ -> _ -> _ -> _ -> _ -> (seeds : List _ | measure seeds) -> _ .
 trySeeds pnrBin jPath pnrPath cst freq seeds = case seeds of
     Nil -> error "nextpnr-himbaechel failed for all seeds"
   | seed :: rest ->
