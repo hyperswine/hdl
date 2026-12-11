@@ -18,9 +18,26 @@ memory operations complete in program order, including aq/rl and fences.
 The execution environment stops at a synchronous exception and exposes the
 faulting PC and cause. Misaligned halfword/word data accesses trap. ECALL
 reports machine-environment cause 11 and EBREAK reports cause 3. There is no
-privileged trap handler, interrupt controller, CSR extension, MMU or OS boot
+privileged trap handler, interrupt controller, MMU or OS boot
 environment. A future second memory master would require arbitration across
 the entire AMO and invalidation of LR reservations.
+
+## Counters
+
+The core implements the read-only Zicntr counters. `mcycle` (0xB00) and
+`mcycleh` (0xB80) count clock cycles, and `minstret` (0xB02) and
+`minstreth` (0xB82) count retired instructions. The user-mode aliases
+`cycle` (0xC00), `cycleh` (0xC80), `instret` (0xC02) and
+`instreth` (0xC82) read the same counters. All four counters reset to zero.
+`mcycle` advances on every clock, including clocks spent waiting for memory
+and clocks after a trap. `minstret` advances when an instruction retires.
+
+Only reads are supported: `CSRRS` and `CSRRC` with rs1 = x0, and
+`CSRRSI` and `CSRRCI` with uimm = 0, which is the `csrr` form. A read
+takes the same cycles as an ALU instruction. Every other CSR access traps as an
+illegal instruction with cause 2: `CSRRS`/`CSRRC` with rs1 != x0,
+`CSRRSI`/`CSRRCI` with uimm != 0, any `CSRRW`/`CSRRWI`, and any
+other CSR address. There is no other CSR, and no write to a counter.
 
 ## Memory and arithmetic
 
@@ -56,6 +73,7 @@ on PATH, with a C++17 compiler for simulation. Alternatively set `OSS_CAD_SUITE`
 sh boards/tangnano20k/rv32imac/build.sh sim
 python3 tests/rv32imac/traps.py
 python3 tests/rv32imac/upstream.py /path/to/riscv-tests
+python3 tests/rv32imac/counters.py
 sh boards/tangnano20k/rv32imac/build.sh
 openFPGALoader -b tangnano20k build/imac-54/rv32imac.fs
 python3 tests/rv32imac/read_status.py /dev/cu.usbserial-20250303171
