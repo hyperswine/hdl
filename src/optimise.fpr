@@ -7,7 +7,7 @@
 #   stats            : counts inputs, constants, combinational ops, registers, outputs, and max logic depth.
 
 L = use "std/list".
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 Ord = use "std/order".
 Bt = use "bits".
@@ -17,12 +17,12 @@ Sm = use "sim".
 # ---- 1. Constant folding ---------------------------------------------------------------
 
 # constants found so far, by node id (a node id is bound once, so no ordering issue)
-findConst : M.Map Int Bt.Bits -> Int -> Result Bt.Bits String .
+findConst : M.SortedMap Int Bt.Bits -> Int -> Result Bt.Bits String .
 findConst consts id = case M.get id consts of
     O.Some v -> Ok v
   | O.None -> Err "not const".
 
-allConsts : M.Map Int Bt.Bits -> (args : List Int | measure args) -> Result (List Bt.Bits) String .
+allConsts : M.SortedMap Int Bt.Bits -> (args : List Int | measure args) -> Result (List Bt.Bits) String .
 allConsts consts args = case args of
     Nil -> Ok Nil
   | a :: rest ->
@@ -33,7 +33,7 @@ allConsts consts args = case args of
                 Err e -> Err e
               | Ok vs -> Ok (v :: vs)).
 
-foldNodes : (nodes : List Ir.Node | measure nodes) -> M.Map Int Bt.Bits -> List Ir.Node -> List Ir.Node .
+foldNodes : (nodes : List Ir.Node | measure nodes) -> M.SortedMap Int Bt.Bits -> List Ir.Node -> List Ir.Node .
 foldNodes nodes consts acc = case nodes of
     Nil -> L.reverse acc
   | n :: rest -> case n of
@@ -55,21 +55,21 @@ foldConstants c = { nodes = foldNodes c.nodes (M.empty Ord.int) Nil, regs = c.re
 
 # The list this replaces was searched newest first, so a later binding of an id
 # shadowed an earlier one: insert overwrites, which keeps that.
-addConst : Int -> Bt.Bits -> M.Map Int Bt.Bits -> M.Map Int Bt.Bits .
+addConst : Int -> Bt.Bits -> M.SortedMap Int Bt.Bits -> M.SortedMap Int Bt.Bits .
 addConst id v consts = M.insert id v consts.
 
 # ---- 2. Dead-node elimination (single reverse topological pass) ------------------------
 
 # the live set: node ids that feed an output, a register or an enable
-hasInt : M.Map Int Bool -> Int -> Bool .
+hasInt : M.SortedMap Int Bool -> Int -> Bool .
 hasInt live id = M.member id live.
 
-addAll : (src : List Int | measure src) -> M.Map Int Bool -> M.Map Int Bool .
+addAll : (src : List Int | measure src) -> M.SortedMap Int Bool -> M.SortedMap Int Bool .
 addAll src dst = case src of
     Nil -> dst
   | x :: rest -> addAll rest (M.insert x True dst).
 
-seedLive : List Ir.RegSpec -> List Ir.OutputPort -> M.Map Int Bool .
+seedLive : List Ir.RegSpec -> List Ir.OutputPort -> M.SortedMap Int Bool .
 seedLive regs outs =
   rIds = List.map Ir.regNextId regs + L.filter (fn id -> id >= 0) (List.map Ir.regEnable regs);
   oIds = List.map Ir.outNodeId outs;
@@ -77,7 +77,7 @@ seedLive regs outs =
 
 # Walk nodes in reverse topological order: whenever a live NComb is seen, mark its args live.
 # Always keep NInput and NRegOut so port and register interfaces stay intact.
-pruneRev : (revNodes : List Ir.Node | measure revNodes) -> M.Map Int Bool -> List Ir.Node -> List Ir.Node .
+pruneRev : (revNodes : List Ir.Node | measure revNodes) -> M.SortedMap Int Bool -> List Ir.Node -> List Ir.Node .
 pruneRev revNodes live acc = case revNodes of
     Nil -> acc
   | n :: rest -> case n of
@@ -105,17 +105,17 @@ optimise c = pruneDead (foldConstants c).
 # ---- 3. Circuit resource & combinational depth analysis --------------------------------
 
 # logic depth by node id (newest binding wins, as the list search did)
-findDepth : M.Map Int Int -> Int -> Int .
+findDepth : M.SortedMap Int Int -> Int -> Int .
 findDepth depths id = M.getOr 0 id depths.
 
-maxArgDepth : M.Map Int Int -> (args : List Int | measure args) -> Int -> Int .
+maxArgDepth : M.SortedMap Int Int -> (args : List Int | measure args) -> Int -> Int .
 maxArgDepth depths args best = case args of
     Nil -> best
   | a :: rest ->
       d = findDepth depths a;
       maxArgDepth depths rest (if d > best then d else best).
 
-statsGo : (nodes : List Ir.Node | measure nodes) -> M.Map Int Int -> Int -> Int -> Int -> Int -> (Int, Int, Int, Int) .
+statsGo : (nodes : List Ir.Node | measure nodes) -> M.SortedMap Int Int -> Int -> Int -> Int -> Int -> (Int, Int, Int, Int) .
 statsGo nodes depths nIn nCon nComb maxD = case nodes of
     Nil -> (nIn, nCon, nComb, maxD)
   | n :: rest -> case n of

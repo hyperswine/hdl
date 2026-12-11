@@ -12,7 +12,7 @@
 # association lists.
 
 L = use "std/list".
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 Ord = use "std/order".
 Bt = use "bits".
@@ -25,13 +25,13 @@ findNamed xs name = case xs of
   | (k, v) :: rest -> if k == name then Ok v else findNamed rest name.
 
 # a map from names; the first binding of a name wins, as a list search would
-nameMap : List (String, Bt.Bits) -> M.Map String Bt.Bits .
+nameMap : List (String, Bt.Bits) -> M.SortedMap String Bt.Bits .
 nameMap xs = List.fold addName (M.empty Ord.string) xs.
 
-addName : (String, Bt.Bits) -> M.Map String Bt.Bits -> M.Map String Bt.Bits .
+addName : (String, Bt.Bits) -> M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits .
 addName (k, v) m = if M.member k m then m else M.insert k v m.
 
-lookupName : M.Map String Bt.Bits -> String -> Result Bt.Bits String .
+lookupName : M.SortedMap String Bt.Bits -> String -> Result Bt.Bits String .
 lookupName m name = case M.get name m of
     O.Some v -> Ok v
   | O.None -> Err "missing value: {name}".
@@ -39,36 +39,36 @@ lookupName m name = case M.get name m of
 # ---- node values: a vector of (width, value) pairs, two slots per node id -----------------
 # Width 0 marks a node not evaluated (yet): reading it is "missing node value".
 
-zeros : (n : Int | measure n) -> Vector Int -> Vector Int .
-zeros n v = if n <= 0 then v else zeros (n - 1) (Vec.push 0 v).
+zeros : (n : Int | measure n) -> Vector 1 Int -> Vector 1 Int .
+zeros n v = if n <= 0 then v else zeros (n - 1) (Vector.Lin.push 0 v).
 
 maxNodeId : List Ir.Node -> Int .
 maxNodeId nodes = List.fold (fn n m -> if Ir.nodeId n > m then Ir.nodeId n else m) (0 - 1) nodes.
 
 # room for every node id of the circuit (ids are small and dense from elaboration)
-emptyValues : List Ir.Node -> Vector Int .
-emptyValues nodes = zeros (2 * (maxNodeId nodes + 1)) (Vec.new Unit).
+emptyValues : List Ir.Node -> Vector 1 Int .
+emptyValues nodes = zeros (2 * (maxNodeId nodes + 1)) (Vector.Lin.new Unit).
 
-inRange : Int -> Vector Int -> (Bool, Vector Int) .
+inRange : Int -> Vector 1 Int -> (Bool, Vector 1 Int) .
 inRange id vals =
-  (n, v) = Vec.len vals;
+  (n, v) = Vector.Lin.len vals;
   (id >= 0 and 2 * id + 1 < n, v).
 
-readVal : Int -> Vector Int -> (Result Bt.Bits String, Vector Int) .
+readVal : Int -> Vector 1 Int -> (Result Bt.Bits String, Vector 1 Int) .
 readVal id vals =
   (ok, v0) = inRange id vals;
   if not ok then (Err "missing node value: {id}", v0)
   else
-    (w, v1) = Vec.get (2 * id) v0;
-    (x, v2) = Vec.get (2 * id + 1) v1;
+    (w, v1) = Vector.Lin.get (2 * id) v0;
+    (x, v2) = Vector.Lin.get (2 * id + 1) v1;
     if w == 0 then (Err "missing node value: {id}", v2) else (Ok (Bt.Bits w x), v2).
 
-writeVal : Int -> Bt.Bits -> Vector Int -> Vector Int .
+writeVal : Int -> Bt.Bits -> Vector 1 Int -> Vector 1 Int .
 writeVal id (Bt.Bits w x) vals =
   (ok, v0) = inRange id vals;
-  if not ok then v0 else Vec.set (2 * id + 1) x (Vec.set (2 * id) w v0).
+  if not ok then v0 else Vector.Lin.set (2 * id + 1) x (Vector.Lin.set (2 * id) w v0).
 
-readArgs : (args : List Int | measure args) -> Vector Int -> (Result (List Bt.Bits) String, Vector Int) .
+readArgs : (args : List Int | measure args) -> Vector 1 Int -> (Result (List Bt.Bits) String, Vector 1 Int) .
 readArgs args vals = case args of
     Nil -> (Ok Nil, vals)
   | a :: rest ->
@@ -102,7 +102,7 @@ evalOp op vals = case op of
   | Ir.OpTrunc toW -> (case vals of a :: Nil -> Ok (Bt.bTrunc toW a) | _ -> Err "OpTrunc arity").
 
 # Evaluate every node in order into the value vector.
-evalNodes : M.Map String Bt.Bits -> M.Map String Bt.Bits -> (nodes : List Ir.Node | measure nodes) -> Vector Int -> (Result Unit String, Vector Int) .
+evalNodes : M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits -> (nodes : List Ir.Node | measure nodes) -> Vector 1 Int -> (Result Unit String, Vector 1 Int) .
 evalNodes ins regState nodes vals = case nodes of
     Nil -> (Ok Unit, vals)
   | n :: rest ->
@@ -111,7 +111,7 @@ evalNodes ins regState nodes vals = case nodes of
           Err e -> (Err e, v1)
         | Ok x -> evalNodes ins regState rest (writeVal (Ir.nodeId n) x v1).
 
-evalOneNode : M.Map String Bt.Bits -> M.Map String Bt.Bits -> Vector Int -> Ir.Node -> (Result Bt.Bits String, Vector Int) .
+evalOneNode : M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits -> Vector 1 Int -> Ir.Node -> (Result Bt.Bits String, Vector 1 Int) .
 evalOneNode ins regState vals n = case n of
     Ir.NInput _ name w ->
       (case lookupName ins name of
@@ -131,7 +131,7 @@ evalOneNode ins regState vals n = case n of
           Err e -> (Err e, v1)
         | Ok xs -> (evalOp op xs, v1)).
 
-collectOutputs : Vector Int -> (outs : List Ir.OutputPort | measure outs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector Int) .
+collectOutputs : Vector 1 Int -> (outs : List Ir.OutputPort | measure outs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector 1 Int) .
 collectOutputs vals outs acc = case outs of
     Nil -> (Ok (L.reverse acc), vals)
   | Ir.OutputPort name nid _ :: rest ->
@@ -149,7 +149,7 @@ initRegs regs = case regs of
 # asserted: its reset is asserted. An asynchronous reset needs no edge; a
 # synchronous one does; a register without a reset ignores it. A clock enable
 # that is low holds the value.
-nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> M.Map String Bt.Bits -> Vector Int -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector Int) .
+nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> M.SortedMap String Bt.Bits -> Vector 1 Int -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector 1 Int) .
 nextRegs ticks asserted st vals regs acc = case regs of
     Nil -> (Ok (L.reverse acc), vals)
   | r :: rest ->
@@ -183,7 +183,7 @@ evalCircuit c inputs =
     | Ok vc ->
         (r, v1) = evalNodes (nameMap inputs) (nameMap (initRegs vc.regs)) vc.nodes (emptyValues vc.nodes);
         (outs, v2) = collectOutputs v1 vc.outputs Nil;
-        _ = Vec.free v2;
+        _ = Vector.Lin.free v2;
         case r of
             Err e -> Err e
           | Ok _ -> outs.
@@ -207,7 +207,7 @@ advance c ticks asserted inputs st =
   (r, v1) = evalNodes (nameMap inputs) regMap c.nodes (emptyValues c.nodes);
   (ro, v2) = collectOutputs v1 c.outputs Nil;
   (rs, v3) = nextRegs ticks asserted regMap v2 c.regs Nil;
-  _ = Vec.free v3;
+  _ = Vector.Lin.free v3;
   case r of
       Err e -> Err e
     | Ok _ -> (case ro of

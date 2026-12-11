@@ -23,7 +23,8 @@ proposal](https://github.com/hyperswine/fprisc/blob/main/docs/2026-11-30-HDL-BUN
 pkg](https://github.com/hyperswine/fprisc/blob/main/docs/2026-11-30-FPR-PKG.md).
 
 ## Install
-`fpr pkg` and package imports need fpr **0.18.0-dev or later, built from fprisc main**. The released 0.17.0 answers ``unknown
+`fpr pkg` and package imports need fpr **0.19.0 or later** (or fprisc main). The library source imports `std/sortedmap` and uses `Vector.Lin.*`, so 0.18.0 and
+older compilers cannot build it (commit 64542f9 is the last that does). Checked on 0.19.0 to 0.22.0 and fprisc main (0.23.0-dev). The released 0.17.0 answers ``unknown
 subcommand `pkg` `` and cannot resolve `use "hdl"` either.
 ```sh
 fpr new blink && cd blink       # a project, or use any directory
@@ -35,7 +36,7 @@ fpr pkg remove hdl
 
 Commit `fpr-pkg.lock`; ignore `.fpr/deps/` (`fpr new` does). Registry: `--registry=R`, else `$FPR_REGISTRY`, else
 `github:hyperswine/fpr-registry`. To use a checkout instead, give a relative path such as `use "../hdl/hdl"` (inside this
-repository, `use "../hdl"`). `fpr new` pins `fpr = "0.18.0-dev"`, so other tools on PATH (the released `fpr` or `sol`
+repository, `use "../hdl"`). `fpr new` pins `fpr` to the version that created the project, so other tools on PATH (the released `fpr` or `sol`
 launchers) refuse to run inside that project.
 
 Imports:
@@ -246,6 +247,6 @@ sh tools/tang-demo.sh counter build # direct RTLIL bitstream (OSS CAD Suite on P
 `project.sol build` currently fails to type-check `tools/build.sol` (`Str.split` argument); use `fpr run FILE > OUT` instead.
 A new example needs a `main` that prints Verilog (or a bundle), plus an entry in `tools/verify.sol` and, if it has expected
 behaviour, a check in `tests/run_all.fpr`. Bump `bundleVersion` in `hdl.fpr` with a release. Packing (`fpr pkg pack hdl
-VERSION hdl.fpr --min-fpr=0.18.0 --out=DIR`) is deterministic: packing 0.1.1 reproduced the registry's SHA-256. Publishing to
+VERSION hdl.fpr --min-fpr=0.19.0 --out=DIR`) is deterministic: packing 0.1.1 reproduced the registry's SHA-256. Publishing to
 the registry is the owner's step; a published version's contents can never change. The 0.1.1 package omits
 `constraints/*.cst`, `tools/*.sh` and `boards/tangnano20k/demo.v` (pack takes them only with `--include`).

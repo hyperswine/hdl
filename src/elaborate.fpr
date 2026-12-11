@@ -13,7 +13,7 @@
 # them: both give the same circuit (tests/elaborate_equivalence.fpr).
 
 L = use "std/list".
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 Ord = use "std/order".
 Ir = use "ir".

@@ -5,7 +5,7 @@
 
 L = use "std/list".
 O = use "std/option".
-M = use "std/map".
+M = use "std/sortedmap".
 Ord = use "std/order".
 Bt = use "bits".
 Ir = use "ir".
@@ -18,17 +18,17 @@ hasName names target = case names of
 # ---- lookups through maps: validation is n log n, not n^2 ------------------------------
 # Each map keeps the FIRST entry for a key, as the list searches it replaced did.
 
-widthMap : List Ir.Node -> M.Map Int Int .
+widthMap : List Ir.Node -> M.SortedMap Int Int .
 widthMap nodes = List.fold (fn n m -> if M.member (Ir.nodeId n) m then m else M.insert (Ir.nodeId n) (Ir.nodeWidth n) m) (M.empty Ord.int) nodes.
 
 # width of node id, or -1 when there is no such node
-widthIn : M.Map Int Int -> Int -> Int .
+widthIn : M.SortedMap Int Int -> Int -> Int .
 widthIn widths id = M.getOr (0 - 1) id widths.
 
-regMap : List Ir.RegSpec -> M.Map String Ir.RegSpec .
+regMap : List Ir.RegSpec -> M.SortedMap String Ir.RegSpec .
 regMap regs = List.fold (fn r m -> if M.member (Ir.regName r) m then m else M.insert (Ir.regName r) r m) (M.empty Ord.string) regs.
 
-findRegIn : M.Map String Ir.RegSpec -> String -> Result Ir.RegSpec String .
+findRegIn : M.SortedMap String Ir.RegSpec -> String -> Result Ir.RegSpec String .
 findRegIn regs name = case M.get name regs of
     O.Some r -> Ok r
   | O.None -> Err "undefined register {name}".
@@ -40,7 +40,7 @@ validWidth : Int -> Bool .
 validWidth w = w >= 1 and w <= 60.
 
 # Validate all nodes in topological order (guarantees no combinational cycles).
-checkNodes : M.Map Int Int -> M.Map String Ir.RegSpec -> (rem : List Ir.Node | measure rem) -> M.Map Int Bool -> M.Map String Bool -> List Ir.Diagnostic -> (List Ir.Diagnostic, M.Map String Bool) .
+checkNodes : M.SortedMap Int Int -> M.SortedMap String Ir.RegSpec -> (rem : List Ir.Node | measure rem) -> M.SortedMap Int Bool -> M.SortedMap String Bool -> List Ir.Diagnostic -> (List Ir.Diagnostic, M.SortedMap String Bool) .
 checkNodes all regs rem seenIds seenInputs errs = case rem of
     Nil -> (errs, seenInputs)
   | n :: rest ->
@@ -51,7 +51,7 @@ checkNodes all regs rem seenIds seenInputs errs = case rem of
       (e2, seenInputs2) = checkOneNode all regs seenIds seenInputs n e1;
       checkNodes all regs rest (M.insert id True seenIds) seenInputs2 e2.
 
-checkOneNode : M.Map Int Int -> M.Map String Ir.RegSpec -> M.Map Int Bool -> M.Map String Bool -> Ir.Node -> List Ir.Diagnostic -> (List Ir.Diagnostic, M.Map String Bool) .
+checkOneNode : M.SortedMap Int Int -> M.SortedMap String Ir.RegSpec -> M.SortedMap Int Bool -> M.SortedMap String Bool -> Ir.Node -> List Ir.Diagnostic -> (List Ir.Diagnostic, M.SortedMap String Bool) .
 checkOneNode all regs seenIds seenInputs n errs = case n of
     Ir.NInput id name w ->
       e1 = if not (validWidth w)
@@ -91,7 +91,7 @@ checkOneNode all regs seenIds seenInputs n errs = case n of
       e3 = checkOp all id op args w e2;
       (e3, seenInputs).
 
-checkRefs : Int -> M.Map Int Bool -> (args : List Int | measure args) -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkRefs : Int -> M.SortedMap Int Bool -> (args : List Int | measure args) -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkRefs id seenIds args errs = case args of
     Nil -> errs
   | a :: rest ->
@@ -100,7 +100,7 @@ checkRefs id seenIds args errs = case args of
         else Ir.Diagnostic "node {id}" "references undefined or cyclic node {a}" :: errs;
       checkRefs id seenIds rest e1.
 
-checkOp : M.Map Int Int -> Int -> Ir.Op -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkOp : M.SortedMap Int Int -> Int -> Ir.Op -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkOp all id op args w errs = case op of
     Ir.OpNot -> checkUnarySame all id args w errs
   | Ir.OpAnd -> checkBinSame all id args w errs
@@ -120,7 +120,7 @@ checkOp all id op args w errs = case op of
   | Ir.OpSext toW -> checkExt all id args w toW errs
   | Ir.OpTrunc toW -> checkTrunc all id args w toW errs.
 
-checkUnarySame : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkUnarySame : M.SortedMap Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkUnarySame all id args w errs = case args of
     a :: Nil ->
       wa = widthIn all a;
@@ -129,7 +129,7 @@ checkUnarySame all id args w errs = case args of
         else errs
   | _ -> Ir.Diagnostic "node {id}" "expected 1 operand" :: errs.
 
-checkBinSame : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkBinSame : M.SortedMap Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkBinSame all id args w errs = case args of
     a :: b :: Nil ->
       wa = widthIn all a;
@@ -139,7 +139,7 @@ checkBinSame all id args w errs = case args of
         else errs
   | _ -> Ir.Diagnostic "node {id}" "expected 2 operands" :: errs.
 
-checkBinCmp : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkBinCmp : M.SortedMap Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkBinCmp all id args w errs = case args of
     a :: b :: Nil ->
       wa = widthIn all a;
@@ -152,7 +152,7 @@ checkBinCmp all id args w errs = case args of
         else e1
   | _ -> Ir.Diagnostic "node {id}" "expected 2 operands" :: errs.
 
-checkMux : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkMux : M.SortedMap Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkMux all id args w errs = case args of
     sel :: t :: f :: Nil ->
       ws = widthIn all sel;
@@ -166,7 +166,7 @@ checkMux all id args w errs = case args of
         else e1
   | _ -> Ir.Diagnostic "node {id}" "mux expects 3 operands (sel, true, false)" :: errs.
 
-checkSlice : M.Map Int Int -> Int -> List Int -> Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkSlice : M.SortedMap Int Int -> Int -> List Int -> Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkSlice all id args w hi lo errs = case args of
     a :: Nil ->
       wa = widthIn all a;
@@ -177,7 +177,7 @@ checkSlice all id args w hi lo errs = case args of
           else errs
   | _ -> Ir.Diagnostic "node {id}" "slice expects 1 operand" :: errs.
 
-checkConcat : M.Map Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkConcat : M.SortedMap Int Int -> Int -> List Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkConcat all id args w errs = case args of
     a :: b :: Nil ->
       wa = widthIn all a;
@@ -187,7 +187,7 @@ checkConcat all id args w errs = case args of
         else errs
   | _ -> Ir.Diagnostic "node {id}" "concat expects 2 operands" :: errs.
 
-checkExt : M.Map Int Int -> Int -> List Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkExt : M.SortedMap Int Int -> Int -> List Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkExt all id args w toW errs = case args of
     a :: Nil ->
       wa = widthIn all a;
@@ -196,7 +196,7 @@ checkExt all id args w toW errs = case args of
         else errs
   | _ -> Ir.Diagnostic "node {id}" "extension expects 1 operand" :: errs.
 
-checkTrunc : M.Map Int Int -> Int -> List Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkTrunc : M.SortedMap Int Int -> Int -> List Int -> Int -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkTrunc all id args w toW errs = case args of
     a :: Nil ->
       wa = widthIn all a;
@@ -205,7 +205,7 @@ checkTrunc all id args w toW errs = case args of
         else errs
   | _ -> Ir.Diagnostic "node {id}" "truncation expects 1 operand" :: errs.
 
-checkRegs : M.Map Int Int -> M.Map String Bool -> (regs : List Ir.RegSpec | measure regs) -> M.Map String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkRegs : M.SortedMap Int Int -> M.SortedMap String Bool -> (regs : List Ir.RegSpec | measure regs) -> M.SortedMap String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkRegs all seenInputs regs seenRegs errs = case regs of
     Nil -> errs
   | Ir.RegSpec name w initV nextId dom enId _ :: rest ->
@@ -235,7 +235,7 @@ checkRegs all seenInputs regs seenRegs errs = case regs of
 # ---- clock domains ---------------------------------------------------------------------
 
 # a register's own domain and enable are well formed
-checkDomain : M.Map Int Int -> String -> Ir.Domain -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkDomain : M.SortedMap Int Int -> String -> Ir.Domain -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkDomain all name (Ir.Domain clock _ reset) enId errs =
   e1 = if strlen clock == 0
     then Ir.Diagnostic "reg {name}" "clock name cannot be empty" :: errs
@@ -256,7 +256,7 @@ checkDomain all name (Ir.Domain clock _ reset) enId errs =
 
 # a name is one port: not a clock here and a reset there, and not also a data
 # input or a register (the default clk/rst keep their own messages above)
-checkPortNames : List Ir.RegSpec -> M.Map String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkPortNames : List Ir.RegSpec -> M.SortedMap String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkPortNames regs inputs errs =
   clocks = Ir.distinctText (List.map (fn r -> Ir.domainClock (Ir.regDomain r)) regs) Nil;
   resets = Ir.distinctText (List.map (fn r -> Ir.resetName (Ir.domainReset (Ir.regDomain r))) regs) Nil;
@@ -269,7 +269,7 @@ checkPortNames regs inputs errs =
       then Ir.Diagnostic "reg {n}" "register has the name of a clock or reset" :: es else es) e2 regs.
 
 # the clock key of a register, "" for a name that is no register
-clockOf : M.Map String Ir.RegSpec -> String -> String .
+clockOf : M.SortedMap String Ir.RegSpec -> String -> String .
 clockOf regs name = case M.get name regs of
     O.Some r -> Ir.clockKey (Ir.regDomain r)
   | O.None -> "".
@@ -280,7 +280,7 @@ unionText xs acc = case xs of
   | x :: rest -> unionText rest (if hasName acc x then acc else x :: acc).
 
 # for every node, the clocks of the registers its value depends on
-clocksOfNodes : M.Map String Ir.RegSpec -> (nodes : List Ir.Node | measure nodes) -> M.Map Int (List String) -> M.Map Int (List String) .
+clocksOfNodes : M.SortedMap String Ir.RegSpec -> (nodes : List Ir.Node | measure nodes) -> M.SortedMap Int (List String) -> M.SortedMap Int (List String) .
 clocksOfNodes regs nodes seen = case nodes of
     Nil -> seen
   | n :: rest -> (case n of
@@ -308,7 +308,7 @@ checkCrossings nodes regs errs =
       | k :: _ -> if Ir.regSync r then es
           else Ir.Diagnostic "reg {Ir.regName r}" "clocked by {own} but reads a register clocked by {k}: cross domains with H.synchronise or a FIFO" :: es) errs regs.
 
-checkOutputs : M.Map Int Int -> (outs : List Ir.OutputPort | measure outs) -> M.Map String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkOutputs : M.SortedMap Int Int -> (outs : List Ir.OutputPort | measure outs) -> M.SortedMap String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkOutputs all outs seen errs = case outs of
     Nil -> errs
   | Ir.OutputPort name nid w :: rest ->
