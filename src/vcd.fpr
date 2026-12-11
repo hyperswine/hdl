@@ -3,7 +3,7 @@
 # Exports a simulation trace from `Sim.runTrace` to a standard `.vcd` string
 # compatible with GTKWave, Surfer, and other waveform viewers.
 
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 Ord = use "std/order".
 L = use "std/list".
@@ -57,13 +57,13 @@ varDecls sigs = case sigs of
   | (name, w, sym) :: rest -> "$var wire {w} {sym} {name} $end" :: varDecls rest.
 
 # a row's values by name; the first binding of a name wins, as a list search would
-valueMap : List (String, Bt.Bits) -> M.Map String Bt.Bits .
+valueMap : List (String, Bt.Bits) -> M.SortedMap String Bt.Bits .
 valueMap xs = List.fold addValue (M.empty Ord.string) xs.
 
-addValue : (String, Bt.Bits) -> M.Map String Bt.Bits -> M.Map String Bt.Bits .
+addValue : (String, Bt.Bits) -> M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits .
 addValue (k, v) m = if M.member k m then m else M.insert k v m.
 
-lookupBits : M.Map String Bt.Bits -> String -> Int -> Bt.Bits .
+lookupBits : M.SortedMap String Bt.Bits -> String -> Int -> Bt.Bits .
 lookupBits vals name w = case M.get name vals of
     O.Some v -> v
   | O.None -> Bt.zero w.
@@ -71,7 +71,7 @@ lookupBits vals name w = case M.get name vals of
 dumpNamed : List (String, Int, String) -> List (String, Bt.Bits) -> List String .
 dumpNamed sigs vals = dumpIn sigs (valueMap vals).
 
-dumpIn : (sigs : List (String, Int, String) | measure sigs) -> M.Map String Bt.Bits -> List String .
+dumpIn : (sigs : List (String, Int, String) | measure sigs) -> M.SortedMap String Bt.Bits -> List String .
 dumpIn sigs vals = case sigs of
     Nil -> Nil
   | (name, w, sym) :: rest -> formatVal sym (lookupBits vals name w) :: dumpIn rest vals.

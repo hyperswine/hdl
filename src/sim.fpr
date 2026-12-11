@@ -12,7 +12,7 @@
 # association lists.
 
 L = use "std/list".
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 Ord = use "std/order".
 Bt = use "bits".
@@ -25,13 +25,13 @@ findNamed xs name = case xs of
   | (k, v) :: rest -> if k == name then Ok v else findNamed rest name.
 
 # a map from names; the first binding of a name wins, as a list search would
-nameMap : List (String, Bt.Bits) -> M.Map String Bt.Bits .
+nameMap : List (String, Bt.Bits) -> M.SortedMap String Bt.Bits .
 nameMap xs = List.fold addName (M.empty Ord.string) xs.
 
-addName : (String, Bt.Bits) -> M.Map String Bt.Bits -> M.Map String Bt.Bits .
+addName : (String, Bt.Bits) -> M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits .
 addName (k, v) m = if M.member k m then m else M.insert k v m.
 
-lookupName : M.Map String Bt.Bits -> String -> Result Bt.Bits String .
+lookupName : M.SortedMap String Bt.Bits -> String -> Result Bt.Bits String .
 lookupName m name = case M.get name m of
     O.Some v -> Ok v
   | O.None -> Err "missing value: {name}".
@@ -102,7 +102,7 @@ evalOp op vals = case op of
   | Ir.OpTrunc toW -> (case vals of a :: Nil -> Ok (Bt.bTrunc toW a) | _ -> Err "OpTrunc arity").
 
 # Evaluate every node in order into the value vector.
-evalNodes : M.Map String Bt.Bits -> M.Map String Bt.Bits -> (nodes : List Ir.Node | measure nodes) -> Vector Int -> (Result Unit String, Vector Int) .
+evalNodes : M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits -> (nodes : List Ir.Node | measure nodes) -> Vector Int -> (Result Unit String, Vector Int) .
 evalNodes ins regState nodes vals = case nodes of
     Nil -> (Ok Unit, vals)
   | n :: rest ->
@@ -111,7 +111,7 @@ evalNodes ins regState nodes vals = case nodes of
           Err e -> (Err e, v1)
         | Ok x -> evalNodes ins regState rest (writeVal (Ir.nodeId n) x v1).
 
-evalOneNode : M.Map String Bt.Bits -> M.Map String Bt.Bits -> Vector Int -> Ir.Node -> (Result Bt.Bits String, Vector Int) .
+evalOneNode : M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits -> Vector Int -> Ir.Node -> (Result Bt.Bits String, Vector Int) .
 evalOneNode ins regState vals n = case n of
     Ir.NInput _ name w ->
       (case lookupName ins name of
@@ -149,7 +149,7 @@ initRegs regs = case regs of
 # asserted: its reset is asserted. An asynchronous reset needs no edge; a
 # synchronous one does; a register without a reset ignores it. A clock enable
 # that is low holds the value.
-nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> M.Map String Bt.Bits -> Vector Int -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector Int) .
+nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> M.SortedMap String Bt.Bits -> Vector Int -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector Int) .
 nextRegs ticks asserted st vals regs acc = case regs of
     Nil -> (Ok (L.reverse acc), vals)
   | r :: rest ->

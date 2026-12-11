@@ -6,7 +6,7 @@
 #     synchronous reset), `reg` declarations, and a single `always @(posedge clk)` block.
 
 L = use "std/list".
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 Ir = use "ir".
 Vl = use "validate".
@@ -22,13 +22,13 @@ regSym : String -> String .
 regSym name = "r_{name}".
 
 # `all` is the node index (Ir.nodeIndex): operands are looked up in log time.
-exprOf : M.Map Int Ir.Node -> Int -> String .
+exprOf : M.SortedMap Int Ir.Node -> Int -> String .
 exprOf all id = case Ir.nodeAt all id of
     O.Some (Ir.NInput _ name _) -> name
   | O.Some (Ir.NRegOut _ name _ _) -> regSym name
   | _ -> wireName id.
 
-widthOfNode : M.Map Int Ir.Node -> Int -> Int .
+widthOfNode : M.SortedMap Int Ir.Node -> Int -> Int .
 widthOfNode all id = case Ir.nodeAt all id of
     O.Some n -> Ir.nodeWidth n
   | O.None -> 1.
@@ -52,7 +52,7 @@ regDecls regs = case regs of
       start = (case Ir.domainReset dom of Ir.NoReset -> " = {w}'d{initV}" | _ -> "");
       "    reg {widthDecl w}{regSym name}{start};" :: regDecls rest.
 
-emitBody : M.Map Int Ir.Node -> (rem : List Ir.Node | measure rem) -> List String .
+emitBody : M.SortedMap Int Ir.Node -> (rem : List Ir.Node | measure rem) -> List String .
 emitBody all rem = case rem of
     Nil -> Nil
   | n :: rest -> case n of
@@ -64,7 +64,7 @@ emitBody all rem = case rem of
         rhs = emitOp all op args w;
         "    wire {widthDecl w}{wireName id} = {rhs};" :: emitBody all rest.
 
-emitOp : M.Map Int Ir.Node -> Ir.Op -> List Int -> Int -> String .
+emitOp : M.SortedMap Int Ir.Node -> Ir.Op -> List Int -> Int -> String .
 emitOp all op args w = case op of
     Ir.OpNot -> (case args of a :: Nil -> "~({exprOf all a})" | _ -> "1'b0")
   | Ir.OpAnd -> (case args of a :: b :: Nil -> "({exprOf all a} & {exprOf all b})" | _ -> "1'b0")
@@ -120,7 +120,7 @@ emitResetLines regs = case regs of
       "            {regSym name} <= {w}'d{initV};" :: emitResetLines rest.
 
 # `pad` indents: 12 spaces under a reset's else, 8 with no reset
-emitNextLines : M.Map Int Ir.Node -> String -> (regs : List Ir.RegSpec | measure regs) -> List String .
+emitNextLines : M.SortedMap Int Ir.Node -> String -> (regs : List Ir.RegSpec | measure regs) -> List String .
 emitNextLines all pad regs = case regs of
     Nil -> Nil
   | Ir.RegSpec name _ _ nextId _ enId _ :: rest ->
@@ -134,7 +134,7 @@ inDomain d regs = case regs of
 
 # One always block per clock domain, in order of first use. Reset has priority
 # over the clock enable.
-emitDomainBlock : M.Map Int Ir.Node -> List Ir.RegSpec -> Ir.Domain -> String .
+emitDomainBlock : M.SortedMap Int Ir.Node -> List Ir.RegSpec -> Ir.Domain -> String .
 emitDomainBlock all regs dom =
   Ir.Domain clock edge reset = dom;
   mine = inDomain dom regs;
@@ -153,11 +153,11 @@ emitDomainBlock all regs dom =
         nxtLines = strJoin "\n" (emitNextLines all "            " mine);
         "\n    always @({edgeWord} {clock}{also}) begin\n        if ({test}) begin\n{rstLines}\n        end else begin\n{nxtLines}\n        end\n    end\n".
 
-emitAlwaysBlock : M.Map Int Ir.Node -> List Ir.RegSpec -> String .
+emitAlwaysBlock : M.SortedMap Int Ir.Node -> List Ir.RegSpec -> String .
 emitAlwaysBlock _ Nil = "".
 emitAlwaysBlock all regs = strJoin "" (List.map (emitDomainBlock all regs) (Ir.domainsOf regs Nil)).
 
-emitAssigns : M.Map Int Ir.Node -> (outs : List Ir.OutputPort | measure outs) -> List String .
+emitAssigns : M.SortedMap Int Ir.Node -> (outs : List Ir.OutputPort | measure outs) -> List String .
 emitAssigns all outs = case outs of
     Nil -> Nil
   | Ir.OutputPort name nid _ :: rest ->
