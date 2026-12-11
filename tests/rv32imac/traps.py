@@ -17,6 +17,16 @@ cases = [
     ("invalid LR rs2", [0x1010202f], 2, 0),
     ("misaligned LR", [0x00200293,0x1002a02f], 4, 4),
     ("misaligned SC", [0x00200293,0x1802a02f], 6, 4),
+    ("csrrs mcycle rs1 nonzero", [0xc002a373], 2, 0),
+    ("csrrc mcycle rs1 nonzero", [0xc002b373], 2, 0),
+    ("csrrsi mcycle uimm nonzero", [0xc000e373], 2, 0),
+    ("csrrci mcycle uimm nonzero", [0xc000f373], 2, 0),
+    ("csrrw mcycle", [0xc0001373], 2, 0),
+    ("csrrw mcycle rs1 nonzero", [0xc0029373], 2, 0),
+    ("csrrwi mcycle", [0xc0005373], 2, 0),
+    ("csrr mstatus", [0x30002373], 2, 0),
+    ("csrr mcycle high unknown 0xB01", [0xb0102373], 2, 0),
+    ("csrr minstret unknown 0xC01", [0xc0102373], 2, 0),
 ]
 for name, words, cause, offset in cases:
     (out/"trap.hex").write_text("".join(f"{word:08x}\n" for word in words))
