@@ -39,6 +39,79 @@ illegal instruction with cause 2: `CSRRS`/`CSRRC` with rs1 != x0,
 `CSRRSI`/`CSRRCI` with uimm != 0, any `CSRRW`/`CSRRWI`, and any
 other CSR address. There is no other CSR, and no write to a counter.
 
+## WCET timing manifest
+
+`timing.fpr` emits a JSON timing manifest (`schema_version` 1) for
+worst-case execution time analysis on this board. It restates no latency of
+the RTL. The emitter simulates the HDL graphs with the library simulator. The
+fabric and SDRAM controller circuits give each region's transaction latency and
+the SDRAM refresh interval and worst stall. The control, execute, compressed
+expander and divider circuits give each instruction's stage profile. The
+emitter stops with an error in three cases: two members of a class have
+different profiles, the formula disagrees with a full simulation at the region
+latencies, or the fabric decodes an address outside its range. The committed
+manifests are `wcet/rv32imac-27mhz.json` and `wcet/rv32imac-54mhz.json`.
+
+```sh
+CLOCK_MHZ=27 sh boards/tangnano20k/rv32imac/build.sh manifest   # build/imac/wcet.json
+sh boards/tangnano20k/rv32imac/build.sh manifest                # build/imac-54/wcet.json
+fpr sol project.sol manifest                                    # regenerates wcet/*.json
+```
+
+Each manifest takes about half a minute to emit. The top-level keys are:
+
+- `target`: ISA `rv32imac_zicntr`, board, board module, `scale`,
+  `clock_hz`, `cycle_period_ns` and its exact fraction.
+- `architecture`: no pipeline, cache or branch predictor, no timing
+  anomalies, one bus master with one outstanding request, and `mcycle` as the
+  cycle counter.
+- `memory_regions`: name, base, size, access, and `read_cycles` and
+  `write_cycles`. A latency counts clocks from the first clock of a bus
+  request to its acknowledgement, inclusive. `refresh_stalls` marks SDRAM.
+- `cycle_model`: the formula
+  `fetch_transactions[form] * code.read_cycles + decode + execute +
+  data_reads * data.read_cycles + data_writes * data.write_cycles +
+  divide_cycles + retire`. Its fetch transactions per form are 1 for a 16-bit
+  instruction at any halfword address, 1 for a 32-bit instruction at
+  pc % 4 == 0 and 2 for a 32-bit instruction at pc % 4 == 2. Decode, execute
+  and retire each take 1 clock, and the divider adds 33 clocks.
+- `instruction_classes`: integer (including LUI, AUIPC and FENCE), multiply,
+  counter_read, branch, jump, divide, load, store, load_reserved,
+  store_conditional, store_conditional_failed and amo. Each class lists its
+  32-bit and compressed mnemonics, its data reads and writes, and its divide
+  clocks. It also has one cycle row per code region and data region with the
+  `compressed`, `aligned_32` and `unaligned_32` cycle counts. A failed SC
+  makes no bus transaction. An AMO reads and then writes.
+- `dynamic_stalls.sdram_refresh`: the refresh interval and the largest stall
+  one refresh adds to an SDRAM transaction. The bound covers any window of N
+  consecutive cycles: `min(sdram_transactions, ceil((N + max_stall_cycles - 1) /
+  interval_cycles)) * max_stall_cycles`. A program whose stall-free cycle sum is
+  C finishes within the least T with T = C + that bound for N = T.
+
+| | 27 MHz | 54 MHz |
+| --- | --- | --- |
+| Cycle period | 37.037 ns | 18.519 ns |
+| BRAM or status transaction | 2 | 2 |
+| SDRAM transaction | 7 | 8 |
+| Integer, multiply, counter read, branch or jump from BRAM: 16-bit or aligned / unaligned 32-bit | 5 / 7 | 5 / 7 |
+| The same from SDRAM | 10 / 17 | 11 / 19 |
+| DIV/REM from BRAM, aligned | 38 | 38 |
+| LW from SDRAM to SDRAM, aligned | 17 | 19 |
+| AMO from SDRAM to SDRAM, aligned | 24 | 27 |
+| SDRAM refresh interval / largest stall | 270 / 6 | 540 / 10 |
+
+`tests/rv32imac/wcet_manifest.py` checks the manifest against `mcycle` on the
+CXXRTL board model. It first requires the emitted manifest to match the
+committed one. It then generates a program that runs each instruction between
+two `csrr mcycle` reads, four times in a row, from BRAM and from SDRAM. The
+cases cover every class, every form and every data region the manifest lists,
+plus DIV/REM operand corner cases such as division by zero and signed
+overflow. With no SDRAM access in the window, every repeat must equal the
+manifest. With SDRAM, the fastest repeat must equal the manifest and none may
+exceed it by more than one refresh stall. Three long loops follow. The BRAM-only
+loop must match the stall-free sum exactly. The loops with SDRAM must fall
+between that sum and the refresh-aware bound.
+
 ## Memory and arithmetic
 
 | Byte address | Device |
@@ -74,6 +147,7 @@ sh boards/tangnano20k/rv32imac/build.sh sim
 python3 tests/rv32imac/traps.py
 python3 tests/rv32imac/upstream.py /path/to/riscv-tests
 python3 tests/rv32imac/counters.py
+python3 tests/rv32imac/wcet_manifest.py
 sh boards/tangnano20k/rv32imac/build.sh
 openFPGALoader -b tangnano20k build/imac-54/rv32imac.fs
 python3 tests/rv32imac/read_status.py /dev/cu.usbserial-20250303171

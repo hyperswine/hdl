@@ -30,6 +30,7 @@ A pure, source-only embedded hardware description language for describing, valid
   - `sol project.sol test` — runs the core `std/test` suite (`tests/run_all.fpr`).
   - `sol project.sol build examples/rv32cpu.fpr` — emits Verilog into `build/rv32cpu.v`.
   - `sol project.sol verify` — emits Verilog for all 10 examples and cross-checks with `iverilog` and `yosys` when installed.
+  - `sol project.sol manifest` — regenerates the RV32IMAC WCET timing manifests in `boards/tangnano20k/rv32imac/wcet/`.
   - `sol project.sol synthesise` / `sol project.sol flash` — Tang Nano 20K bitstream synthesis and flashing.
 
 ## Composing stateful components
@@ -232,7 +233,7 @@ In `build/`, this produces `blinky_rtlil_tn20k.il` (direct netlist),
 
 ## RV32IMAC processor
 
-The [Tang Nano 20K processor](boards/tangnano20k/rv32imac/README.md) adds a multicycle RV32IMAC core with BRAM boot, DSP multiplication and onboard SDRAM.
+The [Tang Nano 20K processor](boards/tangnano20k/rv32imac/README.md) adds a multicycle RV32IMAC core with BRAM boot, DSP multiplication and onboard SDRAM. Its WCET timing manifest (`boards/tangnano20k/rv32imac/wcet/`) gives exact per-instruction cycle counts and the SDRAM refresh bound, measured on the HDL and checked against `mcycle`.
 
 ## Licence
 
