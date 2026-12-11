@@ -1,0 +1,391 @@
+# WCET target timing manifest for the RV32IMAC core on the Tang Nano 20K.
+#
+# Every cycle count here is measured by simulating the HDL graphs with the
+# library simulator: bus latencies and SDRAM refresh on the fabric and SDRAM
+# controller circuits, and instruction timing on the control, execute,
+# compressed-expander and divider circuits. No latency of the RTL is restated,
+# so the manifest follows the hardware. The emitter stops with an error when a
+# measurement does not fit the cycle model it publishes.
+#
+#   fpr run boards/tangnano20k/rv32imac/timing27.fpr > wcet-27mhz.json
+#   fpr run boards/tangnano20k/rv32imac/timing54.fpr > wcet-54mhz.json
+#
+# scale 1 is the 27 MHz board build (system27.fpr) and scale 2 the 54 MHz one.
+H = use "../../../hdl".
+L = use "std/list".
+Board = use "system".
+Ram = use "sdram".
+F = use "../../../components/rv32imac/control".
+E = use "../../../components/rv32imac/execute".
+X = use "../../../components/rv32imac/compressed".
+Dv = use "../../../components/rv32imac/divide".
+O = use "std/option".
+
+schemaVersion = 1.
+
+# ---- Simulation -------------------------------------------------------------
+
+val name outs = case H.getOutput name outs of Ok v -> H.bitsValue v | Err e -> error e.
+setReg name value st = List.map (fn p -> case p of (n,v) -> if n == name then (n,H.bits (H.bitsWidth v) value) else (n,v)) st.
+reset c = case H.initState c of Ok st -> st | Err e -> error e.
+peek c ins st = case H.step c False ins st of Ok (_,outs) -> outs | Err e -> error e.
+clock c ins st = case H.step c False ins st of Ok r -> r | Err e -> error e.
+b1 x = H.bitsBool x.
+b32 x = H.bits 32 x.
+pow2 n = BITSHIFTL 1 n.
+field hi lo x = (x / pow2 lo) % pow2 (hi - lo + 1).
+check ok msg = if ok then Unit else error msg.
+listText xs = strJoin "," (List.map str xs).
+largest xs = L.fold (fn m x -> if x > m then x else m) 0 xs.
+# The single value of a list of measurements that must agree.
+agreed what xs = case xs of
+    Nil -> error "{what}: no measurement"
+  | x :: rest -> if L.all (fn y -> y == x) rest then x else error "{what} varies: {listText xs}".
+
+# Latencies of count back-to-back requests: clocks from the first cycle a
+# request is raised to its acknowledgement, inclusive. The first request is
+# raised after wait idle cycles, each later one on the cycle after the previous
+# acknowledgement.
+requests : _ -> (Bool -> _) -> String -> (fuel : Int | measure fuel) -> Int -> Int -> Int -> _ -> List Int -> List Int .
+requests c ins ack fuel wait count n st acc | fuel <= 0 = error "request was not acknowledged".
+requests c ins ack fuel wait count n st acc =
+  if count <= 0 then L.reverse acc else
+  live = wait <= 0;
+  (st2,outs) = clock c (ins live) st;
+  if live and val ack outs == 1 then requests c ins ack (fuel - 1) 0 (count - 1) 0 st2 ((n + 1) :: acc)
+  else requests c ins ack (fuel - 1) (wait - 1) count (if live then n + 1 else 0) st2 acc.
+
+# ---- Address map and bus latencies -----------------------------------------
+
+regionInfo region name device code = { name = name, device = device, code = code, base = region.base,
+  size = pow2 region.bits, last = region.base + pow2 region.bits - 1 }.
+regions = [regionInfo Board.bootRegion "bram" "8 KiB boot ROM in block RAM" True,
+  regionInfo Board.statusRegion "status" "status register (UART and LEDs)" False,
+  regionInfo Board.ramRegion "sdram" "8 MiB SDR SDRAM" True].
+regionOf addr = case L.find (fn r -> addr >= r.base and addr <= r.last) regions of
+    O.Some r -> r
+  | O.None -> error "address {addr} is unmapped".
+isRam r = r.name == "sdram".
+baseOf r = r.base.
+# The word a data access uses in a region: its last word, away from code at the base.
+dataAddress r = r.last - 3.
+
+fabricRequest addr wr live = [("bus_addr",b32 addr),("bus_valid",b1 live),("bus_write",b1 wr),("bus_mask",H.bits 4 15),
+  ("bus_wdata",b32 0),("halted",b1 False),("trap_cause",H.bits 4 0),("ram_done",b1 False),("ram_data",b32 0),("boot_data",b32 0)].
+faults addr wr = val "fault" (peek Board.fabric (fabricRequest addr wr True) (reset Board.fabric)) == 1.
+ramRequest wr live = [("ram_req",b1 live),("bus_write",b1 wr),("bus_addr",b32 (baseOf Board.ramRegion)),("bus_wdata",b32 0),
+  ("bus_mask",H.bits 4 15),("dq_in",b32 0)].
+idleRam scale = setReg "state" Ram.idle (reset (Ram.circuit scale)).
+
+# Three back-to-back transactions; the latency must not depend on the previous one.
+transactionCycles scale r wr =
+  if isRam r then agreed "SDRAM latency" (requests (Ram.circuit scale) (ramRequest wr) "ram_done" 256 0 3 0 (idleRam scale) Nil)
+  else agreed "{r.name} latency" (requests Board.fabric (fabricRequest r.base wr) "ack" 64 0 3 0 (reset Board.fabric) Nil).
+readable r = not (faults r.base False).
+writable r = not (faults r.base True).
+readCycles scale r = if readable r then transactionCycles scale r False else 0.
+writeCycles scale r = if writable r then transactionCycles scale r True else 0.
+checkDecode r =
+  _ = check (readable r and not (faults r.last False)) "{r.name}: fabric does not decode its own range";
+  _ = check (faults (r.last + 1) False and (r.base == 0 or faults (r.base - 1) False)) "{r.name}: fabric decodes past its range";
+  Unit.
+
+# ---- SDRAM refresh ----------------------------------------------------------
+
+refreshPins outs = val "O_sdram_ras_n" outs == 0 and val "O_sdram_cas_n" outs == 0 and val "O_sdram_wen_n" outs == 1.
+# Index and state of the next cycle on which the idle controller decides to
+# refresh; the REFRESH command reaches the pins one cycle later.
+nextRefresh : _ -> (fuel : Int | measure fuel) -> Int -> _ -> _ -> (Int, _) .
+nextRefresh c fuel i prev st | fuel <= 0 = error "the SDRAM controller never refreshes".
+nextRefresh c fuel i prev st =
+  (st2,outs) = clock c (ramRequest False False) st;
+  if refreshPins outs then (i - 1, prev) else nextRefresh c (fuel - 1) (i + 1) st st2.
+# Extra latency of requests raised 0, 1, 2, ... cycles after a refresh decision,
+# until a request no longer waits.
+stalls : _ -> _ -> Int -> (fuel : Int | measure fuel) -> Int -> List Int -> List Int .
+stalls c decided base fuel delay acc | fuel <= 0 = error "refresh never ends".
+stalls c decided base fuel delay acc =
+  extra = agreed "refresh latency" (requests c (ramRequest False) "ram_done" 4096 delay 1 0 decided Nil) - base;
+  if extra <= 0 then L.reverse acc else stalls c decided base (fuel - 1) (delay + 1) (extra :: acc).
+refresh scale base =
+  c = Ram.circuit scale;
+  start = idleRam scale;
+  (_,decided) = nextRefresh c 100000 0 start start;
+  (s1,_) = clock c (ramRequest False False) decided;
+  (s2,_) = clock c (ramRequest False False) s1;
+  (interval,_) = nextRefresh c 100000 2 s2 s2;
+  waits = stalls c decided base 4096 0 Nil;
+  { interval = interval, stall = largest waits, busy = L.length waits }.
+
+# ---- Instruction timing -----------------------------------------------------
+
+# Registers x5 (rd), x10 (rs1) and x11 (rs2); rs1 holds the data address.
+rType f7 rs2 rs1 f3 rd op = f7 * pow2 25 + rs2 * pow2 20 + rs1 * pow2 15 + f3 * pow2 12 + rd * pow2 7 + op.
+iType imm rs1 f3 rd op = imm * pow2 20 + rs1 * pow2 15 + f3 * pow2 12 + rd * pow2 7 + op.
+uType imm rd op = imm * pow2 12 + rd * pow2 7 + op.
+reg f7 f3 = rType f7 11 10 f3 5 51.
+imm f3 value = iType value 10 f3 5 19.
+csr f3 = iType 2816 0 f3 5 115.
+branch f3 = rType 0 11 10 f3 8 99.
+load f3 = iType 0 10 f3 5 3.
+store f3 = rType 0 11 10 f3 0 35.
+amo f5 rs2 = rType (f5 * 4) rs2 10 2 5 47.
+# RVC formats; fields are given as placed. Registers a0/a0' (rs1), a1/a1'.
+cr f4 rd rs2 op = f4 * 4096 + rd * 128 + rs2 * 4 + op.
+ci f3 hi rd lo op = f3 * 8192 + hi * 4096 + rd * 128 + lo * 4 + op.
+cl f3 hi rs1 lo rd op = f3 * 8192 + hi * 1024 + rs1 * 128 + lo * 32 + rd * 4 + op.
+ca f2 = 35 * 1024 + 2 * 128 + f2 * 32 + 3 * 4 + 1.
+cb f3 hi lo = f3 * 8192 + hi * 1024 + 2 * 128 + lo * 4 + 1.
+cj f3 = f3 * 8192 + 4 * 4 + 1.
+css f3 rs2 = f3 * 8192 + rs2 * 4 + 2.
+
+ops32 = [("add",reg 0 0),("sub",reg 32 0),("sll",reg 0 1),("slt",reg 0 2),("sltu",reg 0 3),("xor",reg 0 4),
+  ("srl",reg 0 5),("sra",reg 32 5),("or",reg 0 6),("and",reg 0 7),("addi",imm 0 1),("slti",imm 2 1),("sltiu",imm 3 1),
+  ("xori",imm 4 1),("ori",imm 6 1),("andi",imm 7 1),("slli",imm 1 1),("srli",imm 5 1),("srai",imm 5 1025),
+  ("lui",uType 1 5 55),("auipc",uType 1 5 23),("fence",iType 255 0 0 0 15)].
+ops16 = [("c.addi4spn",cl 0 0 0 2 2 0),("c.nop",ci 0 0 0 0 1),("c.addi",ci 0 0 10 1 1),("c.li",ci 2 0 10 1 1),
+  ("c.addi16sp",ci 3 0 2 16 1),("c.lui",ci 3 0 10 1 1),("c.srli",cb 4 0 1),("c.srai",cb 4 1 1),("c.andi",cb 4 2 1),
+  ("c.sub",ca 0),("c.xor",ca 1),("c.or",ca 2),("c.and",ca 3),("c.slli",ci 0 0 10 1 2),("c.mv",cr 8 10 11 2),("c.add",cr 9 10 11 2)].
+
+# One instruction class: members share one stage profile. dataRegions names the
+# data regions the class may access (Nil: no data transaction).
+group name text members compressed dataRegions reserved = { name = name, text = text, members = members,
+  compressed = compressed, dataRegions = dataRegions, reserved = reserved }.
+# A held LR reservation on the data address, for the succeeding SC.W.
+reserve g addr st = if g.reserved then setReg "reserved" 1 (setReg "reservation" addr st) else st.
+groups = [
+  group "integer" "Register and immediate integer operations, LUI, AUIPC and FENCE" ops32 ops16 Nil False,
+  group "multiply" "MUL, MULH, MULHSU and MULHU" [("mul",reg 1 0),("mulh",reg 1 1),("mulhsu",reg 1 2),("mulhu",reg 1 3)] Nil Nil False,
+  group "counter_read" "Zicntr reads (csrr of cycle, cycleh, instret, instreth and the m* addresses)"
+    [("csrrs",csr 2),("csrrc",csr 3),("csrrsi",csr 6),("csrrci",csr 7)] Nil Nil False,
+  group "branch" "Conditional branches, taken or not taken" [("beq",branch 0),("bne",branch 1),("blt",branch 4),
+    ("bge",branch 5),("bltu",branch 6),("bgeu",branch 7)] [("c.beqz",cb 6 0 4),("c.bnez",cb 7 0 4)] Nil False,
+  group "jump" "JAL and JALR" [("jal",rType 0 8 0 0 1 111),("jalr",iType 0 10 0 1 103)]
+    [("c.j",cj 5),("c.jal",cj 1),("c.jr",cr 8 10 0 2),("c.jalr",cr 9 10 0 2)] Nil False,
+  group "divide" "DIV, DIVU, REM and REMU, for every operand" [("div",reg 1 4),("divu",reg 1 5),("rem",reg 1 6),("remu",reg 1 7)] Nil Nil False,
+  group "load" "LB, LH, LW, LBU and LHU" [("lb",load 0),("lh",load 1),("lw",load 2),("lbu",load 4),("lhu",load 5)]
+    [("c.lw",cl 2 0 2 0 3 0),("c.lwsp",ci 2 0 10 0 2)] ["bram","status","sdram"] False,
+  group "store" "SB, SH and SW" [("sb",store 0),("sh",store 1),("sw",store 2)] [("c.sw",cl 6 0 2 0 3 0),("c.swsp",css 6 10)]
+    ["status","sdram"] False,
+  group "load_reserved" "LR.W" [("lr.w",amo 2 0)] Nil ["bram","status","sdram"] False,
+  group "store_conditional" "SC.W that succeeds (a reservation on its address is held)" [("sc.w",amo 3 11)] Nil ["status","sdram"] True,
+  group "store_conditional_failed" "SC.W that fails; it makes no bus transaction" [("sc.w",amo 3 11)] Nil Nil False,
+  group "amo" "AMOSWAP, AMOADD, AMOXOR, AMOAND, AMOOR, AMOMIN, AMOMAX, AMOMINU and AMOMAXU (read, then write)"
+    [("amoswap.w",amo 1 11),("amoadd.w",amo 0 11),("amoxor.w",amo 4 11),("amoand.w",amo 12 11),("amoor.w",amo 8 11),
+     ("amomin.w",amo 16 11),("amomax.w",amo 20 11),("amominu.w",amo 24 11),("amomaxu.w",amo 28 11)] Nil ["status","sdram"] False].
+
+divisor = 7.
+
+# Inputs of the control circuit, from the execute, divide and expand outputs.
+coreInputs ack rdata ex dv xp =
+  [("ack",b1 ack),("fault",b1 False),("rdata",b32 rdata),("effective",b32 (val "addr" ex)),("alu_result",b32 (val "result" ex)),
+   ("div_done",b1 (val "done" dv == 1)),("div_result",b32 (val "result" dv)),("expanded",b32 (val "expanded" xp)),
+   ("next_pc",b32 (val "next_pc" ex)),("mask",H.bits 4 (val "mask" ex)),("amo_data",b32 (val "amo_data" ex)),
+   ("store_data",b32 (val "store_data" ex)),("load_data",b32 (val "load_data" ex))]
+  + List.map (fn n -> (n,b1 (val n ex == 1))) ["valid","atomic_op","lr","sc","store_op","load_op","divide_op","misaligned","write_rd"].
+blank = List.map (fn n -> (n,b32 0)) ["addr","result","done","expanded","next_pc","mask","amo_data","store_data","load_data",
+  "valid","atomic_op","lr","sc","store_op","load_op","divide_op","misaligned","write_rd"].
+# Counter values do not reach the control circuit, so execute sees them as zero.
+executeInputs a o = [("a",b32 a),("bdata",b32 divisor),("mcycle",b32 0),("mcycleh",b32 0),("minstret",b32 0),("minstreth",b32 0),
+  ("short_insn",b1 (val "short_insn" o == 1))] + List.map (fn n -> (n,b32 (val n o))) ["instruction","pc","memory_word"].
+executeKey o = List.map (fn n -> val n o) ["instruction","pc","memory_word","short_insn","halfword"].
+divideInputs a f start = [("start",b1 start),("a",b32 a),("b",b32 divisor),("funct",H.bits 3 f)].
+
+# Run the control, execute, expand and divide circuits until one instruction
+# retires. The bus acknowledges a transaction after latency addr write cycles
+# and reads memory addr. Returns one (stage, bus write) pair per clock.
+run : (Int -> Bool -> Int) -> (Int -> Int) -> Int -> (fuel : Int | measure fuel) -> Int -> _ -> _ -> _ -> List (Int, Bool) -> List (Int, Bool) .
+run latency memory a fuel k cst dst cache acc | fuel <= 0 = error "instruction did not retire".
+run latency memory a fuel k cst dst cache acc =
+  (key0,ex0,xp0) = cache;
+  dv = peek Dv.circuit (divideInputs a 0 False) dst;
+  o0 = peek F.circuit (coreInputs False 0 ex0 dv xp0) cst;
+  key = executeKey o0;
+  (ex,xp,o1) = if key == key0 then (ex0,xp0,o0) else
+    ex1 = peek E.circuit (executeInputs a o0) Nil;
+    xp1 = peek X.circuit [("halfword",H.bits 16 (val "halfword" o0))] Nil;
+    (ex1,xp1,peek F.circuit (coreInputs False 0 ex1 dv xp1) cst);
+  _ = check (val "halted" o1 == 0) "instruction trapped with cause {val "trap_cause" o1}";
+  busy = val "bus_valid" o1 == 1;
+  addr = val "bus_addr" o1;
+  write = val "bus_write" o1 == 1;
+  k1 = if busy then k + 1 else 0;
+  ack = busy and k1 >= latency addr write;
+  stage = val "stage" cst;
+  (cst2,o2) = clock F.circuit (coreInputs ack (memory addr) ex dv xp) cst;
+  (dst2,_) = clock Dv.circuit (divideInputs a (field 14 12 (val "instruction" o0)) (val "div_start" o2 == 1)) dst;
+  acc2 = (stage,write) :: acc;
+  if val "minstret" cst2 == 1 then L.reverse acc2
+  else run latency memory a (fuel - 1) (if ack then 0 else k1) cst2 dst2 (key,ex,xp) acc2.
+
+# Bus words holding an instruction at byte offset 0 or 2 of the word at base.
+image base offset insn addr =
+  if offset == 0 then (if addr == base then insn else 0)
+  else if addr == base then (insn % 65536) * 65536
+  else if addr == base + 4 then insn / 65536 else 0.
+execute latency g insn offset code data =
+  a = dataAddress data;
+  cst = reserve g a (setReg "ip" (code.base + offset) (reset F.circuit));
+  run latency (image code.base offset insn) a 4096 0 cst (reset Dv.circuit) (Nil,blank,blank) Nil.
+
+# Stage profile with a bus that acknowledges every transaction at once: one
+# clock per bus transaction, so each count is the clocks of a state or the
+# number of its transactions.
+profile g insn offset =
+  trace = execute (fn addr write -> 1) g insn offset (regionOf (baseOf Board.ramRegion)) (regionOf (baseOf Board.ramRegion));
+  count = fn p -> L.length (L.filter p trace);
+  at = fn s -> count (fn e -> case e of (st,_) -> st == s);
+  dataWith = fn w -> count (fn e -> case e of (st,wr) -> (st == F.dataState or st == F.modifyState) and wr == w);
+  [at F.fetchState + at F.crossState,at F.decodeState,at F.execState,dataWith False,dataWith True,at F.divideState,
+   at F.retireState,at F.trapState].
+optionValue o = case o of O.Some x -> x | O.None -> error "empty".
+nth i xs = optionValue (L.head (L.drop i xs)).
+
+forms = ["compressed","aligned_32","unaligned_32"].
+# Agreed profile of a class in each form (Nil when it has no member of that form).
+# Every member is profiled at offset 0; the first member also at offset 2.
+classProfile g =
+  wide = case g.members of Nil -> Nil | (_,w) :: _ -> [agreed2 g.name (List.map (fn m -> case m of (_,i) -> profile g i 0) g.members), profile g w 2];
+  narrow = case g.compressed of Nil -> Nil | (_,h) :: _ -> agreed2 g.name (List.map (fn m -> case m of (_,i) -> profile g i 0) g.compressed + [profile g h 2]) :: Nil;
+  case wide of
+      [aligned,unaligned] -> { compressed = narrow, aligned = aligned, unaligned = unaligned }
+    | _ -> error "{g.name}: no 32-bit member".
+agreed2 what ps = case ps of
+    Nil -> error "{what}: no profile"
+  | p :: rest -> if L.all (fn q -> q == p) rest then p else error "{what}: members disagree on their stage profile".
+
+# ---- Cycle model ------------------------------------------------------------
+
+# Profile entries: fetch transactions, decode, execute, data reads, data
+# writes, divide, retire and trap clocks.
+cycles p code dataRead dataWrite = nth 0 p * code + nth 1 p + nth 2 p + nth 3 p * dataRead + nth 4 p * dataWrite + nth 5 p + nth 6 p.
+
+model scale =
+  rs = List.map (fn r -> { info = r, read = readCycles scale r, write = writeCycles scale r }) regions;
+  _ = List.map checkDecode regions;
+  profiles = List.map (fn g -> (g,classProfile g)) groups;
+  all = L.concat (List.map (fn e -> case e of (_,cp) -> cp.aligned :: cp.unaligned :: cp.compressed) profiles);
+  component = fn i what -> agreed what (List.map (nth i) all);
+  ram = case L.find (fn r -> isRam r.info) rs of O.Some r -> r | O.None -> error "no SDRAM region";
+  { scale = scale, regions = rs, profiles = profiles, decode = component 1 "decode clocks", execute = component 2 "execute clocks",
+    retire = component 6 "retire clocks", trap = component 7 "trap clocks", refresh = refresh scale ram.read }.
+
+regionIn rs name = case L.find (fn r -> r.info.name == name) rs of O.Some r -> r | O.None -> error "no region {name}".
+dataRegionsIn rs g = List.map (regionIn rs) g.dataRegions.
+
+# Per-form cycles of a class for one code region and data region (data is the
+# code region when the class makes no data transaction).
+formCycles cp code data =
+  at = fn ps -> case ps of Nil -> 0 - 1 | p :: _ -> cycles p code.read data.read data.write;
+  [at cp.compressed,at (cp.aligned :: Nil),at (cp.unaligned :: Nil)].
+
+# Simulate one representative per class, form, code region and data region
+# with the region latencies, and compare with the cycle model.
+verifyClass rs g cp =
+  latency = fn addr write -> case L.find (fn r -> addr >= r.info.base and addr <= r.info.last) rs of
+      O.Some r -> (if write then r.write else r.read)
+    | O.None -> error "unmapped bus address {addr}";
+  reps = (case g.members of (_,w) :: _ -> [(w,0,0 - 1),(w,2,0 - 1)] | Nil -> Nil)
+       + (case g.compressed of (_,h) :: _ -> [(h,0,0),(h,2,0)] | Nil -> Nil);
+  datas = case dataRegionsIn rs g of Nil -> [regionIn rs "sdram"] | ds -> ds;
+  List.map (fn code -> List.map (fn data -> List.map (fn rep -> case rep of
+      (insn,offset,narrow) ->
+        p = if narrow == 0 then (case cp.compressed of p :: _ -> p | Nil -> error "no compressed profile")
+            else if offset == 0 then cp.aligned else cp.unaligned;
+        expected = cycles p code.read data.read data.write;
+        measured = L.length (execute latency g insn offset code.info data.info);
+        check (measured == expected) "{g.name} at offset {offset} from {code.info.name} with data in {data.info.name}: model {expected}, simulated {measured}") reps) datas) (L.filter (fn r -> r.info.code) rs).
+
+# ---- JSON -------------------------------------------------------------------
+# Values are rendered as text at a known depth d; obj and list indent by two spaces.
+
+lb = chr 123.
+rb = chr 125.
+quote s = "\"" + s + "\"".
+indent d = strJoin "" (L.repeat d "  ").
+bool b = if b then "true" else "false".
+maybe n = if n < 0 then "null" else str n.
+obj d kvs = lb + "\n" + strJoin ",\n" (List.map (fn p -> case p of (k,v) -> indent (d + 1) + quote k + ": " + v) kvs) + "\n" + indent d + rb.
+row kvs = lb + strJoin ", " (List.map (fn p -> case p of (k,v) -> quote k + ": " + v) kvs) + rb.
+list d xs = case xs of Nil -> "[]" | _ -> "[\n" + strJoin ",\n" (List.map (fn x -> indent (d + 1) + x) xs) + "\n" + indent d + "]".
+inline xs = "[" + strJoin ", " xs + "]".
+hex32 x = "0x" + strJoin "" (List.map (fn i -> chr (charAt "0123456789abcdef" (field (31 - 4 * i) (28 - 4 * i) x))) (L.range 0 7)).
+gcdGo : (fuel : Int | measure fuel) -> Int -> Int -> Int .
+gcdGo fuel a b | fuel <= 0 = a.
+gcdGo fuel a b = if b <= 0 then a else gcdGo (fuel - 1) b (a % b).
+gcd a b = gcdGo 64 a b.
+decimal6 num den =
+  micro = (num * 1000000 + den / 2) / den;
+  frac = str (micro % 1000000);
+  str (micro / 1000000) + "." + strJoin "" (L.repeat (6 - strlen frac) "0") + frac.
+
+boardModule scale = if scale == 1 then "system27.fpr" else "system.fpr".
+names xs = inline (List.map (fn m -> case m of (n,_) -> quote n) xs).
+
+regionJson d r = obj d [("name",quote r.info.name),("device",quote r.info.device),("base",str r.info.base),("base_hex",quote (hex32 r.info.base)),
+  ("size",str r.info.size),("last_hex",quote (hex32 r.info.last)),("read",bool (r.read > 0)),("write",bool (r.write > 0)),
+  ("execute",bool r.info.code),("read_cycles",maybe (if r.read > 0 then r.read else 0 - 1)),
+  ("write_cycles",maybe (if r.write > 0 then r.write else 0 - 1)),("refresh_stalls",bool (isRam r.info))].
+
+rowJson code data cs = row [("code",quote code),("data",data),("compressed",maybe (nth 0 cs)),("aligned_32",maybe (nth 1 cs)),("unaligned_32",maybe (nth 2 cs))].
+classRows rs g cp = L.concat (List.map (fn code -> case dataRegionsIn rs g of
+    Nil -> [rowJson code.info.name "null" (formCycles cp code code)]
+  | datas -> List.map (fn data -> rowJson code.info.name (quote data.info.name) (formCycles cp code data)) datas) (L.filter (fn r -> r.info.code) rs)).
+classJson d rs e = case e of
+  (g,cp) ->
+    p = cp.aligned;
+    obj d [("name",quote g.name),("description",quote g.text),("mnemonics",names g.members),("compressed_mnemonics",names g.compressed),
+      ("data_reads",str (nth 3 p)),("data_writes",str (nth 4 p)),("divide_cycles",str (nth 5 p)),
+      ("data_regions",inline (List.map quote g.dataRegions)),("cycles",list (d + 1) (classRows rs g cp))].
+
+fetchOf profiles form = agreed "{form} fetch transactions" (L.concat (List.map (fn e -> case e of (_,cp) ->
+  (if form == "compressed" then List.map (nth 0) cp.compressed else if form == "aligned_32" then [nth 0 cp.aligned] else [nth 0 cp.unaligned])) profiles)).
+divideOf profiles = largest (List.map (fn e -> case e of (_,cp) -> nth 5 cp.aligned) profiles).
+
+verifyAll : _ -> (ps : List _ | measure ps) -> Unit .
+verifyAll rs ps = case ps of
+    Nil -> Unit
+  | (g,cp) :: rest -> _ = verifyClass rs g cp; verifyAll rs rest.
+
+manifest m =
+  hz = Board.clockHz m.scale;
+  g = gcd 1000000000 hz;
+  rs = m.regions;
+  profiles = m.profiles;
+  ram = regionIn rs "sdram";
+  rf = m.refresh;
+  _ = check (rf.stall == rf.busy and rf.stall + ram.read < rf.interval) "refresh: one stall per refresh no longer holds";
+  _ = check (m.trap == 0) "an instruction trapped";
+  _ = verifyAll rs profiles;
+  obj 0 [
+    ("schema_version",str schemaVersion),
+    ("generated_by",quote "boards/tangnano20k/rv32imac/timing.fpr"),
+    ("target",obj 1 [("isa",quote "rv32imac_zicntr"),("core",quote "components/rv32imac"),("board",quote "tangnano20k"),
+      ("board_module",quote ("boards/tangnano20k/rv32imac/" + boardModule m.scale)),("scale",str m.scale),("clock_hz",str hz),
+      ("cycle_period_ns",decimal6 1000000000 hz),("cycle_period_ns_fraction",inline [str (1000000000 / g),str (hz / g)])]),
+    ("architecture",obj 1 [("pipelined",bool False),("cache",bool False),("branch_predictor",bool False),
+      ("timing_anomalies",bool False),("cycle_counter",quote "mcycle"),("retired_counter",quote "minstret"),
+      ("outstanding_bus_requests",str 1),("bus_masters",str 1),("interrupts",bool False)]),
+    ("memory_regions",list 1 (List.map (regionJson 2) rs)),
+    ("cycle_model",obj 1 [
+      ("formula",quote "fetch_transactions[form] * code.read_cycles + decode + execute + data_reads * data.read_cycles + data_writes * data.write_cycles + divide_cycles + retire"),
+      ("forms",obj 2 [("compressed",quote "16-bit RVC instruction at any halfword address"),
+        ("aligned_32",quote "32-bit instruction at pc % 4 == 0"),
+        ("unaligned_32",quote "32-bit instruction at pc % 4 == 2; its upper half takes a second fetch transaction")]),
+      ("fetch_transactions",obj 2 (List.map (fn f -> (f,str (fetchOf profiles f))) forms)),
+      ("transaction_cycles",quote "read_cycles and write_cycles count clocks from the first clock of a bus request to its acknowledgement, inclusive; the core issues one request at a time"),
+      ("mcycle_delta",quote "csrr reads mcycle in its execute clock, so two reads differ by the cycles of every instruction after the first read, the second read included"),
+      ("decode",str m.decode),("execute",str m.execute),("retire",str m.retire),("divide_cycles",str (divideOf profiles)),
+      ("independent_of",inline (List.map quote ["operand values","branch outcome","previous instructions"]))]),
+    ("instruction_classes",list 1 (List.map (classJson 2 rs) profiles)),
+    ("dynamic_stalls",obj 1 [("sdram_refresh",obj 2 [
+      ("regions",inline [quote "sdram"]),
+      ("interval_cycles",str rf.interval),
+      ("max_stall_cycles",str rf.stall),
+      ("stalls_per_refresh",str 1),
+      ("refreshes_in_window",quote "ceil((N + max_stall_cycles - 1) / interval_cycles) for any window of N consecutive cycles"),
+      ("window_stall_bound",quote "min(sdram_transactions, refreshes_in_window(N)) * max_stall_cycles"),
+      ("wcet_bound",quote "least T with T = C + window_stall_bound(T), iterating from T = C, where C sums the cycle_model counts")])])].
+
+emit scale = print (manifest (model scale)).
+main = emit 2.

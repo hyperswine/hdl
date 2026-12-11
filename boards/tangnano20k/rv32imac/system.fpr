@@ -8,11 +8,18 @@ Serial = use "report".
 File = use "std/file".
 L = use "std/list".
 
+# Address map. A device decodes the address bits above `bits` against its base,
+# so it spans 2^bits bytes. timing.fpr reads the same records.
+bootRegion = { base = 0, bits = 13 }.
+statusRegion = { base = 268435456, bits = 2 }.
+ramRegion = { base = 2147483648, bits = 23 }.
+decodes region addr = S.is (H.slice 31 region.bits addr) (region.base / BITSHIFTL 1 region.bits).
+
 fabric =
   addr = H.input32 "bus_addr";
-  boot = S.is (H.slice 31 13 addr) 0;
-  ram = S.is (H.slice 31 23 addr) 256;
-  statusPort = S.is (H.slice 31 2 addr) 67108864;
+  boot = decodes bootRegion addr;
+  ram = decodes ramRegion addr;
+  statusPort = decodes statusRegion addr;
   localAck = H.register "local_ack" 1 0;
   status = H.register "status_byte" 8 0;
   valid = H.inputBool "bus_valid";
@@ -41,9 +48,15 @@ system scale words =
     T.graphInstance "rv_report" "serial" (Serial.circuit scale) [("tx",T.ref "uart_tx"),("code",T.ref "code")],
     T.syncRom "boot_rom" 11 32 words "clk" (T.select "bus_addr" 12 2) "boot_data"].
 
-# PLL produces the selected core clock and a 225-degree shifted memory clock.
-pll scale = T.instanceOf "rPLL" "clocks" [("FCLKIN","\"27\""),("IDIV_SEL","8"),("FBDIV_SEL",str (9 * scale - 1)),
-  ("ODIV_SEL",str (32 / scale)),("PSDA_SEL","\"1010\""),("DUTYDA_SEL","\"1000\""),("DEVICE","\"GW2AR-18C\"")]
+# PLL produces the selected core clock and a 225-degree shifted memory clock:
+# the 27 MHz oscillator times (FBDIV_SEL + 1) / (IDIV_SEL + 1), which is 27 MHz x scale.
+oscillatorMHz = 27.
+pllIdiv = 8.
+pllFbdiv scale = 9 * scale - 1.
+pllOdiv scale = 32 / scale.
+clockHz scale = oscillatorMHz * 1000000 * (pllFbdiv scale + 1) / (pllIdiv + 1).
+pll scale = T.instanceOf "rPLL" "clocks" [("FCLKIN","\"" + str oscillatorMHz + "\""),("IDIV_SEL",str pllIdiv),("FBDIV_SEL",str (pllFbdiv scale)),
+  ("ODIV_SEL",str (pllOdiv scale)),("PSDA_SEL","\"1010\""),("DUTYDA_SEL","\"1000\""),("DEVICE","\"GW2AR-18C\"")]
   ([("CLKIN",T.ref "clk_27m"),("CLKOUT",T.ref "clk"),("CLKOUTP",T.ref "O_sdram_clk"),("LOCK",T.ref "locked")]
     + List.map (fn n -> (n,"1'0")) ["RESET","RESET_P","CLKFB"]
     + List.map (fn n -> (n,"6'0")) ["FBDSEL","IDSEL","ODSEL"]

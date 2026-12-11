@@ -1,0 +1,2 @@
+Timing = use "timing".
+main = Timing.emit 1.

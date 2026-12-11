@@ -1,5 +1,6 @@
 #!/bin/sh
 # Run from any directory. "sim" runs the CPU with a wait-state memory model.
+# "manifest" writes the WCET timing manifest for the selected clock to wcet.json.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -18,6 +19,11 @@ if [ -n "${OSS_CAD_SUITE:-}" ]; then
 fi
 fpr=${FPR:-fpr}
 yosys=${YOSYS:-yosys}
+if [ "${1:-}" = manifest ]; then
+    "$fpr" run "$here/timing$mhz.fpr" > wcet.json
+    echo "wrote $out/wcet.json"
+    exit
+fi
 riscv64-unknown-elf-as -march=rv32imac -mabi=ilp32 "${BOOT_ASM:-$root/tests/rv32imac/boot.S}" -o boot.o
 riscv64-unknown-elf-ld -m elf32lriscv -Ttext=0 -e _start boot.o -o boot.elf
 riscv64-unknown-elf-objcopy -O binary boot.elf boot.bin
