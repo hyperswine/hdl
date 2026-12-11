@@ -4,5 +4,6 @@ build/
 *.vcd
 *.fs
 *.json
+!boards/tangnano20k/rv32imac/wcet/*.json
 .DS_Store
 __pycache__/
