@@ -19,7 +19,7 @@ inputs = [("clk",1),("rst",1),("ack",1),("fault",1),("rdata",32)].
 outputs = [("bus_valid",1),("bus_write",1),("bus_addr",32),("bus_wdata",32),("bus_mask",4),("halted",1),("trap_cause",4),("pc",32)].
 
 shell =
-  wires = [("instruction",32),("expanded",32),("memory_word",32),("effective",32),("next_pc",32),("alu_result",32),("a",32),("bdata",32),("wb",32),("load_data",32),("amo_data",32),("store_data",32),("div_result",32),("halfword",16),("mask",4)]
+  wires = [("instruction",32),("expanded",32),("memory_word",32),("effective",32),("next_pc",32),("alu_result",32),("a",32),("bdata",32),("wb",32),("load_data",32),("amo_data",32),("store_data",32),("div_result",32),("halfword",16),("mask",4),("mcycle",32),("mcycleh",32),("minstret",32),("minstreth",32)]
           + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op","div_start","div_done","write_rd","rf_write"];
   field = T.select "instruction";
   T.moduleText "rv32imac" inputs outputs Nil wires [
