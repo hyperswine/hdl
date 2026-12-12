@@ -2,6 +2,9 @@
 # SYSTEM instructions with funct3 != 0 are read-only Zicntr reads: CSRRS/CSRRC
 # with rs1 = x0 and CSRRSI/CSRRCI with uimm = 0, on mcycle/mcycleh/minstret/
 # minstreth and their user aliases. Every other CSR access is illegal.
+# With `machine` the CSR file (machine.fpr) decides which accesses are legal and
+# supplies the old value, MRET and WFI are legal, and FENCE.I is a no-op: the
+# core has no instruction cache or prefetch.
 H = use "../../hdl".
 S = use "signals".
 M = use "multiply".
@@ -27,17 +30,14 @@ jalrCode = 103.
 jalCode = 111.
 systemCode = 115.
 
-circuit =
+circuit = circuitWith False.
+circuitWith machine =
   i = H.input32 "instruction";
   pc = H.input32 "pc";
   short = H.inputBool "short_insn";
   a = H.input32 "a";
   rt = H.input32 "bdata";
   old = H.input32 "memory_word";
-  cycLo = H.input32 "mcycle";
-  cycHi = H.input32 "mcycleh";
-  retLo = H.input32 "minstret";
-  retHi = H.input32 "minstreth";
   op = s 6 0 i;
   f = s 14 12 i;
   f7 = s 31 25 i;
@@ -63,8 +63,19 @@ circuit =
   csrRs1 = s 19 15 i;
   csrKnown = S.anyOf csrAddr [2816,3072,2944,3200,2818,3074,2946,3202];
   csrRead = S.anyOf f [2,3,6,7];
-  csrValid = both csrKnown (both csrRead (is csrRs1 0));
-  csrValue = S.decode csrAddr [(2816,cycLo),(3072,cycLo),(2944,cycHi),(3200,cycHi),(2818,retLo),(3074,retLo),(2946,retHi),(3202,retHi)] S.zero;
+  zicntr = fn _ ->
+    cycLo = H.input32 "mcycle";
+    cycHi = H.input32 "mcycleh";
+    retLo = H.input32 "minstret";
+    retHi = H.input32 "minstreth";
+    S.decode csrAddr [(2816,cycLo),(3072,cycLo),(2944,cycHi),(3200,cycHi),(2818,retLo),(3074,retLo),(2946,retHi),(3202,retHi)] S.zero;
+  csrValue = if machine then H.input32 "csr_old" else zicntr Unit;
+  mret = is i 807403635;
+  wfi = is i 273678451;
+  csrValid = if machine then both (S.anyOf f [1,2,3,5,6,7]) (H.inputBool "csr_valid")
+    else both csrKnown (both csrRead (is csrRs1 0));
+  systemOK = if machine then either csrValid (either mret wfi) else both (S.inv (is f 0)) csrValid;
+  returns = if machine then [(mret,H.input32 "mepc")] else Nil;
   alu = S.decode f [
     (0,mux (both opreg (b 30 i)) (H.sub a rhs) (H.add a rhs)), (1,H.shl a shift),
     (2,H.zext 32 (S.signedLess a rhs)), (3,H.zext 32 (H.ult a rhs)),
@@ -72,8 +83,8 @@ circuit =
   less = mux (b 1 f) (H.ult a rt) (S.signedLess a rt);
   branch = H.xorGate (b 0 f) (mux (b 2 f) less (H.eq a rt));
   sequential = H.add pc (mux short (H.const32 2) (H.const32 4));
-  target = S.choose [(is op jalCode,H.add pc ji),(is op jalrCode,H.bitAnd (H.add a ii) (H.const32 4294967294)),
-    (both (is op branchCode) branch,H.add pc bi)] sequential;
+  target = S.choose (returns + [(is op jalCode,H.add pc ji),(is op jalrCode,H.bitAnd (H.add a ii) (H.const32 4294967294)),
+    (both (is op branchCode) branch,H.add pc bi)]) sequential;
   result = S.choose [(is op luiCode,ui),(is op auipcCode,H.add pc ui),(S.anyOf op [jalrCode,jalCode],sequential),
     (mext,M.product a rt f),(is op systemCode,csrValue)] alu;
   regOK = either (S.anyOf f7 [0,1]) (both (is f7 32) (S.anyOf f [0,5]));
@@ -82,7 +93,7 @@ circuit =
                                       (both (is amo 2) (is (s 24 20 i) 0)));
   valid = S.decode op [(luiCode,H.constBool True),(auipcCode,H.constBool True),(jalCode,H.constBool True),
     (jalrCode,is f 0),(branchCode,S.anyOf f [0,1,4,5,6,7]),(immCode,immOK),(regCode,regOK),
-    (loadCode,S.anyOf f [0,1,2,4,5]),(storeCode,S.anyOf f [0,1,2]),(atomicCode,atomicOK),(fenceCode,is f 0),(systemCode,both (S.inv (is f 0)) csrValid)] (H.constBool False);
+    (loadCode,S.anyOf f [0,1,2,4,5]),(storeCode,S.anyOf f [0,1,2]),(atomicCode,atomicOK),(fenceCode,if machine then S.anyOf f [0,1] else is f 0),(systemCode,systemOK)] (H.constBool False);
   address = mux atomic a (H.add a (mux memStore si ii));
   lane = s 1 0 address;
   byteShift = H.zext 32 (H.concat lane (c 3 0));

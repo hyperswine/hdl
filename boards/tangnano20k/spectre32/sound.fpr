@@ -1,0 +1,66 @@
+# I2S output to the MAX98357A amplifier with a 512-sample queue, 0x10003000.
+#
+#   0x00  SAMPLE  queue one stereo sample: left in bits 15:0, right in 31:16
+#   0x04  STATUS  bits 9:0 samples queued, bit 16 no room, bit 17 the queue ran
+#                 dry while playing (write 1 to clear)
+#   0x08  CTRL    bit 0 play and enable the amplifier, bits 15:8 half a bit clock
+#                 in clocks less one, bits 25:16 interrupt while fewer are queued
+#   0x0c  ID      0x49325331 "I2S1"
+#
+# A frame is 32 bit clocks, so the sample rate is clock / (64 * (half + 1)).
+# An empty queue plays silence. One block RAM port serves both sides: a store
+# has it in its own clock, and the player reads in another.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+Io = use "io".
+both = S.both.
+mux = H.mux.
+c = H.constBits.
+
+circuit =
+  io = Io.request 12 Nil;
+  play = H.register "play" 1 0;
+  half = H.register "half" 8 17;
+  low = H.register "low_mark" 10 0;
+  dry = H.register "underrun" 1 0;
+  head = H.register "head" 10 0;
+  tail = H.register "tail" 10 0;
+  next = H.register "next_sample" 32 0;
+  fetching = H.register "fetching" 1 0;
+  have = H.register "have" 1 0;
+  count = H.register "half_count" 8 0;
+  bclk = H.register "bclk" 1 0;
+  slot = H.register "slot" 5 0;
+  shift = H.register "shift" 32 0;
+  ws = H.register "ws" 1 0;
+  data = H.register "data" 1 0;
+  level = H.sub tail.current head.current;
+  full = H.bit 9 level;
+  push = both (io.write 0) (S.inv full);
+  empty = S.is level 0;
+  fetch = both (S.inv have.current) (both (S.inv fetching.current) (both (S.inv empty) (S.inv push)));
+  edge = both play.current (S.is count.current 0);
+  fall = both edge bclk.current;
+  frame = both fall (S.is slot.current 31);
+  # The word select changes one bit clock before the first bit of its channel.
+  word = both (H.ult (c 5 13) slot.current) (H.ult slot.current (c 5 30));
+  swapped = H.concat (H.slice 15 0 next.current) (H.slice 31 16 next.current);
+  control = io.write 8;
+  up = fn r -> H.add r.current (c 10 1);
+  H.elaborateSeq [
+    Io.written play control (H.bit 0 io.data),Io.written half control (H.slice 15 8 io.data),Io.written low control (H.slice 25 16 io.data),
+    dry.bindNext (S.choose [(both frame (S.inv have.current),H.constBool True),(both (io.write 4) (H.bit 17 io.data),H.constBool False)] dry.current),
+    tail.bindNext (mux push (up tail) tail.current),head.bindNext (mux fetch (up head) head.current),
+    fetching.bindNext fetch,
+    next.bindNext (mux fetching.current (H.input32 "queue_data") next.current),
+    have.bindNext (S.choose [(fetching.current,H.constBool True),(frame,H.constBool False)] have.current),
+    count.bindNext (mux (S.either edge (S.inv play.current)) half.current (H.sub count.current (c 8 1))),
+    bclk.bindNext (both play.current (mux edge (S.inv bclk.current) bclk.current)),
+    slot.bindNext (S.choose [(S.inv play.current,c 5 31),(fall,H.add slot.current (c 5 1))] slot.current),
+    shift.bindNext (S.choose [(frame,mux have.current swapped (c 32 0)),(fall,H.concat (H.slice 30 0 shift.current) (c 1 0))] shift.current),
+    ws.bindNext (both play.current (mux fall word ws.current)),
+    data.bindNext (both play.current (mux fall (mux frame (both have.current (H.bit 31 swapped)) (H.bit 30 shift.current)) data.current))] (
+    io.answer [(4,S.pack [dry.current,full,c 6 0,level]),(8,S.pack [low.current,half.current,c 7 0,play.current]),(12,H.const32 1228034865)] [0,4,8]
+    + [("queue_addr",mux push (H.trunc 9 tail.current) (H.trunc 9 head.current)),("queue_write",mux push (c 4 15) (c 4 0)),("queue_in",io.data),
+       ("i2s_bclk",bclk.current),("i2s_ws",ws.current),("i2s_data",data.current),("amp_enable",play.current),
+       ("line_sound",both play.current (H.ult level low.current))]).

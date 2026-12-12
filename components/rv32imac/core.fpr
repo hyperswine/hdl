@@ -6,6 +6,7 @@ C = use "compressed".
 E = use "execute".
 D = use "divide".
 F = use "control".
+Mc = use "machine".
 Mem = use "../memory".
 T = use "../../src/structural".
 
@@ -13,21 +14,31 @@ file =
   rf = Mem.regFile2R1W "x" 32 32 True (H.inputBool "we") (H.inputBits "rd" 5) (H.input32 "wd") (H.inputBits "rs1" 5) (H.inputBits "rs2" 5);
   H.elaborateSeq rf.regs [("a",rf.rdata1),("bdata",rf.rdata2)].
 emit name graph = case H.emitRtlil name graph of Ok il -> il | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).
-modules emitModule = strJoin "\n" [emitModule "rv_expand" C.circuit,emitModule "rv_execute" E.circuit,emitModule "rv_divide" D.circuit,emitModule "rv_control" F.circuit,emitModule "rv_registers" file,shell].
+# `machine` adds machine-mode traps, CSRs and interrupts; without it a trap stops the core.
+modules = modulesWith False.
+modulesWith machine emitModule = strJoin "\n" ([emitModule "rv_expand" C.circuit,emitModule "rv_execute" (E.circuitWith machine),emitModule "rv_divide" D.circuit,emitModule "rv_control" (F.circuitWith machine),emitModule "rv_registers" file]
+  + (if machine then [emitModule "rv_machine" Mc.circuit] else Nil) + [shellWith machine]).
 
 inputs = [("clk",1),("rst",1),("ack",1),("fault",1),("rdata",32)].
 outputs = [("bus_valid",1),("bus_write",1),("bus_addr",32),("bus_wdata",32),("bus_mask",4),("halted",1),("trap_cause",4),("pc",32)].
 
-shell =
-  wires = [("instruction",32),("expanded",32),("memory_word",32),("effective",32),("next_pc",32),("alu_result",32),("a",32),("bdata",32),("wb",32),("load_data",32),("amo_data",32),("store_data",32),("div_result",32),("halfword",16),("mask",4),("mcycle",32),("mcycleh",32),("minstret",32),("minstreth",32)]
+interruptInputs = [("irq_external",1),("irq_timer",1),("irq_software",1)].
+inputsWith machine = if machine then inputs + interruptInputs else inputs.
+# bus_fetch marks instruction fetches, so that devices can refuse them.
+outputsWith machine = if machine then outputs + [("bus_fetch",1)] else outputs.
+shellWith machine =
+  counterWires = [("mcycle",32),("mcycleh",32),("minstret",32),("minstreth",32)];
+  trapWires = [("csr_old",32),("mepc",32),("trap_vector",32),("trap_value",32),("irq_cause",4)]
+    + List.map (fn n -> (n,1)) ["exec","retire","trap_enter","trap_interrupt","csr_valid","irq_take","irq_wake"];
+  wires = [("instruction",32),("expanded",32),("memory_word",32),("effective",32),("next_pc",32),("alu_result",32),("a",32),("bdata",32),("wb",32),("load_data",32),("amo_data",32),("store_data",32),("div_result",32),("halfword",16),("mask",4)] + (if machine then trapWires else counterWires)
           + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op","div_start","div_done","write_rd","rf_write"];
   field = T.select "instruction";
-  T.moduleText "rv32imac" inputs outputs Nil wires [
+  T.moduleText "rv32imac" (inputsWith machine) (outputsWith machine) Nil wires ([
     T.graphInstance "rv_expand" "expand" C.circuit Nil,
     T.graphInstance "rv_registers" "regs" file [("we",T.ref "rf_write"),("wd",T.ref "wb"),("rd",field 11 7),("rs1",field 19 15),("rs2",field 24 20)],
     T.graphInstance "rv_divide" "divide" D.circuit [("start",T.ref "div_start"),("funct",field 14 12),("b",T.ref "bdata"),("done",T.ref "div_done"),("result",T.ref "div_result")],
-    T.graphInstance "rv_execute" "execute" E.circuit [("result",T.ref "alu_result"),("addr",T.ref "effective")],
-    T.graphInstance "rv_control" "control" F.circuit Nil
-  ].
+    T.graphInstance "rv_execute" "execute" (E.circuitWith machine) [("result",T.ref "alu_result"),("addr",T.ref "effective")],
+    T.graphInstance "rv_control" "control" (F.circuitWith machine) Nil
+  ] + (if machine then [T.graphInstance "rv_machine" "machine" Mc.circuit Nil] else Nil)).
 
 main = print (modules emit).

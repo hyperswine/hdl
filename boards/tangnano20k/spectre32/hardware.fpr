@@ -1,0 +1,4 @@
+# The machine-mode core with Gowin multiplier cells, for synthesis.
+Core = use "../../../components/rv32imac/core".
+Hw = use "../rv32imac/hardware".
+main = print (Core.modulesWith True Hw.emit).

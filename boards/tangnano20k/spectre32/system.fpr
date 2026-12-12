@@ -1,0 +1,83 @@
+# Spectre-32: the RV32IMAC core with machine mode and every device the Tang Nano
+# 20K brings out to a pin, except video and the SPI flash. README.md has the map.
+#
+#   fpr run system.fpr > board.il      (54 MHz; boot.bin in the current directory)
+H = use "../../../hdl".
+T = use "../../../src/structural".
+I = use "../../../src/rtlil".
+File = use "std/file".
+L = use "std/list".
+O = use "std/option".
+Core = use "../../../components/rv32imac/core".
+Plain = use "../rv32imac/system".
+Ram = use "../rv32imac/sdram".
+Fabric = use "fabric".
+Supervisor = use "supervisor".
+Plic = use "plic".
+Serial = use "serial".
+Spi = use "spi".
+Pins = use "pins".
+Sound = use "sound".
+
+# The UART starts at 868 clocks per bit, as on the other Spectre boards, so their
+# upload and console tools need only the clock rate. A program can change it.
+clocksPerBit = 868.
+
+# Module, instance (which is also its name in fabric.blocks), circuit.
+devices scale = [("sp_supervisor","supervisor",Supervisor.circuit),("sp_plic","plic",Plic.circuit),
+  ("sp_uart","uart",Serial.circuit clocksPerBit),("sp_spi","spi",Spi.circuit),
+  ("sp_pins","pins",Pins.circuit (27 * scale)),("sp_sound","sound",Sound.circuit)].
+
+padInputs = [("btn_s1",1),("btn_s2",1),("uart_rx",1),("sd_miso",1),("gpio_in",11)].
+padOutputs = [("uart_tx",1),("sd_clk",1),("sd_mosi",1),("sd_cs_n",1),("led_n",6),("rgb",1),("gpio_out",11),("gpio_enable",11),
+  ("i2s_bclk",1),("i2s_ws",1),("i2s_data",1),("amp_enable",1)].
+
+names ports = List.map (fn pair -> case pair of (n,_) -> n) ports.
+system scale words =
+  blocks = names Fabric.blocks;
+  wires = [("cpu_rst",1),("ack",1),("fault",1),("rdata",32),("boot_data",32),("fast_data",32),("fast_addr",14),("fast_write",4),("ram_req",1),("ram_data",32),("ram_done",1),
+      ("io_addr",32),("io_wdata",32),("io_mask",4),("io_write",1),("break",1),("queue_addr",9),("queue_write",4),("queue_in",32),("queue_data",32)]
+    + Core.outputsWith True + Core.interruptInputs
+    + List.map (fn n -> ("line_" + n,1)) ["uart","pins","sound"]
+    + List.map (fn n -> ("select_" + n,1)) blocks
+    + List.map (fn n -> (n + "_rdata",32)) blocks + List.map (fn n -> (n + "_fault",1)) blocks;
+  restarted = ("rst",T.ref "cpu_rst");
+  device = fn d -> case d of (kind,name,graph) ->
+    T.graphInstance kind name graph ([("select",T.ref ("select_" + name)),("io_rdata",T.ref (name + "_rdata")),("io_fault",T.ref (name + "_fault"))]
+      + (if name == "supervisor" then Nil else [restarted]));
+  cpuPorts = L.filter (fn n -> n != "rst") (names (Core.inputsWith True + Core.outputsWith True));
+  T.moduleText "system" ([("clk",1),("rst",1),("dq_in",32)] + padInputs) (padOutputs + Plain.sdramPorts + Plain.split) Nil wires (
+    [T.instanceOf "rv32imac" "cpu" Nil (T.pins cpuPorts + [restarted]),
+     T.graphInstance "sp_fabric" "bus" Fabric.circuit [restarted],
+     T.graphInstance "sdram" "memory" (Ram.circuit scale) Nil,
+     T.syncRom "boot_rom" 11 32 words "clk" (T.select "bus_addr" 12 2) "boot_data",
+     T.syncRam "fast_ram" 14 32 "clk" "fast_addr" "bus_wdata" "fast_write" "fast_data",
+     T.syncRam "sound_queue" 9 32 "clk" "queue_addr" "queue_in" "queue_write" "queue_data"]
+    + List.map device (devices scale)).
+
+# microSD in SPI mode: CMD carries MOSI, DAT0 MISO and DAT3 the card select.
+top scale =
+  direct = ["btn_s1","btn_s2","uart_rx","uart_tx","led_n","rgb","i2s_bclk","i2s_ws","i2s_data","amp_enable"];
+  socPorts = names (padInputs + padOutputs + Plain.sdramPorts + Plain.split) + ["clk","dq_in"];
+  renamed = [("sd_mosi","sd_cmd"),("sd_miso","sd_dat0"),("sd_cs_n","sd_dat3")];
+  padOf = fn n -> case L.find (fn pair -> case pair of (key,_) -> key == n) renamed of
+      O.Some (_,pad) -> pad
+    | O.None -> n;
+  pin = fn k -> I.cell "tribuf" (T.ref "gpio_buffer_{k}") [I.param "WIDTH" "1"]
+    [I.pin "A" (T.select "gpio_out" k k),I.pin "EN" (T.select "gpio_enable" k k),I.pin "Y" (T.select "gpio" k k)];
+  T.moduleText "top" [("clk_27m",1),("btn_s1",1),("btn_s2",1),("uart_rx",1),("sd_dat0",1)]
+    ([("uart_tx",1),("sd_clk",1),("sd_cmd",1),("sd_dat1",1),("sd_dat2",1),("sd_dat3",1),("led_n",6),("rgb",1),("i2s_bclk",1),("i2s_ws",1),("i2s_data",1),("amp_enable",1)]
+      + Plain.sdramPorts + [("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
+    [("IO_sdram_dq",32),("gpio",11)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32),("gpio_in",11),("gpio_out",11),("gpio_enable",11)] + Plain.split)
+    ([Plain.pll scale,Plain.resetPipe,T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
+      I.connect (T.ref "gpio_in") (T.ref "gpio"),I.connect (T.ref "O_sdram_cke") "1'1",I.connect (T.ref "O_sdram_cs_n") "1'0",
+      I.connect (T.ref "sd_dat1") "1'1",I.connect (T.ref "sd_dat2") "1'1",
+      T.instanceOf "system" "soc" Nil (List.map (fn n -> (n,T.ref (padOf n))) socPorts + [("rst",T.select "reset_pipe" 2 2)])]
+     + List.map pin (L.range 0 10)).
+
+emitBoard scale = case File.readBytes "boot.bin" of
+    Err msg -> error msg
+  | Ok bytes -> print (strJoin "\n" ([Core.emit "sp_fabric" Fabric.circuit,Core.emit "sdram" (Ram.circuit scale)]
+      + List.map (fn d -> case d of (kind,_,graph) -> Core.emit kind graph) (devices scale)
+      + [system scale (List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),top scale])).
+main = emitBoard 2.

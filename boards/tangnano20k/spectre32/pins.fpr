@@ -1,0 +1,75 @@
+# LEDs, button S2, the WS2812 LED, eleven header pins and two PWM channels, 0x10002000.
+#
+#   0x00  LED          bits 5:0, 1 lights it
+#   0x04  BUTTON       bit 0 is S2 (S1 restarts the board)
+#   0x08  IN           header pins as read, whatever drives them
+#   0x0c  OUT          0x10  ENABLE, 1 drives the pin; every pin starts as an input
+#   0x14  PWM_PINS     bits 10:0 take channel 0 instead of OUT, bits 26:16 channel 1
+#   0x18  PWM_PERIOD   clocks per frame less one, both channels (24 bits)
+#   0x1c  PWM0_WIDTH   0x20  PWM1_WIDTH   high clocks; taken at the next frame
+#   0x24  RGB          write 0xRRGGBB to the WS2812; bit 0 reads 1 while busy
+#   0x28  CHANGE_MASK  0x2c  CHANGED: a masked pin (bits 10:0) or S2 (bit 11)
+#                      changed; write 1 to clear. Any bit set interrupts.
+#   0x30  ID           0x50494e31 "PIN1"
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+Io = use "io".
+both = S.both.
+mux = H.mux.
+c = H.constBits.
+count = 11.
+
+circuit mhz =
+  io = Io.request 12 Nil;
+  reg = fn name width -> H.register name width 0;
+  store = fn r n -> Io.written r (io.write n) (H.trunc (H.sigWidth r.current) io.data);
+  led = reg "led" 6;
+  out = reg "out" count;
+  enable = reg "enable" count;
+  select = reg "pwm_pins" 27;
+  period = reg "period" 24;
+  width0 = reg "width0" 24;
+  width1 = reg "width1" 24;
+  live0 = reg "live0" 24;
+  live1 = reg "live1" 24;
+  tick = reg "pwm_tick" 24;
+  mask = reg "change_mask" (count + 1);
+  changed = reg "changed" (count + 1);
+  before = reg "before" (count + 1);
+  sense = H.synchronise H.defaultDomain "pins" (H.concat (H.inputBool "btn_s2") (H.inputBits "gpio_in" count));
+  frame = H.eq tick.current period.current;
+  wave = fn live -> H.ult tick.current live.current;
+  spread = fn bit -> mux bit (c count 2047) (c count 0);
+  pwm0 = H.slice 10 0 select.current;
+  pwm1 = H.slice 26 16 select.current;
+  driven = H.bitOr (H.bitAnd out.current (H.bitNot (H.bitOr pwm0 pwm1)))
+    (H.bitOr (H.bitAnd pwm0 (spread (wave live0))) (H.bitAnd pwm1 (spread (wave live1))));
+  edges = H.bitAnd mask.current (H.bitXor before.current sense.out);
+  clears = mux (io.write 44) (H.trunc (count + 1) io.data) (c (count + 1) 0);
+
+  # WS2812: 24 bits, green first, 1.25 us each, high 0.4 us for 0 and 0.8 us for
+  # 1, then 64 bit times low so that the LED takes the colour before the next write.
+  cell = mhz * 5 / 4;
+  left = reg "rgb_left" 7;
+  phase = reg "rgb_phase" 7;
+  colour = reg "rgb_shift" 24;
+  active = S.inv (S.is left.current 0);
+  sending = H.ult (c 7 64) left.current;
+  done = S.is phase.current (cell - 1);
+  load = both (io.write 36) (S.inv active);
+  high = H.ult phase.current (mux (H.bit 23 colour.current) (c 7 (mhz * 4 / 5)) (c 7 (mhz * 2 / 5)));
+  H.elaborateSeq ([
+    store led 0,store out 12,store enable 16,store select 20,store period 24,store width0 28,store width1 32,store mask 40,
+    tick.bindNext (mux frame (c 24 0) (H.add tick.current (c 24 1))),
+    live0.bindNext (mux frame width0.current live0.current),live1.bindNext (mux frame width1.current live1.current),
+    before.bindNext sense.out,
+    changed.bindNext (H.bitOr edges (H.bitAnd changed.current (H.bitNot clears))),
+    left.bindNext (S.choose [(load,c 7 88),(both active done,H.sub left.current (c 7 1))] left.current),
+    phase.bindNext (mux (both active (S.inv done)) (H.add phase.current (c 7 1)) (c 7 0)),
+    colour.bindNext (S.choose [(load,S.pack [H.slice 15 8 io.data,H.slice 23 16 io.data,H.slice 7 0 io.data]),
+      (both active done,H.concat (H.slice 22 0 colour.current) (c 1 0))] colour.current)] + sense.regs) (
+    io.answer [(0,led.current),(4,H.bit count sense.out),(8,H.trunc count sense.out),(12,out.current),(16,enable.current),(20,select.current),
+        (24,period.current),(28,width0.current),(32,width1.current),(36,active),(40,mask.current),(44,changed.current),(48,H.const32 1346981425)]
+      [0,12,16,20,24,28,32,36,40,44]
+    + [("led_n",H.bitNot led.current),("gpio_out",driven),("gpio_enable",enable.current),
+       ("rgb",both sending high),("line_pins",S.inv (S.is changed.current 0))]).

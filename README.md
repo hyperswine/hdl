@@ -233,7 +233,7 @@ In `build/`, this produces `blinky_rtlil_tn20k.il` (direct netlist),
 
 ## RV32IMAC processor
 
-The [Tang Nano 20K processor](boards/tangnano20k/rv32imac/README.md) adds a multicycle RV32IMAC core with BRAM boot, DSP multiplication and onboard SDRAM. Its WCET timing manifest (`boards/tangnano20k/rv32imac/wcet/`) gives exact per-instruction cycle counts and the SDRAM refresh bound, measured on the HDL and checked against `mcycle`.
+The [Tang Nano 20K processor](boards/tangnano20k/rv32imac/README.md) adds a multicycle RV32IMAC core with BRAM boot, DSP multiplication and onboard SDRAM. Its WCET timing manifest (`boards/tangnano20k/rv32imac/wcet/`) gives exact per-instruction cycle counts and the SDRAM refresh bound, measured on the HDL and checked against `mcycle`. [Spectre-32](boards/tangnano20k/spectre32/README.md) extends that core with machine mode, interrupts, a boot ROM, the microSD slot, header pins, PWM and I2S sound.
 
 ## Licence
 

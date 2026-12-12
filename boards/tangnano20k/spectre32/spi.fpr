@@ -1,0 +1,43 @@
+# SPI master (mode 0, most significant bit first) for the microSD slot, 0x10001000.
+#
+#   0x00  DATA    write sends the low byte; read gives the byte received
+#   0x04  STATUS  bit 0 a transfer is running, including its last falling edge
+#   0x08  CTRL    bit 0 selects the card, bits 15:8 half an SCK period in clocks less one
+#   0x0c  ID      0x53445031 "SDP1"
+#   0x14  DATA4   the same for four bytes in memory order, lowest address first
+#
+# The received bit is taken at the falling edge from a two-stage synchroniser,
+# so it left the pin in the middle of the high phase when that phase is at
+# least three clocks (divider 2 or more). Stores while a transfer runs are ignored.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+Io = use "io".
+both = S.both.
+mux = H.mux.
+c = H.constBits.
+swap x = S.pack [H.slice 7 0 x,H.slice 15 8 x,H.slice 23 16 x,H.slice 31 24 x].
+
+circuit =
+  io = Io.request 12 [0];
+  miso = H.synchronise H.defaultDomain "miso" (H.inputBool "sd_miso");
+  chosen = H.register "selected" 1 0;
+  divider = H.register "divider" 8 255;
+  count = H.register "half_count" 8 0;
+  clock = H.register "sck" 1 0;
+  left = H.register "bits_left" 6 0;
+  shift = H.register "shift" 32 4294967295;
+  busy = S.inv (S.is left.current 0);
+  one = both (io.write 0) (S.inv busy);
+  four = both (io.write 20) (S.inv busy);
+  edge = both busy (S.is count.current 0);
+  fall = both edge clock.current;
+  control = both (io.write 8) (S.inv busy);
+  H.elaborateSeq ([
+    Io.written chosen control (H.bit 0 io.data),Io.written divider control (H.slice 15 8 io.data),
+    count.bindNext (mux (S.either edge (S.inv busy)) divider.current (H.sub count.current (c 8 1))),
+    clock.bindNext (mux edge (S.inv clock.current) clock.current),
+    left.bindNext (S.choose [(one,c 6 8),(four,c 6 32),(fall,H.sub left.current (c 6 1))] left.current),
+    shift.bindNext (S.choose [(one,H.concat (H.trunc 8 io.data) (c 24 16777215)),(four,swap io.data),
+      (fall,H.concat (H.slice 30 0 shift.current) miso.out)] shift.current)] + miso.regs) (
+    io.answer [(0,H.trunc 8 shift.current),(4,busy),(8,S.pack [divider.current,c 7 0,chosen.current]),(12,H.const32 1396985905),(20,swap shift.current)] [0,8,20]
+    + [("sd_clk",clock.current),("sd_mosi",H.bit 31 shift.current),("sd_cs_n",S.inv chosen.current)]).

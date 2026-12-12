@@ -61,14 +61,16 @@ pll scale = T.instanceOf "rPLL" "clocks" [("FCLKIN","\"" + str oscillatorMHz + "
     + List.map (fn n -> (n,"1'0")) ["RESET","RESET_P","CLKFB"]
     + List.map (fn n -> (n,"6'0")) ["FBDSEL","IDSEL","ODSEL"]
     + List.map (fn n -> (n,"4'0")) ["PSDA","DUTYDA","FDLY"]).
+# Reset lasts until the PLL has locked and three clocks have passed.
+resetPipe = I.cell "adff" (T.ref "reset_sync") [I.param "WIDTH" "3",I.param "CLK_POLARITY" "1",
+  I.param "ARST_POLARITY" "0",I.param "ARST_VALUE" "3'111"] [
+  I.pin "CLK" (T.ref "clk"),I.pin "ARST" (T.ref "locked"),I.pin "Q" (T.ref "reset_pipe"),
+  I.pin "D" ((chr 123) + " " + T.select "reset_pipe" 1 0 + " 1'0 " + (chr 125))].
 top scale =
   names = List.map (fn pair -> case pair of (n,_) -> n) (outputs + split);
   T.moduleText "top" [("clk_27m",1)] (outputs + [("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
     [("IO_sdram_dq",32)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32)] + split)
-    [pll scale,I.cell "adff" (T.ref "reset_sync") [I.param "WIDTH" "3",I.param "CLK_POLARITY" "1",
-      I.param "ARST_POLARITY" "0",I.param "ARST_VALUE" "3'111"] [
-      I.pin "CLK" (T.ref "clk"),I.pin "ARST" (T.ref "locked"),I.pin "Q" (T.ref "reset_pipe"),
-      I.pin "D" ((chr 123) + " " + T.select "reset_pipe" 1 0 + " 1'0 " + (chr 125))],
+    [pll scale,resetPipe,
      T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
      I.connect (T.ref "O_sdram_cke") "1'1", I.connect (T.ref "O_sdram_cs_n") "1'0",
      T.instanceOf "system" "soc" Nil (T.pins (["clk","dq_in"] + names) + [("rst",T.select "reset_pipe" 2 2)])].

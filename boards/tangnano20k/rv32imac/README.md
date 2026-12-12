@@ -19,7 +19,8 @@ The execution environment stops at a synchronous exception and exposes the
 faulting PC and cause. Misaligned halfword/word data accesses trap. ECALL
 reports machine-environment cause 11 and EBREAK reports cause 3. There is no
 privileged trap handler, interrupt controller, MMU or OS boot
-environment. A future second memory master would require arbitration across
+environment; [Spectre-32](../spectre32/README.md) builds the same core with them.
+A future second memory master would require arbitration across
 the entire AMO and invalidation of LR reservations.
 
 ## Counters

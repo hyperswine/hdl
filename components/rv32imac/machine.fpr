@@ -1,0 +1,97 @@
+# Machine-mode trap and CSR file for the RV32IMAC core (Zicsr, direct vectors).
+#
+# A CSR instruction commits in the execute stage, so mstatus, mie and mtvec are
+# current when the retire stage decides whether to take an interrupt. The value
+# before the write is held for write-back. mret also commits in execute.
+#
+# trap_enter is one clock. `pc` is then the faulting instruction, or the next
+# instruction to run for an interrupt. Priority is external, software, timer.
+H = use "../../hdl".
+S = use "signals".
+is = S.is.
+both = S.both.
+either = S.either.
+mux = H.mux.
+c = H.constBits.
+w = H.const32.
+
+misaValue = 1073746181.      # 0x40001105: RV32 with I, M, A and C
+mret = 807403635.            # 0x30200073
+wfi = 273678451.             # 0x10500073
+
+# mcycle or minstret: two 32-bit halves, either of which a CSR write replaces.
+counter name =
+  low = H.register name 32 0;
+  high = H.register (name + "h") 32 0;
+  { low = low.current, high = high.current, update = fn step writeLow writeHigh value ->
+    wraps = both step (H.eq low.current (w 4294967295));
+    [low.bindNext (mux writeLow value (mux step (H.add low.current (w 1)) low.current)),
+     high.bindNext (mux writeHigh value (mux wraps (H.add high.current (w 1)) high.current))] }.
+
+circuit =
+  i = H.input32 "instruction";
+  a = H.input32 "a";
+  exec = H.inputBool "exec";
+  retire = H.inputBool "retire";
+  enter = H.inputBool "trap_enter";
+  pc = H.input32 "pc";
+  f = H.slice 14 12 i;
+  addr = H.slice 31 20 i;
+  source = H.slice 19 15 i;
+  at = is addr;
+  csrOp = both (is (H.slice 6 0 i) 115) (S.inv (is (H.slice 1 0 f) 0));
+  writes = either (is (H.slice 1 0 f) 1) (S.inv (is source 0));
+  readOnly = is (H.slice 11 10 addr) 3;
+  commit = both (both exec csrOp) (both writes (S.inv readOnly));
+  put = fn n -> both commit (at n);
+
+  mie = H.register "status_mie" 1 0;
+  mpie = H.register "status_mpie" 1 0;
+  enable = H.register "mie" 3 0;
+  vector = H.register "mtvec" 30 0;
+  scratch = H.register "mscratch" 32 0;
+  epc = H.register "mepc" 31 0;
+  interrupt = H.register "mcause_int" 1 0;
+  cause = H.register "mcause" 4 0;
+  tval = H.register "mtval" 32 0;
+  held = H.register "csr_old" 32 0;
+  pending = S.pack [H.inputBool "irq_external",H.inputBool "irq_timer",H.inputBool "irq_software"];
+  # One bit each at 11, 7 and 3, as in mie and mip.
+  spread = fn x -> S.pack [c 20 0,H.bit 2 x,c 3 0,H.bit 1 x,c 3 0,H.bit 0 x,c 3 0];
+  gather = fn x -> S.pack [H.bit 11 x,H.bit 7 x,H.bit 3 x];
+
+  status = S.pack [c 19 0,c 2 3,c 3 0,mpie.current,c 3 0,mie.current,c 3 0];
+  operand = mux (H.bit 2 f) (H.zext 32 source) a;
+  # Writes to the retirement counter replace this instruction's own increment.
+  counts = both retire (S.inv (both csrOp (both writes (either (at 2818) (at 2946)))));
+  ret = counter "minstret";
+  cyc = counter "mcycle";
+  known = [(768,status),(769,w misaValue),(772,spread enable.current),(773,H.concat vector.current (c 2 0)),
+    (784,w 0),(832,scratch.current),(833,H.concat epc.current (c 1 0)),
+    (834,S.pack [interrupt.current,c 27 0,cause.current]),(835,tval.current),(836,spread pending),
+    (2816,cyc.low),(3072,cyc.low),(2944,cyc.high),(3200,cyc.high),
+    (2818,ret.low),(3074,ret.low),(2946,ret.high),(3202,ret.high),
+    (3857,w 0),(3858,w 0),(3859,w 0),(3860,w 0),(3861,w 0)];
+  old = S.decode addr known S.zero;
+  value = S.choose [(is (H.slice 1 0 f) 1,operand),(is (H.slice 1 0 f) 2,H.bitOr old operand)] (H.bitAnd old (H.bitNot operand));
+  valid = both (S.anyOf addr (List.map (fn pair -> case pair of (n,_) -> n) known)) (S.inv (both writes readOnly));
+  return = both exec (is i mret);
+  active = H.bitAnd pending enable.current;
+  any = S.inv (is active 0);
+  irqCause = mux (H.bit 2 active) (c 4 11) (mux (H.bit 0 active) (c 4 3) (c 4 7));
+  keep = fn r write next -> r.bindNext (mux enter next write);
+  H.elaborateSeq ([
+    keep mie (mux return mpie.current (mux (put 768) (H.bit 3 value) mie.current)) (H.constBool False),
+    keep mpie (mux return (H.constBool True) (mux (put 768) (H.bit 7 value) mpie.current)) mie.current,
+    enable.bindNext (mux (put 772) (gather value) enable.current),
+    vector.bindNext (mux (put 773) (H.slice 31 2 value) vector.current),
+    scratch.bindNext (mux (put 832) value scratch.current),
+    keep epc (mux (put 833) (H.slice 31 1 value) epc.current) (H.slice 31 1 pc),
+    keep interrupt (mux (put 834) (H.bit 31 value) interrupt.current) (H.inputBool "trap_interrupt"),
+    keep cause (mux (put 834) (H.slice 3 0 value) cause.current) (H.inputBits "trap_cause" 4),
+    keep tval (mux (put 835) value tval.current) (H.input32 "trap_value"),
+    held.bindNext (mux exec old held.current)] 
+    + ret.update counts (put 2818) (put 2946) value + cyc.update (H.constBool True) (put 2816) (put 2944) value) [
+    ("csr_valid",valid),("csr_old",held.current),("mepc",H.concat epc.current (c 1 0)),
+    ("trap_vector",H.concat vector.current (c 2 0)),
+    ("irq_take",both mie.current any),("irq_wake",any),("irq_cause",irqCause)].

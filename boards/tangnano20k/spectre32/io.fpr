@@ -1,0 +1,31 @@
+# Shared shape of the memory-mapped devices. The bus bridge (fabric.fpr) holds a
+# request in registers and raises a device's `select` for exactly one clock, so a
+# read with a side effect happens once. The device answers in the same clock and
+# the bridge registers the answer. Registers are 32-bit words: a store that does
+# not write the whole word faults, except where a device names the register in `bytes`.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+L = use "std/list".
+both = S.both.
+c = H.constBits.
+
+request width bytes =
+  offset = H.slice (width - 1) 2 (H.input32 "io_addr");
+  selected = H.inputBool "select";
+  write = H.inputBool "io_write";
+  mask = H.inputBits "io_mask" 4;
+  at = fn n -> S.is offset (n / 4);
+  whole = S.is mask 15;
+  fits = S.either whole (S.both (H.bit 0 mask) (L.fold S.either (H.constBool False) (List.map at bytes)));
+  { at = at, data = H.input32 "io_wdata",
+    read = fn n -> both selected (both (S.inv write) (at n)),
+    write = fn n -> both selected (both write (both fits (at n))),
+    # reads: (offset, value); writes: offsets that accept a store.
+    answer = fn reads writes ->
+      readable = L.fold S.either (H.constBool False) (List.map (fn pair -> case pair of (n,_) -> at n) reads);
+      writable = both fits (L.fold S.either (H.constBool False) (List.map at writes));
+      [("io_rdata",S.choose (List.map (fn pair -> case pair of (n,v) -> (at n,H.zext 32 v)) reads) S.zero),
+       ("io_fault",S.inv (H.mux write writable readable))] }.
+
+# A register written by the bus; `next` is its value when the bus leaves it alone.
+written r strobe value = r.bindNext (H.mux strobe value r.current).

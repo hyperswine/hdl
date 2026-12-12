@@ -1,0 +1,60 @@
+# Reset supervisor, finisher, BOOTCAUSE and CLINT. Runs on the board reset, so
+# mtime and the reason for the last reset survive a processor reset.
+#
+#   0x00100000  finisher: 0x5555 exits 0, code << 16 | 0x3333 exits code; both
+#               restart the processor in the boot ROM
+#   0x00100004  BOOTCAUSE, cleared by a read: 1 power-on or S1, 2 Ctrl-C, 3 exit
+#   0x02000000  msip     0x02004000/4  mtimecmp     0x0200bff8/c  mtime (clocks)
+#
+# A processor reset lasts at least 32 clocks: longer than any SDRAM transaction
+# with its refresh stall, so a completion cannot reach the restarted processor.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+Io = use "io".
+both = S.both.
+either = S.either.
+mux = H.mux.
+c = H.constBits.
+w = H.const32.
+
+circuit =
+  button = H.synchronise H.defaultDomain "button" (H.inputBool "btn_s1");
+  io = Io.request 16 Nil;
+  clint = H.bit 25 (H.input32 "io_addr");
+  # io's offsets are the low 16 bits; the page tells the two blocks apart.
+  finisher = fn x -> both x (S.inv clint);
+  timer = fn x -> both x clint;
+  hold = H.register "hold" 5 31;
+  resetting = H.register "cpu_reset" 1 1;
+  reason = H.register "boot_cause" 2 1;
+  msip = H.register "msip" 1 0;
+  cmpLow = H.register "mtimecmp" 32 4294967295;
+  cmpHigh = H.register "mtimecmph" 32 4294967295;
+  low = H.register "mtime" 32 0;
+  high = H.register "mtimeh" 32 0;
+  due = H.register "timer_due" 1 0;
+  command = H.trunc 16 io.data;
+  exit = both (finisher (io.write 0)) (either (S.is command 21845) (S.is command 13107));
+  break = H.inputBool "break";
+  start = either button.out (either exit break);
+  restart = either start resetting.current;
+  put = fn r n -> Io.written r (timer (io.write n)) io.data;
+  compare = fn r n -> r.bindNext (mux restart (w 4294967295) (mux (timer (io.write n)) io.data r.current));
+  answer = io.answer [(0,mux clint (H.zext 32 msip.current) S.zero),(4,H.zext 32 reason.current),
+    (16384,cmpLow.current),(16388,cmpHigh.current),(49144,low.current),(49148,high.current)]
+    [0,16384,16388,49144,49148];
+  # Offsets above 4 exist only in the CLINT page and offset 4 only beside the finisher.
+  low8 = either (io.at 0) (io.at 4);
+  wrongPage = both (S.inv (io.at 0)) (mux clint low8 (S.inv low8));
+  H.elaborateSeq (button.regs + [
+    hold.bindNext (mux start (c 5 31) (mux (S.is hold.current 0) hold.current (H.sub hold.current (c 5 1)))),
+    resetting.bindNext (either start (S.inv (S.is hold.current 0))),
+    reason.bindNext (S.choose [(button.out,c 2 1),(break,c 2 2),(exit,c 2 3),(finisher (io.read 4),c 2 0)] reason.current),
+    msip.bindNext (mux restart (H.constBool False) (mux (timer (io.write 0)) (H.bit 0 io.data) msip.current)),
+    compare cmpLow 16384,compare cmpHigh 16388,
+    low.bindNext (mux (timer (io.write 49144)) io.data (H.add low.current (w 1))),
+    high.bindNext (mux (timer (io.write 49148)) io.data (mux (H.eq low.current (w 4294967295)) (H.add high.current (w 1)) high.current)),
+    due.bindNext (either (H.ult cmpHigh.current high.current)
+      (both (H.eq cmpHigh.current high.current) (S.inv (H.ult low.current cmpLow.current))))]) (
+    List.map (fn pair -> case pair of (n,v) -> (n,if n == "io_fault" then either v wrongPage else v)) answer
+    + [("cpu_rst",resetting.current),("irq_software",msip.current),("irq_timer",due.current)]).

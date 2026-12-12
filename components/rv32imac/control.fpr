@@ -2,6 +2,11 @@
 # stops retirement and exposes the faulting PC and RISC-V cause to the host.
 # mcycle counts every clock and minstret counts retirements; each is two 32-bit
 # halves, and the high half advances when the low half wraps past 0xFFFFFFFF.
+#
+# With machine.fpr attached (`machine` = True) the trap stage lasts one clock: it
+# hands the cause to the CSR file and continues at mtvec. An interrupt is taken
+# from the retire stage, so it adds the trap stage and nothing else. WFI waits in
+# the execute stage. The counters live in the CSR file.
 H = use "../../hdl".
 S = use "signals".
 is = S.is.
@@ -20,7 +25,11 @@ divideState = 6.
 retireState = 7.
 trapState = 8.
 
-circuit =
+# Only the machine-mode circuit may name the CSR file's signals.
+choose machine build other = if machine then build Unit else other.
+
+circuit = circuitWith False.
+circuitWith machine =
   stage = H.register "stage" 4 0;
   pc = H.register "ip" 32 0;
   raw = H.register "raw" 32 0;
@@ -34,6 +43,8 @@ circuit =
   reserved = H.register "reserved" 1 0;
   scFailure = H.register "sc_failure" 1 0;
   cause = H.register "cause" 4 0;
+  interrupt = H.register "trap_interrupt" 1 0;
+  tval = H.register "trap_value" 32 0;
   st = is stage.current;
   fetch = st fetchState;
   cross = st crossState;
@@ -73,35 +84,51 @@ circuit =
   trapCause = S.choose [(fetchStage,c 4 1),(dataFault,mux readOnly (c 4 5) (c 4 7)),
     (both valid badAlign,mux readOnly (c 4 4) (c 4 6)),(is insn.current 115,c 4 11),
     (is insn.current 1048691,c 4 3)] (c 4 2);
-  nextStage = S.choose [(trap,c 4 trapState),(both fetch ack,mux needCross (c 4 crossState) (c 4 decodeState)),
+  wfi = fn _ -> is insn.current 273678451;
+  irq = fn _ -> both retire (H.inputBool "irq_take");
+  # The word that faulted: the second half of a split fetch is the next word.
+  badFetch = mux cross (H.add alignedPC (H.const32 4)) pc.current;
+  badRaw = mux short (H.zext 32 (H.trunc 16 raw.current)) raw.current;
+  trapValue = S.choose [(fetchStage,badFetch),(either dataFault (both valid badAlign),addr),
+    (is insn.current 115,S.zero),(is insn.current 1048691,pc.current)] badRaw;
+  early = choose machine (fn _ -> [(irq Unit,c 4 trapState),(halted,c 4 fetchState),
+    (both exec (both (wfi Unit) (S.inv (H.inputBool "irq_wake"))),c 4 execState)]) Nil;
+  nextPC = mux retire (H.input32 "next_pc") pc.current;
+  nextStage = S.choose (early + [(trap,c 4 trapState),(both fetch ack,mux needCross (c 4 crossState) (c 4 decodeState)),
     (both cross ack,c 4 decodeState),(decode,c 4 execState),
     (exec,S.choose [(divOp,c 4 divideState),(both mem (S.inv skip),c 4 dataState)] (c 4 retireState)),
     (both data ack,mux (both atomic (S.inv (either lr sc))) (c 4 modifyState) (c 4 retireState)),
-    (both modify ack,c 4 retireState),(both dividing (H.inputBool "div_done"),c 4 retireState),(retire,c 4 fetchState)] stage.current;
+    (both modify ack,c 4 retireState),(both dividing (H.inputBool "div_done"),c 4 retireState),(retire,c 4 fetchState)]) stage.current;
   newRaw = mux cross (H.concat (H.trunc 16 rdata) (H.trunc 16 raw.current))
                      (mux high (H.zext 32 half) rdata);
   wr = either modify (both data (either store sc));
   clear = both exec (either sc (either store (both atomic (S.inv lr))));
   wb = S.choose [(divOp,H.input32 "div_result"),(sc,H.zext 32 scFailure.current),
     (atomic,old.current),(load,H.input32 "load_data")] (H.input32 "alu_result");
-  H.elaborateSeq [
-    stage.bindNext nextStage, pc.bindNext (mux retire (H.input32 "next_pc") pc.current),
+  counters = if machine then Nil else [
+    cyc.bindNext (H.add cyc.current (H.const32 1)),
+    cych.bindNext (mux (H.eq cyc.current (H.const32 4294967295)) (H.add cych.current (H.const32 1)) cych.current),
+    ret.bindNext (mux retire (H.add ret.current (H.const32 1)) ret.current),
+    reth.bindNext (mux (both retire (H.eq ret.current (H.const32 4294967295))) (H.add reth.current (H.const32 1)) reth.current)];
+  traps = choose machine (fn _ -> [interrupt.bindNext (mux (irq Unit) (H.constBool True) (mux trap (H.constBool False) interrupt.current)),
+    tval.bindNext (mux (irq Unit) S.zero (mux trap trapValue tval.current))]) Nil;
+  newCause = mux trap trapCause cause.current;
+  counterPorts = [("mcycle",cyc.current),("mcycleh",cych.current),("minstret",ret.current),("minstreth",reth.current)];
+  trapPorts = [("exec",exec),("retire",retire),("trap_enter",halted),("trap_interrupt",interrupt.current),("trap_value",tval.current),("bus_fetch",fetchStage)];
+  H.elaborateSeq ([
+    stage.bindNext nextStage, pc.bindNext (choose machine (fn _ -> mux halted (H.input32 "trap_vector") nextPC) nextPC),
     raw.bindNext (mux (both fetchStage ack) newRaw raw.current),
     insn.bindNext (mux decode (mux short (H.input32 "expanded") raw.current) insn.current),
     old.bindNext (mux (both data ack) rdata old.current),
     reservation.bindNext (mux (both data lr) addr reservation.current),
     reserved.bindNext (S.choose [(clear,H.constBool False),(both lr (both data ack),H.constBool True)] reserved.current),
     scFailure.bindNext (mux (both exec sc) failed scFailure.current),
-    cause.bindNext (mux trap trapCause cause.current),
-    cyc.bindNext (H.add cyc.current (H.const32 1)),
-    cych.bindNext (mux (H.eq cyc.current (H.const32 4294967295)) (H.add cych.current (H.const32 1)) cych.current),
-    ret.bindNext (mux retire (H.add ret.current (H.const32 1)) ret.current),
-    reth.bindNext (mux (both retire (H.eq ret.current (H.const32 4294967295))) (H.add reth.current (H.const32 1)) reth.current)] [
+    cause.bindNext (choose machine (fn _ -> mux (irq Unit) (H.inputBits "irq_cause" 4) newCause) newCause)] + counters + traps) ([
     ("bus_valid",either fetchStage (either data modify)),("bus_write",wr),
     ("bus_addr",S.choose [(fetch,alignedPC),(cross,H.add alignedPC (H.const32 4))] addr),
     ("bus_mask",mux modify (c 4 15) (H.inputBits "mask" 4)),
     ("bus_wdata",mux modify (H.input32 "amo_data") (H.input32 "store_data")),
     ("instruction",insn.current),("halfword",H.trunc 16 raw.current),("short_insn",short),
     ("pc",pc.current),("memory_word",old.current),("div_start",both exec divOp),
-    ("rf_write",both retire (H.inputBool "write_rd")),("wb",wb),("halted",halted),("trap_cause",cause.current),
-    ("mcycle",cyc.current),("mcycleh",cych.current),("minstret",ret.current),("minstreth",reth.current)].
+    ("rf_write",both retire (H.inputBool "write_rd")),("wb",wb),("halted",if machine then H.constBool False else halted),("trap_cause",cause.current)]
+    + (if machine then trapPorts else counterPorts)).

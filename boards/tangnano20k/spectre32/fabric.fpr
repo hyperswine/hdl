@@ -1,0 +1,77 @@
+# Address decoder and bus bridge. The processor is the only master and holds a
+# request until it is acknowledged, so every transaction has a fixed length:
+#
+#   boot ROM, fast RAM        2 clocks
+#   devices, refused address  3 clocks (request registered, device, answer)
+#   SDRAM                     the controller's, plus a refresh stall
+#
+# Block RAMs see the address directly. Devices see registers, which keeps their
+# decoders out of the processor's longest path.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+L = use "std/list".
+O = use "std/option".
+both = S.both.
+either = S.either.
+mux = H.mux.
+c = H.constBits.
+
+# name, base, bits: a region spans 2^bits bytes.
+boot = ("boot",0,13).
+fast = ("fast",536870912,16).
+sdram = ("sdram",2147483648,23).
+devices = [("exit",1048576,12),("clint",33554432,16),("plic",201326592,24),
+  ("uart",268435456,12),("spi",268439552,12),("pins",268443648,12),("sound",268447744,12)].
+decodes region addr = case region of (_,base,bits) -> S.is (H.slice 31 bits addr) (base / BITSHIFTL 1 bits).
+# The supervisor answers for both the finisher page and the CLINT.
+blocks = [("supervisor",["exit","clint"]),("plic",["plic"]),("uart",["uart"]),("spi",["spi"]),("pins",["pins"]),("sound",["sound"])].
+
+circuit =
+  addr = H.input32 "bus_addr";
+  valid = H.inputBool "bus_valid";
+  wr = H.inputBool "bus_write";
+  isBoot = decodes boot addr;
+  isFast = decodes fast addr;
+  isRam = decodes sdram addr;
+  local = either (both isBoot (S.inv wr)) isFast;
+  other = S.inv (either local isRam);
+  # 0 new request, 1 device selected, 2 answer ready.
+  step = H.register "step" 2 0;
+  localAck = H.register "local_ack" 1 0;
+  fromRam = H.register "from_ram" 1 0;
+  fromBoot = H.register "from_boot" 1 0;
+  fromFast = H.register "from_fast" 1 0;
+  heldAddr = H.register "io_addr" 32 0;
+  heldData = H.register "io_wdata" 32 0;
+  heldMask = H.register "io_mask" 4 0;
+  heldWrite = H.register "io_write" 1 0;
+  heldFetch = H.register "io_fetch" 1 0;
+  answer = H.register "answer" 32 0;
+  fault = H.register "fault" 1 0;
+  start = both (both valid other) (S.is step.current 0);
+  selected = S.is step.current 1;
+  ready = S.is step.current 2;
+  inRegion = fn name -> case L.find (fn r -> case r of (n,_,_) -> n == name) devices of
+      O.Some r -> decodes r heldAddr.current
+    | O.None -> error "unknown region {name}";
+  chosen = List.map (fn block -> case block of (name,regions) ->
+    (name,both (S.inv heldFetch.current) (L.fold either (H.constBool False) (List.map inRegion regions)))) blocks;
+  any = L.fold either (H.constBool False) (List.map (fn pair -> case pair of (_,hit) -> hit) chosen);
+  reply = S.choose (List.map (fn pair -> case pair of (name,hit) -> (hit,H.input32 "{name}_rdata")) chosen) S.zero;
+  refuse = S.choose (List.map (fn pair -> case pair of (name,hit) -> (hit,H.inputBool "{name}_fault")) chosen) (H.constBool True);
+  take = fn r value -> r.bindNext (mux start value r.current);
+  H.elaborateSeq [
+    step.bindNext (S.choose [(start,c 2 1),(selected,c 2 2)] (c 2 0)),
+    localAck.bindNext (both valid (both local (S.inv localAck.current))),
+    fromRam.bindNext isRam,fromBoot.bindNext isBoot,fromFast.bindNext isFast,
+    take heldAddr addr,take heldData (H.input32 "bus_wdata"),take heldMask (H.inputBits "bus_mask" 4),take heldWrite wr,
+    take heldFetch (H.inputBool "bus_fetch"),
+    answer.bindNext reply,fault.bindNext refuse] ([
+    ("ack",either ready (either localAck.current (both fromRam.current (H.inputBool "ram_done")))),
+    ("fault",both ready fault.current),
+    ("rdata",S.choose [(fromRam.current,H.input32 "ram_data"),(fromFast.current,H.input32 "fast_data"),(localAck.current,H.input32 "boot_data")] answer.current),
+    ("ram_req",both valid isRam),
+    ("fast_addr",H.slice 15 2 addr),
+    ("fast_write",mux (both (both valid wr) (both isFast (S.inv localAck.current))) (H.inputBits "bus_mask" 4) (c 4 0)),
+    ("io_addr",heldAddr.current),("io_wdata",heldData.current),("io_mask",heldMask.current),("io_write",heldWrite.current)]
+    + List.map (fn pair -> case pair of (name,hit) -> ("select_{name}",both selected hit)) chosen).

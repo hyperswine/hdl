@@ -1,0 +1,43 @@
+# Platform interrupt controller, one hart context, QEMU virt register layout at
+# 0x0c000000: priority 4*id, pending 0x1000, enable 0x2000, threshold 0x200000,
+# claim/complete 0x200004. Sources are level-triggered. The highest priority
+# wins a claim, then the lowest id. A source stays quiet from its claim until
+# the handler completes it.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+L = use "std/list".
+Io = use "io".
+both = S.both.
+either = S.either.
+mux = H.mux.
+c = H.constBits.
+
+sources = [("uart",10),("pins",11),("sound",12)].
+claimAt = 2097156.
+
+circuit =
+  io = Io.request 22 Nil;
+  threshold = H.register "threshold" 3 0;
+  claiming = io.read claimAt;
+  completing = io.write claimAt;
+  gates = List.map (fn pair -> case pair of (name,id) ->
+    { id = id, line = H.inputBool "line_{name}", level = H.register "{name}_priority" 3 0, enable = H.register "{name}_enable" 1 0,
+      pending = H.register "{name}_pending" 1 0, busy = H.register "{name}_claimed" 1 0 }) sources;
+  ready = fn g -> both g.pending.current g.enable.current;
+  # (level, id) of the best enabled request; level 0 never interrupts.
+  best = L.fold (fn acc g -> case acc of (level,id) ->
+      better = both (ready g) (H.ult level g.level.current);
+      (mux better g.level.current level,mux better (c 4 g.id) id)) (c 3 0,c 4 0) gates;
+  (bestLevel,bestId) = best;
+  bits = fn f -> L.fold H.bitOr S.zero (List.map (fn g -> H.shl (H.zext 32 (f g)) (H.const32 g.id)) gates);
+  regs = L.concat (List.map (fn g ->
+    claimed = both claiming (S.is bestId g.id);
+    [Io.written g.level (io.write (4 * g.id)) (H.trunc 3 io.data),
+     Io.written g.enable (io.write 8192) (H.bit g.id io.data),
+     g.pending.bindNext (both (S.inv claimed) (either g.pending.current (both g.line (S.inv g.busy.current)))),
+     g.busy.bindNext (S.choose [(claimed,H.constBool True),(both completing (S.is io.data g.id),H.constBool False)] g.busy.current)]) gates);
+  H.elaborateSeq (Io.written threshold (io.write 2097152) (H.trunc 3 io.data) :: regs) (
+    io.answer (List.map (fn g -> (4 * g.id,g.level.current)) gates
+      + [(4096,bits (fn g -> g.pending.current)),(8192,bits (fn g -> g.enable.current)),(2097152,threshold.current),(claimAt,bestId)])
+      (List.map (fn g -> 4 * g.id) gates + [8192,2097152,claimAt])
+    + [("irq_external",H.ult threshold.current bestLevel)]).
