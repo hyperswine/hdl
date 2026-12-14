@@ -80,7 +80,7 @@ def window_bound(static, sdram_transactions):
 
 # ---- The program -------------------------------------------------------------
 
-DATA = {"bram": 0x1FFC, "status": 0x10000000, "sdram": 0x80400000}
+DATA = {"bram": 0x1FFC, "status": 0x10000000, "gpio_out": 0x10000004, "gpio_in": 0x10000008, "sdram": 0x80400000}
 RESULTS, DONE, REPS = 0x80700000, 0x807FF000, 4
 T0, T1, T4 = 5, 6, 29
 

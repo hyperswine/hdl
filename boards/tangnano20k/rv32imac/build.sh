@@ -10,6 +10,21 @@ case "$mhz" in
     54) board=system; out="$root/build/imac-54" ;;
     *) echo "CLOCK_MHZ must be 27 or 54" >&2; exit 2 ;;
 esac
+models="cpu board"
+case "${1:-}" in
+    lora|lora-sim)
+        out="$out-${1}"
+        BOOT_ASM="$here/lora.S"
+        models=lora ;;
+    tcxo|tcxo-sim)
+        out="$out-${1}"
+        BOOT_ASM="$here/tcxo.S"
+        models=tcxo ;;
+    radio|radio-sim)
+        out="$out-radio"
+        BOOT_ASM="$here/getstatus.S"
+        models=radio ;;
+esac
 mkdir -p "$out"
 cd "$out"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$root/.cache}"
@@ -35,12 +50,12 @@ assert len(image) <= 8192, "boot image exceeds BRAM"
 Path("boot.hex").write_text("".join(f"{w:08x}\n" for w, in struct.iter_unpack("<I", image.ljust(8192, b"\0"))))
 PY
 "$fpr" run "$here/$board.fpr" > board.il
-if [ "${1:-}" = sim ]; then
+if [ "${1:-}" = lora-sim ] || [ "${1:-}" = tcxo-sim ] || [ "${1:-}" = sim ] || [ "${1:-}" = radio-sim ]; then
     "$fpr" run "$root/components/rv32imac/core.fpr" > core.il
     "$yosys" -Q -q -p "read_rtlil core.il; hierarchy -check -top rv32imac; check -assert; write_cxxrtl cpu.cc"
     "$yosys" -Q -q -p "read_rtlil core.il; read_rtlil board.il; hierarchy -check -top system; check -assert; write_cxxrtl system.cc"
     inc=$("${YOSYS_CONFIG:-yosys-config}" --datdir)/include/backends/cxxrtl/runtime
-    for model in cpu board; do
+    for model in $models; do
         "${CXX:-c++}" -O2 -std=c++17 -DCLOCK_MHZ="$mhz" -I"$inc" -I. "$root/tests/rv32imac/${model}_sim.cc" -o "$model-sim"
         "./$model-sim"
     done

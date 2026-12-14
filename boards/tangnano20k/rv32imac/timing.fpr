@@ -61,6 +61,8 @@ regionInfo region name device code = { name = name, device = device, code = code
   size = pow2 region.bits, last = region.base + pow2 region.bits - 1 }.
 regions = [regionInfo Board.bootRegion "bram" "8 KiB boot ROM in block RAM" True,
   regionInfo Board.statusRegion "status" "status register (UART and LEDs)" False,
+  regionInfo Board.gpioOutRegion "gpio_out" "radio output latch" False,
+  regionInfo Board.gpioInRegion "gpio_in" "synchronised radio inputs" False,
   regionInfo Board.ramRegion "sdram" "8 MiB SDR SDRAM" True].
 regionOf addr = case L.find (fn r -> addr >= r.base and addr <= r.last) regions of
     O.Some r -> r
@@ -71,6 +73,7 @@ baseOf r = r.base.
 dataAddress r = r.last - 3.
 
 fabricRequest addr wr live = [("bus_addr",b32 addr),("bus_valid",b1 live),("bus_write",b1 wr),("bus_mask",H.bits 4 15),
+  ("radio_miso",b1 False),("radio_busy",b1 False),("radio_dio1",b1 False),
   ("bus_wdata",b32 0),("halted",b1 False),("trap_cause",H.bits 4 0),("ram_done",b1 False),("ram_data",b32 0),("boot_data",b32 0)].
 faults addr wr = val "fault" (peek Board.fabric (fabricRequest addr wr True) (reset Board.fabric)) == 1.
 ramRequest wr live = [("ram_req",b1 live),("bus_write",b1 wr),("bus_addr",b32 (baseOf Board.ramRegion)),("bus_wdata",b32 0),
@@ -85,9 +88,12 @@ readable r = not (faults r.base False).
 writable r = not (faults r.base True).
 readCycles scale r = if readable r then transactionCycles scale r False else 0.
 writeCycles scale r = if writable r then transactionCycles scale r True else 0.
+boundaryOK addr = case L.find (fn r -> addr >= r.base and addr <= r.last) regions of
+    O.Some _ -> not (faults addr False)
+  | O.None -> faults addr False.
 checkDecode r =
   _ = check (readable r and not (faults r.last False)) "{r.name}: fabric does not decode its own range";
-  _ = check (faults (r.last + 1) False and (r.base == 0 or faults (r.base - 1) False)) "{r.name}: fabric decodes past its range";
+  _ = check (boundaryOK (r.last + 1) and (r.base == 0 or boundaryOK (r.base - 1))) "{r.name}: fabric decodes past its range";
   Unit.
 
 # ---- SDRAM refresh ----------------------------------------------------------
@@ -164,15 +170,15 @@ groups = [
     [("c.j",cj 5),("c.jal",cj 1),("c.jr",cr 8 10 0 2),("c.jalr",cr 9 10 0 2)] Nil False,
   group "divide" "DIV, DIVU, REM and REMU, for every operand" [("div",reg 1 4),("divu",reg 1 5),("rem",reg 1 6),("remu",reg 1 7)] Nil Nil False,
   group "load" "LB, LH, LW, LBU and LHU" [("lb",load 0),("lh",load 1),("lw",load 2),("lbu",load 4),("lhu",load 5)]
-    [("c.lw",cl 2 0 2 0 3 0),("c.lwsp",ci 2 0 10 0 2)] ["bram","status","sdram"] False,
+    [("c.lw",cl 2 0 2 0 3 0),("c.lwsp",ci 2 0 10 0 2)] ["bram","status","gpio_out","gpio_in","sdram"] False,
   group "store" "SB, SH and SW" [("sb",store 0),("sh",store 1),("sw",store 2)] [("c.sw",cl 6 0 2 0 3 0),("c.swsp",css 6 10)]
-    ["status","sdram"] False,
-  group "load_reserved" "LR.W" [("lr.w",amo 2 0)] Nil ["bram","status","sdram"] False,
-  group "store_conditional" "SC.W that succeeds (a reservation on its address is held)" [("sc.w",amo 3 11)] Nil ["status","sdram"] True,
+    ["status","gpio_out","sdram"] False,
+  group "load_reserved" "LR.W" [("lr.w",amo 2 0)] Nil ["bram","status","gpio_out","gpio_in","sdram"] False,
+  group "store_conditional" "SC.W that succeeds (a reservation on its address is held)" [("sc.w",amo 3 11)] Nil ["status","gpio_out","sdram"] True,
   group "store_conditional_failed" "SC.W that fails; it makes no bus transaction" [("sc.w",amo 3 11)] Nil Nil False,
   group "amo" "AMOSWAP, AMOADD, AMOXOR, AMOAND, AMOOR, AMOMIN, AMOMAX, AMOMINU and AMOMAXU (read, then write)"
     [("amoswap.w",amo 1 11),("amoadd.w",amo 0 11),("amoxor.w",amo 4 11),("amoand.w",amo 12 11),("amoor.w",amo 8 11),
-     ("amomin.w",amo 16 11),("amomax.w",amo 20 11),("amominu.w",amo 24 11),("amomaxu.w",amo 28 11)] Nil ["status","sdram"] False].
+     ("amomin.w",amo 16 11),("amomax.w",amo 20 11),("amominu.w",amo 24 11),("amomaxu.w",amo 28 11)] Nil ["status","gpio_out","sdram"] False].
 
 divisor = 7.
 

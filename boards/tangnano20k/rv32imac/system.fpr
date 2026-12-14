@@ -12,6 +12,8 @@ L = use "std/list".
 # so it spans 2^bits bytes. timing.fpr reads the same records.
 bootRegion = { base = 0, bits = 13 }.
 statusRegion = { base = 268435456, bits = 2 }.
+gpioOutRegion = { base = 268435460, bits = 2 }.
+gpioInRegion = { base = 268435464, bits = 2 }.
 ramRegion = { base = 2147483648, bits = 23 }.
 decodes region addr = S.is (H.slice 31 region.bits addr) (region.base / BITSHIFTL 1 region.bits).
 
@@ -24,24 +26,42 @@ fabric =
   status = H.register "status_byte" 8 0;
   valid = H.inputBool "bus_valid";
   wr = H.inputBool "bus_write";
-  update = S.both (S.both valid localAck.current) (S.both wr (S.both statusPort (H.bit 0 (H.inputBits "bus_mask" 4))));
+  writeLow = S.both (S.both valid localAck.current) (S.both wr (H.bit 0 (H.inputBits "bus_mask" 4)));
+  update = S.both writeLow statusPort;
+  outPort = decodes gpioOutRegion addr;
+  inPort = decodes gpioInRegion addr;
+  mapped = S.either (S.either ram boot) (S.either statusPort (S.either outPort inPort));
+  # Idle SCK/MOSI low, NSS and NRST high, RF_SW low.
+  pins = H.register "gpio_out" 5 12;
+  domain = H.clockDomain "clk" (H.syncReset "rst");
+  miso = H.synchronise domain "miso" (H.inputBool "radio_miso");
+  busy = H.synchronise domain "busy" (H.inputBool "radio_busy");
+  dio = H.synchronise domain "dio" (H.inputBool "radio_dio1");
+  inputs = H.concat dio.out (H.concat busy.out miso.out);
+  peripheral = H.mux outPort (H.zext 32 pins.current)
+    (H.mux inPort (H.zext 32 inputs) (H.zext 32 status.current));
   code = H.mux (H.inputBool "halted") (H.concat (S.c 4 14) (H.inputBits "trap_cause" 4)) status.current;
-  H.elaborateSeq [
+  H.elaborateSeq (miso.regs + busy.regs + dio.regs + [
+    pins.bindNext (H.mux (S.both writeLow outPort) (H.trunc 5 (H.input32 "bus_wdata")) pins.current),
     localAck.bindNext (S.both valid (S.both (S.inv ram) (S.inv localAck.current))),
-    status.bindNext (H.mux update (H.trunc 8 (H.input32 "bus_wdata")) status.current)]
+    status.bindNext (H.mux update (H.trunc 8 (H.input32 "bus_wdata")) status.current)])
     [("ack",H.mux ram (H.inputBool "ram_done") localAck.current),("ram_req",S.both valid ram),
-     ("fault",S.either (S.inv (S.either ram (S.either boot statusPort))) (S.both boot wr)),
-     ("rdata",H.mux ram (H.input32 "ram_data") (H.mux boot (H.input32 "boot_data") (H.zext 32 status.current))),
+     ("fault",S.either (S.inv mapped) (S.both (S.either boot inPort) wr)),
+     ("rdata",H.mux ram (H.input32 "ram_data") (H.mux boot (H.input32 "boot_data") peripheral)),
+     ("radio_sck",H.bit 0 pins.current),("radio_mosi",H.bit 1 pins.current),("radio_nss",H.bit 2 pins.current),
+     ("radio_nrst",H.bit 3 pins.current),("radio_rf_sw",H.bit 4 pins.current),
      ("code",code),("led",H.bitNot (H.trunc 6 code))].
 
 sdramPorts = [("O_sdram_ras_n",1),("O_sdram_cas_n",1),("O_sdram_wen_n",1),
   ("O_sdram_addr",11),("O_sdram_ba",2),("O_sdram_dqm",4)].
-outputs = [("led",6),("uart_tx",1)] + sdramPorts.
+radioInputs = [("radio_miso",1),("radio_busy",1),("radio_dio1",1)].
+outputs = [("led",6),("uart_tx",1),("radio_sck",1),("radio_mosi",1),("radio_nss",1),
+  ("radio_nrst",1),("radio_rf_sw",1)] + sdramPorts.
 split = [("dq_drive",1),("dq_out",32)].
 system scale words =
   wires = [("code",8),("ack",1),("fault",1),("rdata",32),("boot_data",32),("ram_req",1),("ram_data",32),("ram_done",1)] + Core.outputs;
   cpuPorts = List.map (fn pair -> case pair of (n,_) -> n) (Core.inputs + Core.outputs);
-  T.moduleText "system" [("clk",1),("rst",1),("dq_in",32)] (outputs + split) Nil wires [
+  T.moduleText "system" ([("clk",1),("rst",1),("dq_in",32)] + radioInputs) (outputs + split) Nil wires [
     T.instanceOf "rv32imac" "cpu" Nil (T.pins cpuPorts),
     T.graphInstance "fabric" "bus" fabric Nil,
     T.graphInstance "sdram" "memory" (Ram.circuit scale) Nil,
@@ -67,8 +87,8 @@ resetPipe = I.cell "adff" (T.ref "reset_sync") [I.param "WIDTH" "3",I.param "CLK
   I.pin "CLK" (T.ref "clk"),I.pin "ARST" (T.ref "locked"),I.pin "Q" (T.ref "reset_pipe"),
   I.pin "D" ((chr 123) + " " + T.select "reset_pipe" 1 0 + " 1'0 " + (chr 125))].
 top scale =
-  names = List.map (fn pair -> case pair of (n,_) -> n) (outputs + split);
-  T.moduleText "top" [("clk_27m",1)] (outputs + [("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
+  names = List.map (fn pair -> case pair of (n,_) -> n) (outputs + split + radioInputs);
+  T.moduleText "top" ([("clk_27m",1)] + radioInputs) (outputs + [("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
     [("IO_sdram_dq",32)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32)] + split)
     [pll scale,resetPipe,
      T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",

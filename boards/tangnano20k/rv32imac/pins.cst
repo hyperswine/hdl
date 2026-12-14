@@ -130,3 +130,21 @@ IO_LOC "IO_sdram_dq[30]" IOR44A;
 IO_PORT "IO_sdram_dq[30]" IO_TYPE=LVCMOS33;
 IO_LOC "IO_sdram_dq[31]" IOR44B;
 IO_PORT "IO_sdram_dq[31]" IO_TYPE=LVCMOS33;
+
+// Wio-SX1262 for XIAO V1.0 (LCD header)
+IO_LOC "radio_sck" 25;
+IO_PORT "radio_sck" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "radio_nrst" 26;
+IO_PORT "radio_nrst" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "radio_miso" 27;
+IO_PORT "radio_miso" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC "radio_mosi" 28;
+IO_PORT "radio_mosi" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "radio_nss" 29;
+IO_PORT "radio_nss" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "radio_busy" 30;
+IO_PORT "radio_busy" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "radio_dio1" 31;
+IO_PORT "radio_dio1" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC "radio_rf_sw" 77;
+IO_PORT "radio_rf_sw" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;

@@ -92,7 +92,7 @@ Each manifest takes about half a minute to emit. The top-level keys are:
 | | 27 MHz | 54 MHz |
 | --- | --- | --- |
 | Cycle period | 37.037 ns | 18.519 ns |
-| BRAM or status transaction | 2 | 2 |
+| BRAM, GPIO or status transaction | 2 | 2 |
 | SDRAM transaction | 7 | 8 |
 | Integer, multiply, counter read, branch or jump from BRAM: 16-bit or aligned / unaligned 32-bit | 5 / 7 | 5 / 7 |
 | The same from SDRAM | 10 / 17 | 11 / 19 |
@@ -119,9 +119,11 @@ between that sum and the refresh-aware bound.
 | --- | --- |
 | 0x00000000–0x00001fff | 8 KiB synchronous, read-only boot BRAM |
 | 0x10000000 | Status register. The low byte is repeated on USB UART at 115200 8N1 and its low six bits drive the LEDs. |
+| 0x10000004 | GPIO_OUT, readable latch, bits 0–4 SCK, MOSI, NSS, NRST, RF_SW. Reset 0x0c. Only writes enabling byte lane 0 change it. |
+| 0x10000008 | GPIO_IN, read-only, bits 0–2 MISO, BUSY, DIO1 through two-flop synchronisers. |
 | 0x80000000–0x807fffff | 8 MiB onboard SDR SDRAM, executable, with byte write enables and refresh |
 
-Unmapped accesses and writes to boot ROM fault. The board drives the CPU and
+Unmapped accesses and writes to boot ROM or GPIO_IN fault. The board drives the CPU and
 SDRAM controller at 54 MHz by default, with a selectable 27 MHz setting. Four unsigned 16×16 partial products implement
 32-bit multiplication using the 18×18 DSPs. Division takes 32 restoring
 steps. The CPU modules are in `components/rv32imac/*.fpr`. They emit RTLIL.
@@ -129,6 +131,64 @@ The HDL structural API in `src/structural.fpr` connects their named ports.
 `system.fpr` instantiates the PLL, a synchronous ROM initialized from the boot
 binary, and the bidirectional SDRAM pads. `sdram.fpr` generates the SDR
 initialization, single-word accesses, byte masks, and periodic refresh.
+
+### Wio-SX1262 for XIAO V1.0
+
+With power disconnected, wire the carrier's labelled sockets to Tang header
+numbers SCK 25, RST 26, MISO 27, MOSI 28, NSS 29, BUSY 30, DIO1 31 and
+RF_SW 77. Connect 3V3 and GND. Leave VIN, D0, D6 and D7 disconnected.
+These pins share the LCD interface. Leave the LCD disconnected.
+
+Using the build prerequisites below, run from the repository root:
+
+```sh
+sh boards/tangnano20k/rv32imac/build.sh radio-sim
+sh boards/tangnano20k/rv32imac/build.sh radio
+# Optional volatile SRAM load and USB serial read (adjust port as needed)
+openFPGALoader -b tangnano20k build/imac-54-radio/rv32imac.fs
+python3 tests/rv32imac/read_status.py --radio /dev/cu.usbserial-20250303171
+```
+
+With CLOCK_MHZ=27 the output directory is build/imac-radio.
+The getstatus.S boot program resets the SX1262, waits for BUSY low and
+clocks C0 00 MSB-first in SPI mode 0 under one NSS assertion. It repeats
+the second response byte over UART until reset. FD indicates BUSY timeout,
+FE represents a zero response (the reporter suppresses zero), and FF
+suggests MISO held high. A chip mode of 2 in bits 6:4 indicates STBY_RC.
+This probe never starts an RF transmission.
+
+For a cold-start oscillator check use `build.sh tcxo-sim` and `build.sh tcxo`
+from the same board directory. At 54 MHz the latter builds
+`build/imac-54-tcxo/rv32imac.fs`. Load to SRAM as above and use
+`python3 tests/rv32imac/read_status.py --tcxo /dev/cu.usbserial-20250303171`.
+The tcxo.S probe snapshots GetStatus and GetDeviceErrors, sets DIO3 to
+1.8 V with a 5 ms delay, clears the flags, selects STBY_XOSC and snapshots
+both values again. It loops over the saved results without transmitting RF.
+UART high nibbles 1 through C label successive low nibbles of the two
+24-bit snapshots (status then errors, MSB first). F1–F5 indicate BUSY
+timeouts. On the XIAO V1.0 carrier the measured values were 2A 0020
+before and 32 0000 after.
+
+### Bounded LoRa transmit test (Australia, 921 MHz)
+
+Use the 915 MHz antenna and check local power and frequency limits before
+loading. From the repository root, use the same toolchain as below:
+
+```sh
+sh boards/tangnano20k/rv32imac/build.sh lora-sim
+sh boards/tangnano20k/rv32imac/build.sh lora
+# Loading starts a run immediately. SRAM only.
+openFPGALoader -b tangnano20k build/imac-54-lora/rv32imac.fs
+rtl_sdr -f 920750000 -s 1000000 -g 10 -n 15000000 capture.cu8
+python3 tests/rv32imac/lora_capture.py capture.cu8
+```
+
+lora.S sends TANG20K! at SF7, 125 kHz, CR 4/5 with CRC and a -9 dBm
+power setting. It stops after 30 packets spaced 3 s apart at 54 MHz (6 s
+at 27 MHz). The UART repeats the binary completed count, FD for BUSY
+timeout or FE for radio error/timeout. Reloading starts another run.
+The NumPy receiver is specific to this packet format and a nearby, strong
+signal. It checks payload CRC without forward error correction.
 
 For hardware, `H.emitGowinRtlil` emits a Gowin MULT18X18 cell for an unsigned
 product when both inputs fit 18 bits (including explicit zero extensions) and

@@ -52,6 +52,34 @@
       "refresh_stalls": false
     },
     {
+      "name": "gpio_out",
+      "device": "radio output latch",
+      "base": 268435460,
+      "base_hex": "0x10000004",
+      "size": 4,
+      "last_hex": "0x10000007",
+      "read": true,
+      "write": true,
+      "execute": false,
+      "read_cycles": 2,
+      "write_cycles": 2,
+      "refresh_stalls": false
+    },
+    {
+      "name": "gpio_in",
+      "device": "synchronised radio inputs",
+      "base": 268435464,
+      "base_hex": "0x10000008",
+      "size": 4,
+      "last_hex": "0x1000000b",
+      "read": true,
+      "write": false,
+      "execute": false,
+      "read_cycles": 2,
+      "write_cycles": null,
+      "refresh_stalls": false
+    },
+    {
       "name": "sdram",
       "device": "8 MiB SDR SDRAM",
       "base": 2147483648,
@@ -179,13 +207,17 @@
       "data_reads": 1,
       "data_writes": 0,
       "divide_cycles": 0,
-      "data_regions": ["bram", "status", "sdram"],
+      "data_regions": ["bram", "status", "gpio_out", "gpio_in", "sdram"],
       "cycles": [
         {"code": "bram", "data": "bram", "compressed": 7, "aligned_32": 7, "unaligned_32": 9},
         {"code": "bram", "data": "status", "compressed": 7, "aligned_32": 7, "unaligned_32": 9},
+        {"code": "bram", "data": "gpio_out", "compressed": 7, "aligned_32": 7, "unaligned_32": 9},
+        {"code": "bram", "data": "gpio_in", "compressed": 7, "aligned_32": 7, "unaligned_32": 9},
         {"code": "bram", "data": "sdram", "compressed": 12, "aligned_32": 12, "unaligned_32": 14},
         {"code": "sdram", "data": "bram", "compressed": 12, "aligned_32": 12, "unaligned_32": 19},
         {"code": "sdram", "data": "status", "compressed": 12, "aligned_32": 12, "unaligned_32": 19},
+        {"code": "sdram", "data": "gpio_out", "compressed": 12, "aligned_32": 12, "unaligned_32": 19},
+        {"code": "sdram", "data": "gpio_in", "compressed": 12, "aligned_32": 12, "unaligned_32": 19},
         {"code": "sdram", "data": "sdram", "compressed": 17, "aligned_32": 17, "unaligned_32": 24}
       ]
     },
@@ -197,11 +229,13 @@
       "data_reads": 0,
       "data_writes": 1,
       "divide_cycles": 0,
-      "data_regions": ["status", "sdram"],
+      "data_regions": ["status", "gpio_out", "sdram"],
       "cycles": [
         {"code": "bram", "data": "status", "compressed": 7, "aligned_32": 7, "unaligned_32": 9},
+        {"code": "bram", "data": "gpio_out", "compressed": 7, "aligned_32": 7, "unaligned_32": 9},
         {"code": "bram", "data": "sdram", "compressed": 12, "aligned_32": 12, "unaligned_32": 14},
         {"code": "sdram", "data": "status", "compressed": 12, "aligned_32": 12, "unaligned_32": 19},
+        {"code": "sdram", "data": "gpio_out", "compressed": 12, "aligned_32": 12, "unaligned_32": 19},
         {"code": "sdram", "data": "sdram", "compressed": 17, "aligned_32": 17, "unaligned_32": 24}
       ]
     },
@@ -213,13 +247,17 @@
       "data_reads": 1,
       "data_writes": 0,
       "divide_cycles": 0,
-      "data_regions": ["bram", "status", "sdram"],
+      "data_regions": ["bram", "status", "gpio_out", "gpio_in", "sdram"],
       "cycles": [
         {"code": "bram", "data": "bram", "compressed": null, "aligned_32": 7, "unaligned_32": 9},
         {"code": "bram", "data": "status", "compressed": null, "aligned_32": 7, "unaligned_32": 9},
+        {"code": "bram", "data": "gpio_out", "compressed": null, "aligned_32": 7, "unaligned_32": 9},
+        {"code": "bram", "data": "gpio_in", "compressed": null, "aligned_32": 7, "unaligned_32": 9},
         {"code": "bram", "data": "sdram", "compressed": null, "aligned_32": 12, "unaligned_32": 14},
         {"code": "sdram", "data": "bram", "compressed": null, "aligned_32": 12, "unaligned_32": 19},
         {"code": "sdram", "data": "status", "compressed": null, "aligned_32": 12, "unaligned_32": 19},
+        {"code": "sdram", "data": "gpio_out", "compressed": null, "aligned_32": 12, "unaligned_32": 19},
+        {"code": "sdram", "data": "gpio_in", "compressed": null, "aligned_32": 12, "unaligned_32": 19},
         {"code": "sdram", "data": "sdram", "compressed": null, "aligned_32": 17, "unaligned_32": 24}
       ]
     },
@@ -231,11 +269,13 @@
       "data_reads": 0,
       "data_writes": 1,
       "divide_cycles": 0,
-      "data_regions": ["status", "sdram"],
+      "data_regions": ["status", "gpio_out", "sdram"],
       "cycles": [
         {"code": "bram", "data": "status", "compressed": null, "aligned_32": 7, "unaligned_32": 9},
+        {"code": "bram", "data": "gpio_out", "compressed": null, "aligned_32": 7, "unaligned_32": 9},
         {"code": "bram", "data": "sdram", "compressed": null, "aligned_32": 12, "unaligned_32": 14},
         {"code": "sdram", "data": "status", "compressed": null, "aligned_32": 12, "unaligned_32": 19},
+        {"code": "sdram", "data": "gpio_out", "compressed": null, "aligned_32": 12, "unaligned_32": 19},
         {"code": "sdram", "data": "sdram", "compressed": null, "aligned_32": 17, "unaligned_32": 24}
       ]
     },
@@ -261,11 +301,13 @@
       "data_reads": 1,
       "data_writes": 1,
       "divide_cycles": 0,
-      "data_regions": ["status", "sdram"],
+      "data_regions": ["status", "gpio_out", "sdram"],
       "cycles": [
         {"code": "bram", "data": "status", "compressed": null, "aligned_32": 9, "unaligned_32": 11},
+        {"code": "bram", "data": "gpio_out", "compressed": null, "aligned_32": 9, "unaligned_32": 11},
         {"code": "bram", "data": "sdram", "compressed": null, "aligned_32": 19, "unaligned_32": 21},
         {"code": "sdram", "data": "status", "compressed": null, "aligned_32": 14, "unaligned_32": 21},
+        {"code": "sdram", "data": "gpio_out", "compressed": null, "aligned_32": 14, "unaligned_32": 21},
         {"code": "sdram", "data": "sdram", "compressed": null, "aligned_32": 24, "unaligned_32": 31}
       ]
     }
