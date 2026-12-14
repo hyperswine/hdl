@@ -1,0 +1,91 @@
+profile builtin.
+# Tang Nano 20K hdl RV32IMAC. Low bytes of status, GPIO_OUT, GPIO_IN.
+board _ =
+  base = Addr.add (Addr.null Unit) 268435456;
+  { uart = base, pins = Addr.add base 4, sense = Addr.add base 8, timer = Addr.add base 12 }.
+report bus value = Mem.write8 bus.uart value.
+drive bus value = Mem.write8 bus.pins value.
+
+# 16-bit free-running timer, one tick per 4096 clocks at 54 MHz.
+ticks bus = Mem.read16 bus.timer.
+elapsed bus start = (ticks bus + 65536 - start) % 65536.
+waitTicks : (fuel : Int | measure fuel) -> _ -> Int -> Int -> Unit .
+waitTicks fuel bus start period =
+  if fuel <= 0 then Unit else
+  if elapsed bus start >= period then Unit else waitTicks (fuel - 1) bus start period.
+pause bus period = waitTicks (period * 4096) bus (ticks bus) period.
+reset bus =
+  _ = drive bus 4;
+  _ = pause bus 4;
+  _ = drive bus 12;
+  pause bus 4.
+
+ready : (fuel : Int | measure fuel) -> _ -> Bool .
+ready fuel bus =
+  if fuel <= 0 then False else
+  if Mem.read8 bus.sense / 2 % 2 == 0 then True else ready (fuel - 1) bus.
+
+# SPI mode 0. NRST stays high, NSS stays low between bytes.
+bits : (n : Int | measure n) -> _ -> Int -> Int -> Int .
+bits n bus tx rx =
+  if n <= 0 then rx else
+  pins = 8 + 2 * (tx / 128);
+  _ = drive bus pins;
+  _ = drive bus (pins + 1);
+  sample = Mem.read8 bus.sense % 2;
+  _ = drive bus pins;
+  bits (n - 1) bus ((tx * 2) % 256) (rx * 2 + sample).
+
+# Retain the final two response bytes. A BUSY timeout returns -1.
+bytes : (xs : List Int | measure xs) -> _ -> Int -> Int .
+bytes xs bus rx = case xs of
+    Nil -> rx
+  | x :: rest -> value = bits 8 bus x 0; bytes rest bus ((rx % 256) * 256 + value).
+command bus xs =
+  if ready 2000 bus then
+    value = bytes xs bus 0;
+    _ = drive bus 12;
+    value
+  else -1.
+status bus = value = command bus [192,0]; if value < 0 then value else value % 256.
+errors bus = command bus [23,0,0,0].
+
+commands : (frames : List (List Int) | measure frames) -> _ -> Bool .
+commands frames bus = case frames of
+    Nil -> True
+  | frame :: rest -> if command bus frame < 0 then False else commands rest bus.
+
+tcxo bus = commands [[151,2,0,1,64],[7,0,0]] bus. # 1.8 V, 5 ms, clear cold-start errors
+standbyXosc bus = command bus [128,1] >= 0.
+
+# Load a payload once for repeated transmission. DIO2 controls the TX switch.
+valid : (xs : List Int | measure xs) -> Int -> Int .
+valid xs n = case xs of
+    Nil -> n
+  | x :: rest -> if n >= 255 or x < 0 or x > 255 then 0 else valid rest (n + 1).
+# Result codes for the board reporter. 0 success, FD BUSY, FE radio/argument error.
+checkErrors bus =
+  flags = errors bus;
+  if flags < 0 then 253 else if flags == 0 then 0 else 254.
+prepare bus payload =
+  n = valid payload 0;
+  if n == 0 then 254 else
+  _ = reset bus;
+  if not (tcxo bus) then 253 else
+  if commands [
+    [137,127],[157,1],[138,1],[152,225,233], # calibrate, switch, LoRa, 902-928 MHz
+    [134,57,144,0,0],[149,4,7,0,1],[142,247,4], # 921 MHz, SX1262 PA, -9 dBm
+    [139,7,4,1,0],[140,0,12,0,n,1,0], # SF7 BW125 CR4/5, explicit header, CRC
+    [143,0,0],[8,2,1,0,0,0,0,0,0], # buffer bases, IRQ mask
+    14 :: 0 :: payload] bus then checkErrors bus else 253.
+
+poll : (fuel : Int | measure fuel) -> _ -> Int -> Int .
+poll fuel bus start =
+  if fuel <= 0 or elapsed bus start >= 13184 then 254 else
+  irq = command bus [18,0,0,0];
+  if irq < 0 then 253 else
+  if irq / 512 % 2 == 1 then 254 else
+  if irq % 2 == 0 then poll (fuel - 1) bus start else
+  checkErrors bus.
+send bus =
+  if commands [[2,255,255],[131,0,64,0]] bus then poll 1000 bus (ticks bus) else 253.

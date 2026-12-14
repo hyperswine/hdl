@@ -169,6 +169,67 @@ UART high nibbles 1 through C label successive low nibbles of the two
 timeouts. On the XIAO V1.0 carrier the measured values were 2A 0020
 before and 32 0000 after.
 
+### FP-RISC Builtin SX1262 driver (54 MHz)
+
+`builtin/sx1262.fpr` implements mode-0 SPI, BUSY polling, reset, GetStatus,
+GetDeviceErrors, TCXO setup and LoRa TX. The firmware uses the RV32 Builtin
+profile with the FP-RISC checkout's existing startup, runtime and machine
+primitives. No radio operations are implemented by the runtime.
+
+Use a matching FP-RISC source checkout (default `../fprisc`), its built
+`fpr` executable, the RISC-V bare-metal GCC toolchain and the FPGA tools
+described below. Run from the hdl root.
+
+```sh
+export FPR_HOME="$(cd ../fprisc && pwd)"
+sh boards/tangnano20k/rv32imac/build.sh builtin-tcxo-sim
+sh boards/tangnano20k/rv32imac/build.sh builtin-sim
+sh boards/tangnano20k/rv32imac/build.sh builtin-tcxo
+sh boards/tangnano20k/rv32imac/build.sh builtin
+```
+
+The first two run the compiled programs in CXXRTL with an SDRAM model
+and simulated radio responses. The last two build `rv32imac.fs` under
+`build/imac-builtin-tcxo` and `build/imac-builtin-lora`, respectively.
+Building does not program the FPGA.
+
+* `probe.fpr` never transmits. It repeats the same tagged UART snapshots
+  as the TCXO probe above, with F1 for any BUSY timeout.
+* **Loading the demo starts transmission immediately.** `demo.fpr` uses
+  the Australian test settings and antenna described below. It loads
+  TANG20K! once, requests 30 transmissions about three seconds apart,
+  then holds the last UART count. FD means BUSY timeout and FE means
+  invalid payload, device error or TX timeout.
+* For another application, call `board Unit`, then `prepare bus payload`
+  with a list of 1–255 byte values. On zero, call `send bus` for each
+  packet. Both functions return zero on success. The demo's 256 ms
+  radio timeout is intended for short packets.
+
+These targets alone use a 32 KiB boot ROM and a read-only 16-bit timer
+at `0x1000000c` (core clock divided by 4096, wrapping every 4.97 s).
+Use unsigned modular differences over less than one wrap. RV32 Builtin
+cannot consume the I64 result of CPU.csrRead. Code and constants execute
+in place, with BSS, heap and stack in SDRAM. The linker rejects initialized
+writable data because startup only clears BSS.
+
+#### Builtin hardware check (2026-12-14)
+
+Both images met the 54 MHz internal clock constraint in nextpnr at
+56.56 MHz. On the Tang Nano 20K with the Wio-SX1262, the SRAM-loaded
+probe reported status and device errors of `2A 0020` before TCXO setup
+and `32 0000` afterward. The transmitter's UART count reached 30 and held.
+
+The Nooelec NESDR SMArt v5 captured 15 seconds at 1 MS/s tuned to
+920.75 MHz. The decoder below recovered five `TANG20K!` packets with
+valid CRCs (0x8772), spaced 3.000032–3.000048 s apart.
+
+![Five LoRa packets centered at 921 MHz](builtin/fpr-waterfall.png)
+
+The first packet begins 0.660376 s into the capture. Its 12 preamble
+upchirps are followed by the sync symbols, downchirps and encoded data.
+
+![First packet with individual SF7 chirps](builtin/fpr-chirps.png)
+
 ### Bounded LoRa transmit test (Australia, 921 MHz)
 
 Use the 915 MHz antenna and check local power and frequency limits before

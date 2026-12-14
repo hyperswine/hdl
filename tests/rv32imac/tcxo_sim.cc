@@ -1,10 +1,12 @@
 #include "system.cc"
+#include "sdram_model.h"
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 
 int main() {
     cxxrtl_design::p_system d;
+    Sdram ram;
     struct Frame { uint64_t tx, rx; int bits; };
     const Frame frames[] = {
         {0xc000, 0x2a, 16}, {0x17000000, 0x0020, 32},
@@ -26,6 +28,7 @@ int main() {
         d.p_clk.set(false); d.p_rst.set(i < 4); d.step();
         d.p_clk.set(true); d.step(); d.step();
         if (i < 4) continue;
+        ram.edge(d);
         bool cs = !d.p_radio__nss.get<bool>(), clk = d.p_radio__sck.get<bool>();
         if ((cs && i < busyUntil) || (clk && !cs)) throw std::runtime_error("SPI timing");
         if (clk && !clock) {

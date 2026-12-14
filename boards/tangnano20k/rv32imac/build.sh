@@ -12,6 +12,16 @@ case "$mhz" in
 esac
 models="cpu board"
 case "${1:-}" in
+    builtin|builtin-sim|builtin-tcxo|builtin-tcxo-sim)
+        [ "$mhz" = 54 ] || { echo "Builtin radio requires 54 MHz" >&2; exit 2; }
+        board=builtin/board
+        case "$1" in
+            builtin-tcxo*) models=tcxo; program=probe ;;
+            *) models=lora; program=demo ;;
+        esac
+        out="$root/build/imac-builtin-$models"
+        export FPR_HOME="${FPR_HOME:-$root/../fprisc}"
+        export FPR="${FPR:-$FPR_HOME/fpr}" ;;
     lora|lora-sim)
         out="$out-${1}"
         BOOT_ASM="$here/lora.S"
@@ -39,6 +49,9 @@ if [ "${1:-}" = manifest ]; then
     echo "wrote $out/wcet.json"
     exit
 fi
+if [ "$board" = builtin/board ]; then
+    sh "$here/builtin/build.sh" "$program"
+else
 riscv64-unknown-elf-as -march=rv32imac -mabi=ilp32 "${BOOT_ASM:-$root/tests/rv32imac/boot.S}" -o boot.o
 riscv64-unknown-elf-ld -m elf32lriscv -Ttext=0 -e _start boot.o -o boot.elf
 riscv64-unknown-elf-objcopy -O binary boot.elf boot.bin
@@ -49,8 +62,10 @@ image = Path("boot.bin").read_bytes()
 assert len(image) <= 8192, "boot image exceeds BRAM"
 Path("boot.hex").write_text("".join(f"{w:08x}\n" for w, in struct.iter_unpack("<I", image.ljust(8192, b"\0"))))
 PY
+fi
 "$fpr" run "$here/$board.fpr" > board.il
-if [ "${1:-}" = lora-sim ] || [ "${1:-}" = tcxo-sim ] || [ "${1:-}" = sim ] || [ "${1:-}" = radio-sim ]; then
+case "${1:-}" in
+sim|*-sim)
     "$fpr" run "$root/components/rv32imac/core.fpr" > core.il
     "$yosys" -Q -q -p "read_rtlil core.il; hierarchy -check -top rv32imac; check -assert; write_cxxrtl cpu.cc"
     "$yosys" -Q -q -p "read_rtlil core.il; read_rtlil board.il; hierarchy -check -top system; check -assert; write_cxxrtl system.cc"
@@ -59,8 +74,8 @@ if [ "${1:-}" = lora-sim ] || [ "${1:-}" = tcxo-sim ] || [ "${1:-}" = sim ] || [
         "${CXX:-c++}" -O2 -std=c++17 -DCLOCK_MHZ="$mhz" -I"$inc" -I. "$root/tests/rv32imac/${model}_sim.cc" -o "$model-sim"
         "./$model-sim"
     done
-    exit
-fi
+    exit ;;
+esac
 "$fpr" run "$here/hardware.fpr" > core.il
 # The HDL backend emits each eligible multiplier as a physical cell before synthesis.
 "$yosys" -Q -l synth.log -p 'read_rtlil core.il; read_rtlil board.il; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 4 t:MULT18X18; select -assert-any t:SPX9 t:SP t:pROM' > /dev/null
