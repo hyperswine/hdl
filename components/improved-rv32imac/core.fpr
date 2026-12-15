@@ -1,0 +1,28 @@
+# Drop-in board interface. Emit this core instead of rv32imac/core.fpr.
+Base = use "../rv32imac/core".
+C = use "../rv32imac/compressed".
+D = use "../rv32imac/divide".
+E = use "execute".
+F = use "control".
+M = use "multiply".
+R = use "registers".
+T = use "../../src/structural".
+shell =
+  wires = [("rs1",5),("rs2",5),("address1",5),("address2",5),("halfword",16),("mask",4)]
+    + List.map (fn n -> (n,32)) ["rs1_q","rs2_q","instruction","expanded","memory_word","effective","next_pc","alu_result",
+        "a","bdata","wb","load_data","amo_data","store_data","div_result","mul_result","mcycle","mcycleh","minstret","minstreth"]
+    + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op",
+        "div_start","div_done","write_rd","rf_write","read_regs","write","mul_op"];
+  T.moduleText "rv32imac" Base.inputs Base.outputs Nil wires [
+    T.graphInstance "rv_expand" "expand" C.circuit Nil,
+    T.graphInstance "improved_regs" "regs" R.control [("rd",T.select "instruction" 11 7)],
+    R.bank "operand_a" "address1" "rs1_q", R.bank "operand_b" "address2" "rs2_q",
+    T.graphInstance "rv_divide" "divide" D.circuit [("start",T.ref "div_start"),("funct",T.select "instruction" 14 12),
+      ("b",T.ref "bdata"),("done",T.ref "div_done"),("result",T.ref "div_result")],
+    T.graphInstance "improved_mul" "multiply" M.circuit Nil,
+    T.graphInstance "improved_execute" "execute" E.circuit [("result",T.ref "alu_result"),("addr",T.ref "effective")],
+    T.graphInstance "improved_control" "control" F.circuit Nil].
+modules emit = strJoin "\n" [emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
+  emit "improved_regs" R.control,emit "improved_mul" M.circuit,
+  emit "improved_execute" E.circuit,emit "improved_control" F.circuit,shell].
+main = print (modules Base.emit).

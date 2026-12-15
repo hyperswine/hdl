@@ -1,0 +1,37 @@
+# Two identical single-port memories. Read at decode and hold the synchronous
+# outputs until retirement. Writes occur only at retirement. The validity
+# bitmap restores architectural zeroes on reset without clearing the RAMs.
+H = use "../../hdl".
+L = use "std/list".
+S = use "../rv32imac/signals".
+T = use "../../src/structural".
+control =
+  we = H.inputBool "rf_write";
+  rd = H.inputBits "rd" 5;
+  read = H.inputBool "read_regs";
+  valid = H.register "written" 32 0;
+  write = S.both we (S.inv (S.is rd 0));
+  bitFor = fn index -> H.shl (H.const32 1) (H.zext 32 index);
+  seen = fn index -> S.inv (S.is (H.bitAnd valid.current (bitFor index)) 0);
+  port = fn name ->
+    index = H.inputBits name 5;
+    live = H.register (name + "_live") 1 0;
+    { addr = H.mux write rd index, update = live.bindNext (H.mux read (seen index) live.current),
+      value = H.mux live.current (H.input32 (name + "_q")) S.zero };
+  x = port "rs1";
+  y = port "rs2";
+  H.elaborateSeq [x.update,y.update,valid.bindNext (H.mux write (H.bitOr valid.current (bitFor rd)) valid.current)]
+    [("address1",x.addr),("address2",y.addr),("a",x.value),("bdata",y.value),("write",write)].
+
+# One whole-word write enable per copy allows each port to use one BSRAM.
+bank name addr q =
+  enable = (chr 123) + " " + strJoin " " (List.map (fn _ -> T.ref "write") (L.range 0 31)) + " " + (chr 125);
+  dims = [("MEMID","\"$" + name + "\""),("WIDTH","32"),("SIZE","32"),("ABITS","5"),("OFFSET","0"),
+    ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","32'x"),("RD_ARST_VALUE","32'x"),("RD_SRST_VALUE","32'x"),("INIT","1024'x")];
+  ones = ["RD_CLK_ENABLE","RD_CLK_POLARITY","WR_CLK_ENABLE","WR_CLK_POLARITY"];
+  zeros = ["RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
+  ports = [("RD_ADDR",T.ref addr),("WR_ADDR",T.ref addr),("RD_DATA",T.ref q),("WR_DATA",T.ref "wb"),
+    ("RD_CLK",T.ref "clk"),("WR_CLK",T.ref "clk"),("RD_EN",T.ref "read_regs"),("WR_EN",enable),("RD_ARST","1'0"),("RD_SRST","1'0")];
+  strJoin "\n" (["  attribute " + T.ref "ram_style" + " \"block\"","  cell $mem_v2 " + T.ref name] + T.lines "parameter" dims
+    + T.lines "parameter" (List.map (fn n -> (n,"1'1")) ones) + T.lines "parameter" (List.map (fn n -> (n,"1'0")) zeros)
+    + T.lines "connect" ports + ["  end"]).

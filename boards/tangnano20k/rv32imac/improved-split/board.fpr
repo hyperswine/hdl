@@ -1,0 +1,58 @@
+# Separate CPU/cache and memory domains. The SDRAM uses the scale-2
+# single-word timings at 48 MHz (225 us power-up, 11.25 us refresh).
+B = use "../system".
+Ram = use "../sdram".
+C = use "../../../../components/rv32imac/core".
+T = use "../../../../src/structural".
+I = use "../../../../src/rtlil".
+File = use "std/file".
+L = use "std/list".
+names entries = List.map (fn pair -> case pair of (n,_) -> n) entries.
+# Keep the original board port numbers. Appending new inputs preserves
+# the tested netlist ordering, which affects physical placement.
+shell name extra inputs outputs inouts wires body =
+  io = T.ports "input" inputs + T.ports "output" outputs + T.ports "inout" inouts;
+  port = fn pair -> case pair of (n,num) -> I.portDecls [("input",n,1)] num;
+  strJoin "\n" (["module " + T.ref name] + L.concat (List.map port extra)
+    + I.portDecls io 1 + List.map T.net wires + body + ["end",""]).
+system words =
+  wires = [("code",8),("ack",1),("fault",1),("rdata",32),("boot_data",32),("ram_req",1),("ram_data",32),("ram_done",1)] + C.outputs;
+  shell "system" [("mclk",23),("mrst",24),("uart_rx",22)] ([("clk",1),("rst",1),("dq_in",32)] + B.radioInputs)
+    (B.outputs + B.split) Nil wires [
+    T.instanceOf "rv32imac" "cpu" Nil (T.pins (names (C.inputs + C.outputs))),
+    T.instanceOf "fabric" "bus" Nil (T.pins (["pc","uart_rx","uart_tx","clk","rst"] + names B.radioInputs
+      + ["bus_valid","bus_write","bus_mask","bus_addr","bus_wdata","ram_done","ram_data","boot_data","halted","trap_cause",
+         "ack","ram_req","fault","rdata","radio_sck","radio_mosi","radio_nss","radio_nrst","radio_rf_sw","code","led"])),
+    T.instanceOf "split_memory" "memory" Nil (T.pins (["mclk","mrst","clk","rst","ram_req","bus_addr","bus_write",
+      "bus_wdata","bus_mask","dq_in","ram_done","ram_data","dq_drive","dq_out","O_sdram_dqm","O_sdram_addr",
+      "O_sdram_ba","O_sdram_ras_n","O_sdram_cas_n","O_sdram_wen_n"])),
+    T.syncRom "boot_rom" 9 32 words "clk" (T.select "bus_addr" 10 2) "boot_data"].
+
+pll name clock lock fb od extra =
+  T.instanceOf "rPLL" name [("FCLKIN","\"27\""),("IDIV_SEL","8"),("FBDIV_SEL",str fb),
+    ("ODIV_SEL",str od),("PSDA_SEL","\"1010\""),("DUTYDA_SEL","\"1000\""),("DEVICE","\"GW2AR-18C\"")]
+    ([("CLKIN",T.ref "clk_27m"),("CLKOUT",T.ref clock)] + extra + [("LOCK",T.ref lock)]
+      + List.map (fn n -> (n,"1'0")) ["RESET","RESET_P","CLKFB"]
+      + List.map (fn n -> (n,"6'0")) ["FBDSEL","IDSEL","ODSEL"]
+      + List.map (fn n -> (n,"4'0")) ["PSDA","DUTYDA","FDLY"]).
+bothLocks = I.cell "and" (T.ref "both_locks") [I.param "A_SIGNED" "0",I.param "B_SIGNED" "0",
+  I.param "A_WIDTH" "1",I.param "B_WIDTH" "1",I.param "Y_WIDTH" "1"]
+  [I.pin "A" (T.ref "clock_ok"),I.pin "B" (T.ref "mlock"),I.pin "Y" (T.ref "locked")].
+memoryReset = I.cell "adff" (T.ref "mreset_sync") [I.param "WIDTH" "3",I.param "CLK_POLARITY" "1",
+  I.param "ARST_POLARITY" "0",I.param "ARST_VALUE" "3'111"] [
+  I.pin "CLK" (T.ref "mclk"),I.pin "ARST" (T.ref "locked"),I.pin "Q" (T.ref "mreset_pipe"),
+  I.pin "D" ((chr 123) + " " + T.select "mreset_pipe" 1 0 + " 1'0 " + (chr 125))].
+top =
+  shell "top" [("uart_rx",22)] ([("clk_27m",1)] + B.radioInputs)
+    (B.outputs + [("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
+    [("IO_sdram_dq",32)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32)] + B.split
+      + [("mclk",1),("mlock",1),("clock_ok",1),("mreset_pipe",3)])
+    [bothLocks,pll "clocks" "clk" "clock_ok" 27 8 Nil,pll "mem_pll" "mclk" "mlock" 15 16 [("CLKOUTP",T.ref "O_sdram_clk")],
+     memoryReset,B.resetPipe,T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
+     I.connect (T.ref "O_sdram_cke") "1'1",I.connect (T.ref "O_sdram_cs_n") "1'0",
+     T.instanceOf "system" "soc" Nil ([("mclk",T.ref "mclk"),("mrst",T.select "mreset_pipe" 2 2)]
+       + T.pins (["uart_rx","clk","dq_in"] + names (B.outputs + B.split + B.radioInputs)) + [("rst",T.select "reset_pipe" 2 2)])].
+main = case File.readBytes "loader.bin" of
+    Err msg -> error msg
+  | Ok bytes -> print (strJoin "\n" [C.emit "sdram" (Ram.circuit 2),
+      system (List.map (B.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),top]).

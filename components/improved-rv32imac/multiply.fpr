@@ -1,0 +1,28 @@
+# Execute captures the four DSP products. Multiply combines them, then
+# retirement applies the sign correction. Operands stay fixed throughout.
+H = use "../../hdl".
+S = use "../rv32imac/signals".
+circuit =
+  a = H.input32 "a";
+  b = H.input32 "bdata";
+  i = H.input32 "instruction";
+  f = H.slice 14 12 i;
+  mul = S.both (S.is (H.slice 6 0 i) 51) (S.both (S.is (H.slice 31 25 i) 1) (S.inv (H.bit 2 f)));
+  lo = fn x -> H.zext 32 (H.trunc 16 x);
+  hi = fn x -> H.zext 32 (H.slice 31 16 x);
+  part = fn name x y -> r = H.register name 32 0; { q = r.current, update = r.bindNext (H.mul x y) };
+  ll = part "ll" (lo a) (lo b);
+  lh = part "lh" (lo a) (hi b);
+  hl = part "hl" (hi a) (lo b);
+  hh = part "hh" (hi a) (hi b);
+  mid = H.add (hi ll.q) (H.add (lo lh.q) (lo hl.q));
+  upper = H.add hh.q (H.add (hi mid) (H.add (hi lh.q) (hi hl.q)));
+  signedA = S.both (S.anyOf f [1,2]) (H.bit 31 a);
+  signedB = S.both (S.is f 1) (H.bit 31 b);
+  correction = H.register "correction" 32 0;
+  product = H.register "product" 32 0;
+  low = H.concat (H.trunc 16 mid) (H.trunc 16 ll.q);
+  H.elaborateSeq [ll.update,lh.update,hl.update,hh.update,
+    correction.bindNext (H.add (H.mux signedA b S.zero) (H.mux signedB a S.zero)),
+    product.bindNext (H.mux (S.is f 0) low upper)]
+    [("mul_op",mul),("mul_result",H.sub product.current correction.current)].

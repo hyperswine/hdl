@@ -10,8 +10,14 @@ case "$mhz" in
     54) board=system; out="$root/build/imac-54" ;;
     *) echo "CLOCK_MHZ must be 27 or 54" >&2; exit 2 ;;
 esac
+core="$root/components/rv32imac/core.fpr"
+hardware="$here/hardware.fpr"
 models="cpu board"
 case "${1:-}" in
+    improved-core|improved-sim)
+        out="$root/build/improved-${out##*/}"
+        core="$root/components/improved-rv32imac/core.fpr"
+        hardware="$root/components/improved-rv32imac/hardware.fpr" ;;
     builtin|builtin-sim|builtin-tcxo|builtin-tcxo-sim)
         [ "$mhz" = 54 ] || { echo "Builtin radio requires 54 MHz" >&2; exit 2; }
         board=builtin/board
@@ -66,7 +72,7 @@ fi
 "$fpr" run "$here/$board.fpr" > board.il
 case "${1:-}" in
 sim|*-sim)
-    "$fpr" run "$root/components/rv32imac/core.fpr" > core.il
+    "$fpr" run "$core" > core.il
     "$yosys" -Q -q -p "read_rtlil core.il; hierarchy -check -top rv32imac; check -assert; write_cxxrtl cpu.cc"
     "$yosys" -Q -q -p "read_rtlil core.il; read_rtlil board.il; hierarchy -check -top system; check -assert; write_cxxrtl system.cc"
     inc=$("${YOSYS_CONFIG:-yosys-config}" --datdir)/include/backends/cxxrtl/runtime
@@ -76,10 +82,17 @@ sim|*-sim)
     done
     exit ;;
 esac
-"$fpr" run "$here/hardware.fpr" > core.il
+"$fpr" run "$hardware" > core.il
 # The HDL backend emits each eligible multiplier as a physical cell before synthesis.
 "$yosys" -Q -l synth.log -p 'read_rtlil core.il; read_rtlil board.il; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 4 t:MULT18X18; select -assert-any t:SPX9 t:SP t:pROM' > /dev/null
-nextpnr-himbaechel --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C \
+# Optional timing-focused placement for the improved core only.
+case "${1:-}:${IMPROVED_PLACEMENT:-default}" in
+    improved-core:weighted) set -- --placer-heap-timingweight 20 --placer-heap-critexp 3 ;;
+    improved-core:default) set -- ;;
+    improved-core:*) echo "IMPROVED_PLACEMENT must be default or weighted" >&2; exit 2 ;;
+    *) set -- ;;
+esac
+nextpnr-himbaechel "$@" --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C \
     --vopt "cst=$here/pins.cst" --freq "$mhz" --json mapped.json --write board-routed.json \
     --report board-timing.json
 gowin_pack -d GW2A-18C -o rv32imac.fs board-routed.json
