@@ -112,7 +112,7 @@ vector indexed by node id, and looks up inputs and register state through maps b
 step. On a 2048-entry, 32-bit register file (18,434 nodes, 2,047 registers):
 
 | stage | before 2026-12-03 | now |
-|---|---|---|
+| --- | --- | --- |
 | validate | 0.94 s | 0.05 s |
 | one simulated cycle | 637 ms | 5.0 ms |
 | optimise | 0.65 s | 0.02 s |
