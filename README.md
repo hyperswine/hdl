@@ -246,7 +246,9 @@ fpr sol project.sol artys7 load build/artys7/fir/fir.bit
 fpr sol project.sol artys7 check fir /dev/cu.usbserial-<serial>1
 ```
 
-Set `ARTY_FTDI_SERIAL` when another FTDI device is attached. `fir` and
+After the check, passed or failed, `check` loads `blank_artys7` into SRAM so the
+LEDs go off; pass `--keep` to leave the demo running. `artys7 blank` does the same
+on its own. Set `ARTY_FTDI_SERIAL` when another FTDI device is attached. `fir` and
 `ram_checksum` use the generic RTLIL emitter here, so yosys maps them to DSP48E1
 and RAMB18E1 itself.
 

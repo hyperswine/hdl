@@ -11,7 +11,9 @@
 #   fpr sol tools/artys7.sol demo <name>               # a Tang Nano demo, run at 27 MHz -> build/artys7/<name>/<name>.bit
 #   fpr sol tools/artys7.sol load <file.bit>           # SRAM (lost at power-off)
 #   fpr sol tools/artys7.sol flash <file.bit>          # SPI flash (persistent: the power-on image)
-#   fpr sol tools/artys7.sol check <name> <uart>       # compare a demo's UART output with software
+#   fpr sol tools/artys7.sol check <name> <uart> [--keep]  # compare a demo's UART output with software,
+#                                                      # then load the blank image (LEDs off) unless --keep
+#   fpr sol tools/artys7.sol blank                     # load the blank image into SRAM now
 #
 # `demo` reuses the Tang Nano demo netlists (boards/tangnano20k/demo.fpr, the
 # board examples, the framed fir/ram_checksum tops) unchanged, so the same
@@ -23,6 +25,7 @@
 
 
 C = use "sol/lib/project".
+P = use "sol/lib/proc".
 
 part = "xc7s50csga324-1".
 
@@ -183,9 +186,22 @@ loader extra bit =
   _ = C.live ([ossBin "openFPGALoader"] + board + extra + [bit]);
   Unit.
 
-check name port =
+isFile path = case C.observe ["/bin/test", "-f", path] of ProcessResult 0 _ _ -> True | _ -> False.
+
+# The quiet image: every LED off, the UART idle. Built once, then reused.
+blankBit = "build/artys7/blank_artys7.bit".
+loadBlank u =
+  _ = if isFile blankBit then "" else synthesise "examples/blank_artys7.fpr";
+  _ = loader Nil blankBit;
+  C.passed "loaded {blankBit}: LEDs off".
+
+# Compare the running demo with software, then (unless keep) load the blank
+# image so the board does not stay busy, whether or not the check passed.
+check name port keep =
   script = if isIn name uartChecked then "tools/check-demo-uart.py" else "tools/check-demo.py";
-  _ = C.live ["python3", script, name, "--port", port];
+  code = C.need (Proc.inheritNow (P.spec ["python3", script, name, "--port", port]));
+  _ = if keep then "" else loadBlank Unit;
+  _ = C.check "{name}: the board check failed (exit {code})" (code == 0);
   Unit.
 
 >! case args Unit of
@@ -193,5 +209,7 @@ check name port =
   | ["demo", name] -> _ = demo name; Unit
   | ["load", bit] -> _ = loader Nil bit; _ = C.passed "loaded {bit} into the Arty S7's SRAM"; Unit
   | ["flash", bit] -> _ = loader ["-f", "--verify"] bit; _ = C.passed "flashed {bit} to the Arty S7's SPI flash"; Unit
-  | ["check", name, port] -> check name port
-  | _ -> print "Usage: fpr sol tools/artys7.sol synthesise <example.fpr> | demo <name> | load <file.bit> | flash <file.bit> | check <name> <uart>".
+  | ["check", name, port] -> check name port False
+  | ["check", name, port, "--keep"] -> check name port True
+  | ["blank"] -> _ = loadBlank Unit; Unit
+  | _ -> print "Usage: fpr sol tools/artys7.sol synthesise <example.fpr> | demo <name> | load <file.bit> | flash <file.bit> | check <name> <uart> [--keep] | blank".

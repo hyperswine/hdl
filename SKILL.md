@@ -219,8 +219,8 @@ touches hardware:
 `boards/artys7.fpr` has the same shape as the Tang module: `emitXdc`, `emitBundle`, `emitRtlilBundle`, `clkHz` (12 MHz),
 `baudDiv` (115200 is 104). Ports: `clk`, `rst` (BTN0), `led` (4, active high: no inversion), `rgb` (6), `btn` (4), `sw` (3),
 `uart_tx`, `uart_rx`. Build, load and check with `fpr sol project.sol artys7 synthesise|demo|load|flash|check` (openXC7 in
-`$OPENXC7` or `~/Documents/Libs/openxc7`). `demo <name>` runs a Tang example at 27 MHz through an MMCM shell. `flash` writes
-persistent SPI flash; `load` is SRAM.
+`$OPENXC7` or `~/Documents/Libs/openxc7`). `demo <name>` runs a Tang example at 27 MHz through an MMCM shell. `check` loads the blank
+image (LEDs off) afterwards unless `--keep`. `flash` writes persistent SPI flash; `load` is SRAM.
 
 ## Gotchas
 - `H.Signal` in a type annotation is not this library's type (`cannot unify Signal@...`). Leave helpers unannotated, write
