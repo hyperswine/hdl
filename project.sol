@@ -9,6 +9,7 @@
 #   fpr sol project.sol synthesise [examples/uart_hello_tn20k.fpr]
 #   fpr sol project.sol load [build/uart_hello_tn20k.fs]
 #   fpr sol project.sol flash [build/uart_hello_tn20k.fs]
+#   fpr sol project.sol artys7 <synthesise|demo|load|flash|check> ...   (tools/artys7.sol)
 
 
 C = use "sol/lib/project".
@@ -26,4 +27,5 @@ C = use "sol/lib/project".
   | ["load", fs] -> _ = C.live ["fpr", "sol", "tools/flash.sol", fs]; Unit
   | ["flash"] -> _ = C.live ["fpr", "sol", "tools/flash.sol", "--flash", "build/blinky_tn20k.fs"]; Unit
   | ["flash", fs] -> _ = C.live ["fpr", "sol", "tools/flash.sol", "--flash", fs]; Unit
-  | _ -> print "Usage: fpr sol project.sol test | build <example.fpr> [out.v] | verify | manifest | synthesise [<example.fpr>] | load [<bit.fs>] | flash [<bit.fs>]".
+  | "artys7" :: rest -> _ = C.live (["fpr", "sol", "tools/artys7.sol"] + rest); Unit
+  | _ -> print "Usage: fpr sol project.sol test | build <example.fpr> [out.v] | verify | manifest | synthesise [<example.fpr>] | load [<bit.fs>] | flash [<bit.fs>] | artys7 <command> ...".

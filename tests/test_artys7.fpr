@@ -1,0 +1,52 @@
+# tests/test_artys7.fpr -- Tests for boards/artys7.fpr and its examples.
+
+Test = use "std/test".
+Res = use "std/result".
+Str = use "std/string".
+L = use "std/list".
+H = use "../hdl".
+Board = use "../boards/artys7".
+Blank = use "../examples/blank_artys7".
+Blinky = use "../examples/blinky_artys7".
+
+xdcOf circuit = case Board.emitXdc circuit of Ok x -> x | Err e -> "ERROR {e}".
+
+ledsAfter n = case H.runCycles (Blinky.circuitOf 6) ((True, Nil) :: replicate n (False, Nil)) of
+    Err _ -> 0 - 1
+  | Ok rows -> case L.reverse rows of
+        outs :: _ -> (case H.getOutput "led" outs of Ok b -> H.bitsValue b | Err _ -> 0 - 1)
+      | Nil -> 0 - 1.
+
+replicate : (n : Int | measure n) -> a -> List a .
+replicate n x | n <= 0 = Nil.
+replicate n x = x :: replicate (n - 1) x.
+
+tests =
+  blankXdc = xdcOf Blank.circuit;
+  blinkyXdc = xdcOf Blinky.circuit;
+  blankOff = case H.evalCircuit Blank.circuit Nil of
+      Ok outs -> (case (H.getOutput "led" outs, H.getOutput "rgb" outs, H.getOutput "uart_tx" outs) of
+          (Ok l, Ok r, Ok t) -> H.bitsValue l == 0 and H.bitsValue r == 0 and H.bitsValue t == 1
+        | _ -> False)
+    | Err _ -> False;
+  [
+    Test.that "artys7: emitXdc pins every LED and holds the UART" (
+      Str.contains "PACKAGE_PIN E18 IOSTANDARD LVCMOS33 } [get_ports \{ led[0] }]" blankXdc
+      and Str.contains "PACKAGE_PIN H15 IOSTANDARD LVCMOS33 } [get_ports \{ led[3] }]" blankXdc
+      and Str.contains "PACKAGE_PIN J15 IOSTANDARD LVCMOS33 } [get_ports \{ rgb[0] }]" blankXdc
+      and Str.contains "PACKAGE_PIN E14 IOSTANDARD LVCMOS33 } [get_ports \{ rgb[5] }]" blankXdc
+      and Str.contains "PACKAGE_PIN R12 IOSTANDARD LVCMOS33 } [get_ports \{ uart_tx }]" blankXdc
+      and not (Str.contains "clk" blankXdc)),
+    Test.that "artys7: a sequential design gets the 12 MHz clock and BTN0 reset" (
+      Str.contains "PACKAGE_PIN F14 IOSTANDARD LVCMOS33 } [get_ports \{ clk }]" blinkyXdc
+      and Str.contains "create_clock -add -name sys_clk_pin -period 83.333" blinkyXdc
+      and Str.contains "PACKAGE_PIN G15 IOSTANDARD LVCMOS33 } [get_ports \{ rst }]" blinkyXdc
+      and not (Str.contains "rgb" blinkyXdc)),
+    Test.that "artys7: unknown ports are refused" (Res.isErr (Board.emitXdc (H.elaborate [("unknown_pin", H.constBool True)]))),
+    Test.that "artys7: a 6-bit led bus is refused (the Arty has four)" (Res.isErr (Board.emitXdc (H.elaborate [("led", H.constBits 6 0)]))),
+    Test.that "artys7: baudDiv 115200 at 12 MHz is 104" (Board.baudDiv 115200 == 104),
+    Test.that "blank_artys7: every LED off and the UART idle" blankOff,
+    Test.that "blinky_artys7: the LEDs show the top four bits of 19 (each row is before its edge)" (ledsAfter 20 == 4)
+  ].
+
+main = Test.run tests.

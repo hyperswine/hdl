@@ -32,6 +32,7 @@ A pure, source-only embedded hardware description language for describing, valid
   - `sol project.sol verify` — emits Verilog for all 10 examples and cross-checks with `iverilog` and `yosys` when installed.
   - `sol project.sol manifest` — regenerates the RV32IMAC WCET timing manifests in `boards/tangnano20k/rv32imac/wcet/`.
   - `sol project.sol synthesise` / `sol project.sol flash` — Tang Nano 20K bitstream synthesis and flashing.
+  - `sol project.sol artys7 ...` — Arty S7-50 bitstreams, loading and checks (see [Run on the Arty S7](#run-on-the-arty-s7-50)).
 
 ## Composing stateful components
 
@@ -214,6 +215,48 @@ its complete message, and the RV32 board example reported `RV32I x1=0x37`.
 The USB bridge briefly stopped forwarding FPGA bytes while JTAG remained
 available. A soft reboot of the BL616 debugger restored forwarding. The
 previously verified RV32IMAC UART diagnostic served as the control.
+
+## Run on the Arty S7-50
+
+[boards/artys7.fpr](boards/artys7.fpr) is board support for the Digilent Arty S7-50
+(Spartan-7 XC7S50, 12 MHz oscillator). Like the Tang Nano module, it generates the
+pin constraints (`.xdc`) from a circuit's ports: `clk` (12 MHz), `rst` (BTN0),
+`led` (4 green LEDs, active high), `rgb` (both RGB LEDs, r0 g0 b0 r1 g1 b1),
+`btn` (4), `sw` (SW0-SW2), `uart_tx` and `uart_rx`. The flow is open source:
+yosys, [openXC7](https://github.com/openXC7) (nextpnr-himbaechel for Xilinx and
+Project X-Ray) and openFPGALoader. `tools/artys7.sol` finds openXC7 in `$OPENXC7`
+or `~/Documents/Libs/openxc7`.
+
+```sh
+fpr sol project.sol artys7 synthesise examples/blinky_artys7.fpr   # build/artys7/blinky_artys7.bit
+fpr sol project.sol artys7 load build/artys7/blinky_artys7.bit     # SRAM, lost at power-off
+fpr sol project.sol artys7 synthesise examples/blank_artys7.fpr
+fpr sol project.sol artys7 flash build/artys7/blank_artys7.bit     # the power-on image: all LEDs off
+```
+
+`artys7 demo <name>` builds any of the 19 Tang Nano examples above for the Arty
+without changing them: an MMCM turns 12 MHz into exactly 27 MHz (x63/28), the
+Tang's active-low `led[3:0]` drive the four LEDs, and `uart_tx` is the USB UART.
+`artys7 check <name> <uart>` then runs the same host checker, so the board is
+compared with the same independent software results:
+
+```sh
+fpr sol project.sol artys7 demo fir
+fpr sol project.sol artys7 load build/artys7/fir/fir.bit
+fpr sol project.sol artys7 check fir /dev/cu.usbserial-<serial>1
+```
+
+Set `ARTY_FTDI_SERIAL` when another FTDI device is attached. `fir` and
+`ram_checksum` use the generic RTLIL emitter here, so yosys maps them to DSP48E1
+and RAMB18E1 itself.
+
+### Arty S7-50 verification, 2026-12-16
+
+All 19 Tang Nano examples were built with `artys7 demo`, loaded into SRAM and
+checked over the USB UART with `artys7 check`: every one passed. All met
+27 MHz with room to spare; the slowest clock was `ram_checksum` at 188 MHz.
+`fir` used 4 DSP48E1 and `ram_checksum` 4 RAMB18E1; no design used more than
+1% of the LUTs. `blank_artys7` was flashed as the board's power-on image.
 
 ## Emit a Tang Nano netlist directly
 

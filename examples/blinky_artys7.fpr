@@ -1,0 +1,19 @@
+# examples/blinky_artys7.fpr -- Arty S7-50 4-LED counter on the 12 MHz clock.
+#
+# A W-bit free-running counter drives the four green LEDs from its top bits.
+# For 12 MHz hardware, W = 26 makes the slowest LED change about every 2.8 s.
+# BTN0 is `rst` and restarts the count.
+
+H = use "../hdl".
+Board = use "../boards/artys7".
+
+circuitOf w =
+  cnt = H.register "cnt" w 0;
+  H.elaborateSeq [cnt.bindNext (H.add cnt.current (H.constBits w 1))]
+    [("led", Board.ledsActiveHigh (H.slice (w - 1) (w - 4) cnt.current))].
+
+circuit = circuitOf 26.
+
+main = case Board.emitBundle "blinky_artys7" (H.optimise circuit) of
+    Ok bundle -> print bundle
+  | Err e -> error e.

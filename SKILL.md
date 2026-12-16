@@ -43,7 +43,7 @@ Imports:
 ```haskell
 H   = use "hdl".                      # the API
 Alu = use "hdl/components/alu".       # a component
-B   = use "hdl/boards/tangnano20k".   # board support
+B   = use "hdl/boards/tangnano20k".   # board support (or "hdl/boards/artys7")
 Sg  = use "hdl/src/signal".           # only for type names: Sg.Signal, Sg.RegDef
 ```
 
@@ -215,6 +215,13 @@ touches hardware:
 - `project.sol flash FILE` or `flash.sol --flash` writes **persistent SPI flash**. The README calls its `project.sol flash`
   line volatile; the source passes `-f`. Use `load`.
 
+## Arty S7-50
+`boards/artys7.fpr` has the same shape as the Tang module: `emitXdc`, `emitBundle`, `emitRtlilBundle`, `clkHz` (12 MHz),
+`baudDiv` (115200 is 104). Ports: `clk`, `rst` (BTN0), `led` (4, active high: no inversion), `rgb` (6), `btn` (4), `sw` (3),
+`uart_tx`, `uart_rx`. Build, load and check with `fpr sol project.sol artys7 synthesise|demo|load|flash|check` (openXC7 in
+`$OPENXC7` or `~/Documents/Libs/openxc7`). `demo <name>` runs a Tang example at 27 MHz through an MMCM shell. `flash` writes
+persistent SPI flash; `load` is SRAM.
+
 ## Gotchas
 - `H.Signal` in a type annotation is not this library's type (`cannot unify Signal@...`). Leave helpers unannotated, write
   `_`, or import `hdl/src/signal` and use `Sg.Signal`.
@@ -237,7 +244,7 @@ touches hardware:
 ## Development
 Run from the repository root with a main-built `fpr` first on PATH (the tools call `fpr`):
 ```sh
-fpr sol project.sol test      # 41 core + 11 board tests
+fpr sol project.sol test      # 41 core + 11 Tang + 7 Arty board tests
 fpr sol project.sol verify    # emits 10 examples, then iverilog and yosys if installed
 fpr run examples/counter.fpr > build/counter.v      # Verilog for one example
 sh tools/tang-demo.sh counter sim   # accelerated RTLIL simulation and LED sequence check

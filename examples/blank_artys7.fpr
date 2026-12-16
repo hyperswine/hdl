@@ -1,0 +1,19 @@
+# examples/blank_artys7.fpr -- Arty S7-50 image that keeps every user LED off.
+#
+# Drives the four green LEDs and both RGB LEDs low and holds the UART line idle,
+# so nothing floats. A quiet default for the board's flash:
+#   fpr sol project.sol artys7 synthesise examples/blank_artys7.fpr
+#   fpr sol project.sol artys7 flash build/artys7/blank_artys7.bit
+
+H = use "../hdl".
+Board = use "../boards/artys7".
+
+circuit = H.elaborate [
+  ("led", H.constBits 4 0),
+  ("rgb", H.constBits 6 0),
+  ("uart_tx", H.constBool True)
+].
+
+main = case Board.emitBundle "blank_artys7" circuit of
+    Ok bundle -> print bundle
+  | Err e -> error e.
