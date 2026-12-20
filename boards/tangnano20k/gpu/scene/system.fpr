@@ -1,0 +1,49 @@
+# Reuse the Spectre fabric, replacing the pins page by a triangle unit.
+T = use "../../../../src/structural".
+I = use "../../../../src/rtlil".
+File = use "std/file".
+L = use "std/list".
+Core = use "../../../../components/rv32imac/core".
+Plain = use "../../rv32imac/system".
+Ram = use "../../rv32imac/sdram".
+Fabric = use "../../spectre32/fabric".
+Serial = use "../../spectre32/serial".
+Spi = use "../../spectre32/spi".
+Gpu = use "raster".
+scale = 1.
+devices = [("serial","uart",Serial.circuit 234),("sd","spi",Spi.circuit),("raster","pins",Gpu.circuit)].
+names ports = List.map (fn pair -> case pair of (n,_) -> n) ports.
+inputs = [("uart_rx",1),("sd_dat0",1)].
+outputs = [("uart_tx",1),("sd_clk",1),("sd_cmd",1),("sd_dat3",1)] + Plain.sdramPorts.
+system words =
+  blocks = names Fabric.blocks;
+  wires = [("ack",1),("fault",1),("rdata",32),("boot_data",32),("fast_data",32),("fast_addr",14),("short_addr",12),("fast_write",4),("ram_req",1),("ram_data",32),("ram_done",1),
+      ("io_addr",32),("io_wdata",32),("io_mask",4),("io_write",1),("break",1),("line_uart",1),
+      ("fb_addr",14),("fb_write",2),("fb_in",16),("pixel",16),("tex_addr",13),("tex_write",1),("tex_in",8),("texel",8)]
+    + Core.outputs + List.map (fn n -> ("select_" + n,1)) blocks
+    + List.map (fn n -> (n + "_rdata",32)) blocks + List.map (fn n -> (n + "_fault",1)) blocks;
+  device = fn d -> case d of (kind,name,graph) ->
+    T.graphInstance kind name graph ([("select",T.ref ("select_" + name)),("io_rdata",T.ref (name + "_rdata")),("io_fault",T.ref (name + "_fault"))]
+      + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
+  unused = fn name -> [I.connect (T.ref (name + "_rdata")) "32'0",I.connect (T.ref (name + "_fault")) "1'1"];
+  T.moduleText "system" ([("clk",1),("rst",1),("dq_in",32)] + inputs) (outputs + Plain.split) Nil wires (
+    [T.instanceOf "rv32imac" "cpu" Nil (T.pins (names (Core.inputs + Core.outputs))),
+     T.graphInstance "fabric" "bus" Fabric.circuit [("bus_fetch","1'0")],
+     T.graphInstance "sdram" "memory" (Ram.circuit scale) Nil,
+     T.syncRom "boot_rom" 11 32 words "clk" (T.select "bus_addr" 12 2) "boot_data",
+     I.connect (T.ref "short_addr") (T.select "fast_addr" 11 0),T.syncRam "fast_ram" 12 32 "clk" "short_addr" "bus_wdata" "fast_write" "fast_data",
+     T.syncRam "frame" 14 16 "clk" "fb_addr" "fb_in" "fb_write" "pixel",
+     T.syncRam "atlas" 13 8 "clk" "tex_addr" "tex_in" "tex_write" "texel"]
+    + unused "supervisor" + unused "plic" + unused "sound" + List.map device devices).
+top = topFor scale.
+topFor multiplier =
+  T.moduleText "top" ([("clk_27m",1)] + inputs) (outputs + [("led",6),("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
+    [("IO_sdram_dq",32)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32)] + Plain.split)
+    [Plain.pll multiplier,Plain.resetPipe,T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
+     I.connect (T.ref "led") "6'111111",I.connect (T.ref "O_sdram_cke") "1'1",I.connect (T.ref "O_sdram_cs_n") "1'0",
+     T.instanceOf "system" "soc" Nil (T.pins (["clk","dq_in"] + names (inputs + outputs + Plain.split)) + [("rst",T.select "reset_pipe" 2 2)])].
+main = case File.readBytes "boot.bin" of
+    Err msg -> error msg
+  | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" Fabric.circuit,Core.emit "sdram" (Ram.circuit scale)]
+      + List.map (fn d -> case d of (kind,_,graph) -> Core.emit kind graph) devices
+      + [system (List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),top])).

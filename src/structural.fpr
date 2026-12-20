@@ -72,8 +72,11 @@ syncRam name aw width clk addr writeData byteEnable readData =
       (select readData (lane * 8 + 7) (lane * 8))) lanes).
 
 ramByte name aw size clk addr writeData enable readData =
-    width = 8;
-    wrEn = (chr 123) + " " + strJoin " " (List.map (fn bit -> enable) (L.range 0 7)) + " " + (chr 125);
+    ramWord 8 name aw size clk addr writeData enable readData.
+
+# One write enable for the whole word, including 16-bit depth/colour banks.
+ramWord width name aw size clk addr writeData enable readData =
+    wrEn = (chr 123) + " " + strJoin " " (List.map (fn bit -> enable) (L.range 0 (width - 1))) + " " + (chr 125);
     dims = [("MEMID","\"${escapedName name}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
       ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","{width}'x"),("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),
       ("INIT","{size * width}'x")];

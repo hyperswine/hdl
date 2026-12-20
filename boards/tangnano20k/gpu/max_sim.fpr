@@ -1,0 +1,3 @@
+Q = use "quad".
+Core = use "../../../components/rv32imac/core".
+main = print (Q.generateFor True Core.emit 2).

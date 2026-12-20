@@ -1,0 +1,3 @@
+B = use "boxes".
+Core = use "../../../../components/rv32imac/core".
+main = print (B.generate Core.emit 2 2).

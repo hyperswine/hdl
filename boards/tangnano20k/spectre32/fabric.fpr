@@ -26,7 +26,10 @@ decodes region addr = case region of (_,base,bits) -> S.is (H.slice 31 bits addr
 # The supervisor answers for both the finisher page and the CLINT.
 blocks = [("supervisor",["exit","clint"]),("plic",["plic"]),("uart",["uart"]),("spi",["spi"]),("pins",["pins"]),("sound",["sound"])].
 
-circuit =
+circuit = circuitFor False.
+# Optional next instruction read during idle clocks for RAM-resident programs.
+# A tag is valid for exactly the next cycle, never after a store.
+circuitFor ahead =
   addr = H.input32 "bus_addr";
   valid = H.inputBool "bus_valid";
   wr = H.inputBool "bus_write";
@@ -60,18 +63,26 @@ circuit =
   reply = S.choose (List.map (fn pair -> case pair of (name,hit) -> (hit,H.input32 "{name}_rdata")) chosen) S.zero;
   refuse = S.choose (List.map (fn pair -> case pair of (name,hit) -> (hit,H.inputBool "{name}_fault")) chosen) (H.constBool True);
   take = fn r value -> r.bindNext (mux start value r.current);
-  H.elaborateSeq [
+  tag = H.register "prefetch_tag" 14 0;
+  primed = H.register "primed" 1 0;
+  spec = H.add (H.slice 15 2 (H.input32 "pc")) (c 14 1);
+  index = H.slice 15 2 addr;
+  hit = if ahead then both primed.current (both isFast (both valid (both (S.inv wr) (H.eq tag.current index)))) else c 1 0;
+  pre = if ahead then [primed.bindNext (S.inv valid),tag.bindNext spec] else Nil;
+  fastAck = if ahead then either localAck.current hit else localAck.current;
+  fastData = if ahead then either fromFast.current hit else fromFast.current;
+  H.elaborateSeq (pre + [
     step.bindNext (S.choose [(start,c 2 1),(selected,c 2 2)] (c 2 0)),
-    localAck.bindNext (both valid (both local (S.inv localAck.current))),
+    localAck.bindNext (both valid (both local (S.inv fastAck))),
     fromRam.bindNext isRam,fromBoot.bindNext isBoot,fromFast.bindNext isFast,
     take heldAddr addr,take heldData (H.input32 "bus_wdata"),take heldMask (H.inputBits "bus_mask" 4),take heldWrite wr,
     take heldFetch (H.inputBool "bus_fetch"),
-    answer.bindNext reply,fault.bindNext refuse] ([
-    ("ack",either ready (either localAck.current (both fromRam.current (H.inputBool "ram_done")))),
+    answer.bindNext reply,fault.bindNext refuse]) ([
+    ("ack",either ready (either fastAck (both fromRam.current (H.inputBool "ram_done")))),
     ("fault",both ready fault.current),
-    ("rdata",S.choose [(fromRam.current,H.input32 "ram_data"),(fromFast.current,H.input32 "fast_data"),(localAck.current,H.input32 "boot_data")] answer.current),
+    ("rdata",S.choose [(if ahead then both fromRam.current (S.inv hit) else fromRam.current,H.input32 "ram_data"),(fastData,H.input32 "fast_data"),(localAck.current,H.input32 "boot_data")] answer.current),
     ("ram_req",both valid isRam),
-    ("fast_addr",H.slice 15 2 addr),
+    ("fast_addr",if ahead then mux valid index spec else index),
     ("fast_write",mux (both (both valid wr) (both isFast (S.inv localAck.current))) (H.inputBits "bus_mask" 4) (c 4 0)),
     ("io_addr",heldAddr.current),("io_wdata",heldData.current),("io_mask",heldMask.current),("io_write",heldWrite.current)]
     + List.map (fn pair -> case pair of (name,hit) -> ("select_{name}",both selected hit)) chosen).

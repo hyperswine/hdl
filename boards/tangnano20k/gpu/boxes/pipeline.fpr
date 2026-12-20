@@ -1,0 +1,104 @@
+# Decouple CPU parameter writes from the face being scanned. Each command
+# snapshots one complete descriptor in a 16-entry circular queue.
+H = use "../../../../hdl".
+S = use "../../../../components/rv32imac/signals".
+Core = use "../../../../components/rv32imac/core".
+T = use "../../../../src/structural".
+Board = use "../../rv32imac/system".
+L = use "std/list".
+Cpu = use "../cpu".
+B = use "boxes".
+Base = use "../system".
+c = S.c.
+both = S.both.
+either = S.either.
+inv = S.inv.
+is = S.is.
+staged = B.params + [("clear",1),("draw",1),("finish",1)].
+rename = fn n -> "stage_{n}".
+ports = List.map (fn pair -> case pair of (n,w) -> (rename n,w)) staged.
+
+# One common address across 120 bits. A push owns the RAM port. A head
+# already read remains usable at the push edge. Never consume the RAM
+# result from a write or from a cycle when the queue was empty.
+queue =
+  head = H.register "head" 5 0;
+  tail = H.register "tail" 5 0;
+  valid = H.register "head_valid" 1 0;
+  launching = H.register "launching" 1 0;
+  same = H.eq (H.trunc 4 head.current) (H.trunc 4 tail.current);
+  empty = H.eq head.current tail.current;
+  full = both same (inv empty);
+  stage = fn n w -> H.inputBits (rename n) w;
+  clear = stage "clear" 1;
+  draw = stage "draw" 1;
+  finish = stage "finish" 1;
+  push = both (inv full) (either clear (either draw finish));
+  # Descriptor limbs are 48, 40 and 32 bits, within the HDL width limit.
+  geo = H.inputBits "geo_q" 48;
+  box = H.inputBits "box_q" 40;
+  kind = H.slice 39 38 box;
+  ready = inv (either launching.current (H.inputBool "busy"));
+  fence = both (is kind 2) (H.inputBool "flushing");
+  take = both valid.current (both ready (inv fence));
+  command = H.register "command" 2 0;
+  values = [H.trunc 16 geo,H.slice 31 16 geo,H.slice 47 32 geo,
+    H.trunc 32 box,H.input32 "gain_q",H.slice 36 32 box];
+  regs = List.map (fn pair -> case pair of (n,w) -> H.register "active_{n}" w 0) B.params;
+  active = List.map (fn pair -> case pair of (r,v) -> r.bindNextEn take v) (L.zip regs values);
+  outputs = L.zip (B.names B.params) (List.map (fn r -> r.current) regs);
+  replicate = fn n -> S.pack (List.map (fn i -> push) (L.range 1 n));
+  launchingKind = fn k -> both launching.current (is command.current k);
+  H.elaborateSeq ([
+    head.bindNextEn take (B.inc head.current),tail.bindNextEn push (B.inc tail.current),
+    valid.bindNext (inv (either empty (either take push))),
+    launching.bindNext take,command.bindNextEn take kind] + active)
+    (outputs + [("full",full),("push",push),("take",take),
+     ("clear",launchingKind 0),("draw",launchingKind 1),("finish",launchingKind 2),
+     ("fifo_addr",H.trunc 4 (H.mux push tail.current head.current)),
+     ("geo_in",S.pack [stage "axis_v" 16,stage "axis_u" 16,stage "origin" 16]),
+     ("box_in",S.pack [finish,draw,c 1 0,stage "material" 5,stage "bounds" 32]),
+     ("gain_in",stage "scale" 32),
+     ("geo_we",replicate 6),("box_we",replicate 5),("gain_we",replicate 4)]).
+
+limbs = [("geo",48),("box",40),("gain",32)].
+fifoSignals = L.fold (fn acc pair -> case pair of (n,w) ->
+  acc + [("{n}_in",w),("{n}_q",w),("{n}_we",w / 8)]) Nil limbs.
+fifoRams = List.map (fn pair -> case pair of (n,w) ->
+  T.syncRam "fifo_{n}" 4 w "clk" "fifo_addr" "{n}_in" "{n}_we" "{n}_q") limbs.
+
+system ahead bus walker serial timer words =
+  pre = if ahead then [("rom_addr",8),("lookahead_hit",1)] else Nil;
+  wires = Core.outputs + staged + ports + pre + fifoSignals + List.map (fn k -> ("q{k}",8)) B.ids +
+    [("ack",1),("fault",1),("rdata",32),("boot_data",32),("busy",1),("block",14),
+     ("fifo_addr",4),("push",1),("take",1),("full",1),("flushing",1),
+     ("sample",1),("blanking",1),("sending",1),("sent",1),("read_index",14),
+     ("clocks",32),("last_clocks",32),("face_count",8)];
+  instance = fn k -> T.instanceOf "lane{k}" "pixel{k}" Nil
+    (T.pins (["clk","rst"] + B.names B.shared) + [("q",T.ref "q{k}")]);
+  overrides = [("busy",T.ref "full")] + List.map (fn n -> (n,T.ref (rename n))) (B.names staged);
+  rom = if ahead then T.ref "rom_addr" else T.select "bus_addr" 9 2;
+  T.moduleText "system" [("clk",1),("rst",1)] [("uart_tx",1)] Nil wires ([
+    T.instanceOf "rv32imac" "cpu" Nil (T.pins (B.names (Core.inputs + Core.outputs))),
+    T.graphInstance "fabric" "bus" bus overrides,
+    T.graphInstance "queue" "commands" queue Nil,
+    T.graphInstance "walker" "scan" walker Nil,
+    T.graphInstance "meter" "timer" timer Nil,
+    T.graphInstance "stream" "video" serial Nil,
+    T.syncRom "boot" 8 32 words "clk" rom "boot_data"] + fifoRams + List.map instance B.ids).
+
+generate emit divisor count ahead wide =
+  boot = B.readBinary "boot.bin";
+  image = B.readBinary "atlas.bin";
+  words = List.map (Board.bootWord boot) (L.range 0 ((strlen boot + 3) / 4 - 1));
+  pixels = List.map (charAt image) (L.range 0 2047);
+  serial = B.stream divisor count;
+  timer = B.meter count;
+  bus = B.busFor ahead;
+  walker = B.walkerFor True wide;
+  strJoin "\n" ([Core.modules emit,emit "fabric" bus,emit "walker" walker,emit "queue" queue,
+    emit "meter" timer,emit "stream" serial] +
+    List.map (fn k -> emit "sample{k}" (B.laneFor True wide k)) B.ids +
+    List.map (fn k -> B.unitFor True wide k pixels) B.ids +
+    [system ahead bus walker serial timer words,Base.topFor 2]).
+main = print (generate Cpu.emit 469 64 True True).

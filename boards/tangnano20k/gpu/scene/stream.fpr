@@ -1,0 +1,147 @@
+# A cached draw list lives in a 512 KiB SDRAM slot for each view.
+# Hold each read through ram_done. The CPU may still fetch fast RAM,
+# access devices and poll completion. Its SDRAM requests wait for release.
+H = use "../../../../hdl".
+S = use "../../../../components/rv32imac/signals".
+Io = use "../../spectre32/io".
+L = use "std/list".
+c = S.c.
+is = S.is.
+both = S.both.
+either = S.either.
+inv = S.inv.
+inc x = H.add x (c (H.sigWidth x) 1).
+ids = [0,1,2,3].
+planes = L.range 0 5.
+width k = if k < 3 then 19 else if k == 3 then 16 else 13.
+terms = ["initial","delta","down"].
+fields = L.fold (fn acc k -> acc + List.map (fn t -> ("{t}{k}",width k)) terms) Nil planes.
+descriptors = [("mode",5),("rect",32)] + fields.
+control =
+  io = Io.request 12 Nil;
+  ticks = H.register "ticks" 32 0;
+  point = H.register "point" 14 0;
+  left = H.register "remaining" 13 0;
+  index = H.register "word_index" 5 0;
+  address = H.register "source" 21 0;
+  full = H.register "pending" 1 0;
+  running = H.inputBool "scanning";
+  owns = inv (is left.current 0);
+  busy = either owns (either full.current running);
+  idleWrite = fn offset -> both (inv busy) (io.write offset);
+  start = both (idleWrite 0) (H.ult (H.trunc 13 io.data) (c 13 5101));
+  next = both full.current (inv running);
+  valid = both owns (H.inputBool "ram_done");
+  last = both valid (is index.current 19);
+  data = H.input32 "ram_data";
+  item = fn pair -> case pair of (i,(name,w)) ->
+    r = H.register "pending_{name}" w 0;
+    (r.bindNextEn (both valid (is index.current i)) (H.trunc w data),(name,r.current));
+  regs = List.map item (L.zip (L.range 0 19) descriptors);
+  result = fn k -> H.inputBits "read{k}" 16;
+  read = S.decode (H.trunc 2 point.current) [(0,result 0),(1,result 1),(2,result 2)] (result 3);
+  vector = fn i ->
+    get = fn n -> H.slice (16*i+15) (16*i) (H.inputBits n 48);
+    (20+4*i,H.concat (get "vy") (get "vx"));
+  H.elaborateSeq ([
+    ticks.bindNext (inc ticks.current),
+    point.bindNextEn (idleWrite 8) (H.trunc 14 io.data),
+    address.bindNextEn (either start valid) (H.mux start
+       (S.pack [H.add (H.zext 4 (H.slice 18 16 io.data)) (c 4 2),c 17 0]) (inc address.current)),
+    left.bindNextEn (either start last) (H.mux start (H.trunc 13 io.data) (H.sub left.current (c 13 1))),
+    index.bindNextEn valid (H.mux last (c 5 0) (inc index.current)),
+    full.bindNext (either last (both full.current (inv next)))]
+    + List.map (fn pair -> case pair of (r,_) -> r) regs)
+    (io.answer ([(0,busy),(8,read),(16,ticks.current)] + List.map vector [0,1,2]) [0,8,12]
+     + [("dma_req",H.mux owns (inv full.current) (H.inputBool "ram_req")),
+        ("dma_addr",H.mux owns (S.pack [c 9 256,address.current,c 2 0]) (H.input32 "bus_addr")),
+        ("dma_write",both (inv owns) (H.inputBool "bus_write")),
+        ("cpu_done",both (inv owns) (H.inputBool "ram_done")),
+        ("clear",start),("take",next),("point",point.current),
+        ("tex_in",H.trunc 8 io.data),("tex_write",idleWrite 12)]
+     + List.map (fn pair -> case pair of (_,out) -> out) regs).
+
+# Four adjacent pixels share a scan position. All planes advance on
+# the write phase, after the four synchronous texture and depth reads.
+scan =
+  clear = H.inputBool "clear";
+  take = H.inputBool "take";
+  start = either clear take;
+  running = H.register "running" 1 0;
+  blank = H.register "blank" 1 0;
+  phase = H.register "write_phase" 1 0;
+  x = H.register "column" 5 0;
+  y = H.register "row" 7 0;
+  rect = H.register "bounds" 32 0;
+  box = H.mux clear (H.const32 2139029504) (H.input32 "rect");
+  step = both running.current (either blank.current phase.current);
+  endX = H.mux blank.current (is x.current 28) (H.eq x.current (H.slice 22 18 rect.current));
+  endY = H.eq y.current (H.slice 30 24 rect.current);
+  stop = both step (both endX endY);
+  mode = H.register "flags" 5 0;
+  plane = fn k ->
+    w = width k;
+    base = H.register "base{k}" w 0;
+    value = H.register "value{k}" w 0;
+    dx = H.register "dx{k}" w 0;
+    dy = H.register "dy{k}" w 0;
+    initial = H.inputBits "initial{k}" w;
+    row = H.add base.current dy.current;
+    advance = H.concat (H.trunc (w - 2) dx.current) (c 2 0);
+    { regs = [dx.bindNextEn take (H.inputBits "delta{k}" w),dy.bindNextEn take (H.inputBits "down{k}" w),
+       base.bindNextEn (either take (both step endX)) (H.mux take initial row),
+       value.bindNextEn (either take step) (S.choose [(take,initial),(endX,row)] (H.add value.current advance))],
+      outputs = [("origin{k}",value.current),("stride{k}",dx.current)] };
+  ps = List.map plane planes;
+  left = H.slice 6 2;
+  H.elaborateSeq ([
+    running.bindNext (either start (both running.current (inv stop))),
+    blank.bindNextEn start clear,
+    phase.bindNext (both running.current (both (inv blank.current) (inv phase.current))),
+    rect.bindNextEn start box,mode.bindNextEn take (H.inputBits "mode" 5),
+    x.bindNextEn (either start step) (S.choose [(start,left box),(endX,left rect.current)]
+       (H.add x.current (H.mux blank.current (c 5 4) (c 5 1)))),
+    y.bindNextEn (either start (both step endX)) (H.mux start (H.slice 14 8 box) (inc y.current))]
+    + L.fold (fn acc p -> acc + p.regs) Nil ps)
+    ([("scanning",running.current),("step",step),("blanking",blank.current),
+      ("flags",mode.current),("block",H.concat y.current x.current)]
+      + L.fold (fn acc p -> acc + p.outputs) Nil ps).
+
+# Each lane has its own texture copy and one quarter of the depth/colour
+# buffer. Four interleaved words per lane make a clear 16 pixels wide.
+lane j =
+  blank = H.inputBool "blanking";
+  block = H.inputBits "block" 12;
+  step = H.inputBool "step";
+  flags = H.inputBits "flags" 5;
+  point = H.inputBits "point" 14;
+  pos = H.mux (H.inputBool "scanning") block (H.slice 13 2 point);
+  slot = H.trunc 2 pos;
+  at = fn k ->
+    w = width k;
+    base = H.inputBits "origin{k}" w;
+    dx = H.inputBits "stride{k}" w;
+    twice = H.concat (H.trunc (w - 1) dx) (c 1 0);
+    case j of
+      0 -> base
+    | 1 -> H.add base dx
+    | 2 -> H.add base twice
+    | _ -> H.add (H.add base twice) dx;
+  sub = fn i -> H.slice (16*i+15) (16*i);
+  lo = H.input32 "low";
+  hi = H.input32 "high";
+  prev = S.decode slot [(0,sub 0 lo),(1,sub 1 lo),(2,sub 0 hi)] (sub 1 hi);
+  inside = H.register "covered" 1 0;
+  depth = H.register "depth" 8 0;
+  closer = H.ult (H.slice 15 8 prev) depth.current;
+  store = fn i -> both step (either blank (both (is slot i) (both inside.current closer)));
+  mask = fn i -> S.pack [store (i+1),store (i+1),store i,store i];
+  colour = H.concat (H.slice 4 3 flags) (H.trunc 6 (H.inputBits "texel" 8));
+  pixel = H.mux blank (c 16 0) (H.concat depth.current colour);
+  tex = S.pack [H.trunc 3 flags,H.slice 12 8 (at 5),H.slice 12 8 (at 4)];
+  H.elaborateSeq [
+    inside.bindNext (is (S.pack [H.bit 18 (at 0),H.bit 18 (at 1),H.bit 18 (at 2)]) 0),
+    depth.bindNext (H.slice 15 8 (at 3))]
+    [("tex_addr",H.mux (H.inputBool "scanning") tex (H.trunc 13 point)),
+     ("fb_addr",H.slice 11 2 pos),("low_we",mask 0),("high_we",mask 2),
+     ("fb_in",H.concat pixel pixel),("readback",prev)].

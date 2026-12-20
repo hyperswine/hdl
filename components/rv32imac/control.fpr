@@ -29,7 +29,10 @@ trapState = 8.
 choose machine build other = if machine then build Unit else other.
 
 circuit = circuitWith False.
-circuitWith machine =
+circuitWith machine = circuitFor machine False.
+# Optional non-writing coprocessor instructions execute like scalar no-ops.
+# The external unit must only update architectural state on retirement.
+circuitFor machine extension =
   stage = H.register "stage" 4 0;
   pc = H.register "ip" 32 0;
   raw = H.register "raw" 32 0;
@@ -59,7 +62,8 @@ circuitWith machine =
   fault = H.inputBool "fault";
   rdata = H.input32 "rdata";
   addr = H.input32 "effective";
-  valid = H.inputBool "valid";
+  valid = if extension then either (H.inputBool "valid") (H.inputBool "ext_valid")
+          else H.inputBool "valid";
   atomic = H.inputBool "atomic_op";
   lr = H.inputBool "lr";
   sc = H.inputBool "sc";
@@ -131,4 +135,5 @@ circuitWith machine =
     ("instruction",insn.current),("halfword",H.trunc 16 raw.current),("short_insn",short),
     ("pc",pc.current),("memory_word",old.current),("div_start",both exec divOp),
     ("rf_write",both retire (H.inputBool "write_rd")),("wb",wb),("halted",if machine then H.constBool False else halted),("trap_cause",cause.current)]
-    + (if machine then trapPorts else counterPorts)).
+    + (if machine then trapPorts else counterPorts)
+    + (if extension then [("ext_retire",retire)] else Nil)).

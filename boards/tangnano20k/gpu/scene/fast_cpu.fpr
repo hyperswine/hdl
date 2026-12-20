@@ -1,0 +1,3 @@
+Core = use "../../../../components/rv32imac/core".
+Cpu = use "../cpu".
+main = print (Core.modulesFor False True Cpu.emit).

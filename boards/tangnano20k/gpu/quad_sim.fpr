@@ -1,0 +1,3 @@
+D = use "quad".
+Core = use "../../../components/rv32imac/core".
+main = print (D.generate Core.emit 2).

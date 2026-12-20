@@ -282,6 +282,10 @@ In `build/`, this produces `blinky_rtlil_tn20k.il` (direct netlist),
 
 ## RV32IMAC processor
 
+The [Tang Nano 20K tile GPU experiment](boards/tangnano20k/gpu/README.md) couples this core to three INT16 vector MAC lanes and an 8×8 tile rasterizer. The optional 54 MHz profile uses six INT16 lanes, 96-bit vertex ROM loads and two independent rasterizers with texture samplers. The quad and max profiles expand to 12 lanes, four 40-bit render targets and an optional fifth indexed view. The simulation checks each stored byte against an independent reference.
+
+The [microSD scene renderer](boards/tangnano20k/gpu/scene/README.md) loads textured STL meshes into SDRAM. Its fast profile combines vector transforms, instruction lookahead, a hardware command reader, four texture lanes and a shared depth buffer. The [box benchmark](boards/tangnano20k/gpu/boxes/README.md) measures the contribution of queuing and wide clears.
+
 The [Tang Nano 20K processor](boards/tangnano20k/rv32imac/README.md) adds a multicycle RV32IMAC core with BRAM boot, DSP multiplication and onboard SDRAM. Its WCET timing manifest (`boards/tangnano20k/rv32imac/wcet/`) gives exact per-instruction cycle counts and the SDRAM refresh bound, measured on the HDL and checked against `mcycle`. [Spectre-32](boards/tangnano20k/spectre32/README.md) extends that core with machine mode, interrupts, a boot ROM, the microSD slot, header pins, PWM and I2S sound.
 
 ## Licence

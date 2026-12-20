@@ -1,0 +1,3 @@
+Q = use "quad".
+Cpu = use "cpu".
+main = print (Q.generateFor True Cpu.emit 469).
