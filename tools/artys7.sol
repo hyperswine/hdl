@@ -59,7 +59,7 @@ ossBin name =
 xc7 = orDefault "OPENXC7" "{home}/Documents/Libs/openxc7".
 prjxrayDb = "{xc7}/nextpnr-xilinx/xilinx/external/prjxray-db/spartan7".
 
-fprBin = pickBin (case getEnv "FPR" of "" -> ["../fprisc/fpr", "{home}/Documents/GitHub/fprisc/fpr"] | s -> [s]) "fpr".
+fprBin = pickBin (case getEnv "FPR" of "" -> [] | s -> [s]) "fpr". # PATH: fpr.toml's pin
 
 # yosys -> nextpnr -> fasm -> frames -> .bit, in `dir`; `reads` loads the design.
 bitstream reads top xdc freq dir name =

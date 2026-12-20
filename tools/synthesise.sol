@@ -43,7 +43,7 @@ findOss name =
 
 findFpr =
   envFpr = getEnv "FPR";
-  base = ["../fprisc/fpr", "/Users/jasonqin/Documents/GitHub/fprisc/fpr"];
+  base = []; # fpr on PATH: the launcher picks fpr.toml's pin
   cs = case envFpr of "" -> base | s -> s :: base;
   pickBin cs "fpr".
 

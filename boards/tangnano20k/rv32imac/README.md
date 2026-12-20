@@ -176,12 +176,16 @@ GetDeviceErrors, TCXO setup and LoRa TX. The firmware uses the RV32 Builtin
 profile with the FP-RISC checkout's existing startup, runtime and machine
 primitives. No radio operations are implemented by the runtime.
 
-Use a matching FP-RISC source checkout (default `../fprisc`), its built
-`fpr` executable, the RISC-V bare-metal GCC toolchain and the FPGA tools
-described below. Run from the hdl root.
+The firmware links fprisc's `machine/` and `runtime/` sources, which
+releases do not ship, so it is built from the fprisc commit in
+`fprisc.lock` with that commit's own `fpr`. `tools/fprisc-pin.sh` makes a
+worktree of `../fprisc` (`FPRISC_REPO`) at `../fprisc-pin-<commit>` and
+builds `fpr` there the first time, which takes several minutes. The
+hardware itself uses the `fpr` that `fpr.toml` pins. Set `FPR_HOME` to use
+another fprisc tree. Also needed: the RISC-V bare-metal GCC toolchain and
+the FPGA tools described below. Run from the hdl root.
 
 ```sh
-export FPR_HOME="$(cd ../fprisc && pwd)"
 sh boards/tangnano20k/rv32imac/build.sh builtin-tcxo-sim
 sh boards/tangnano20k/rv32imac/build.sh builtin-sim
 sh boards/tangnano20k/rv32imac/build.sh builtin-tcxo

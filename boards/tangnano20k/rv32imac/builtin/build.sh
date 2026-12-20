@@ -2,12 +2,13 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
-home=${FPR_HOME:-"$root/../fprisc"}
+# fprisc.lock's source tree unless FPR_HOME names another one.
+home=${FPR_HOME:-$(sh "$root/tools/fprisc-pin.sh")}
 home=$(cd "$home" && pwd)
 # Invoked in the selected board output directory.
 export FPR_HOME="$home"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$root/.cache}"
-fpr=${FPR:-"$home/fpr"}
+fpr="$home/fpr" # the compiler must match the runtime and machine sources below
 m="$home/machine/builtin"
 b="$m/rv32imac-hdl"
 r="$home/runtime"

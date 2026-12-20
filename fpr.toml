@@ -1,0 +1,15 @@
+# fpr.toml -- an FP-RISC project (docs/archive/2026-10-31-PROJECT-WORKFLOW.md in the fprisc repo)
+manifest = 1
+
+[project]
+name = "hdl"
+version = "0.1.1"       # keep equal to bundleVersion in hdl.fpr
+kind = "sol"            # the entry is the workflow: fpr run -- test | verify | synthesise ...
+entry = "project.sol"
+
+[toolchain]
+fpr = "=0.23.0"         # exactly this release: fprmeta install 0.23.0
+                        # bare-metal firmware also needs fprisc sources: see fprisc.lock
+
+[target]
+name = "host"

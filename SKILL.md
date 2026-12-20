@@ -188,8 +188,8 @@ main = case H.runTrace U.circuit U.stimulus of
   source before relying on an instruction (see gotchas).
 
 ## Tang Nano 20K
-Synthesis needs yosys, `nextpnr-himbaechel` and `gowin_pack` (OSS CAD Suite; set `OSS_CAD_SUITE` to its root) and `FPR` set
-to a fpr built from main. `B.emitRtlilBundle top circuit` emits RTLIL and constraints for the used ports. `B.emitBundle` supplies Verilog for callers that need it. Port names are
+Synthesis needs yosys, `nextpnr-himbaechel` and `gowin_pack` (OSS CAD Suite; set `OSS_CAD_SUITE` to its root) and `fpr` on
+PATH (or `FPR`); inside this repository the `fprmeta` launcher picks `fpr.toml`'s pin. `B.emitRtlilBundle top circuit` emits RTLIL and constraints for the used ports. `B.emitBundle` supplies Verilog for callers that need it. Port names are
 fixed: `clk`, `rst`, `btn_s1`, `btn_s2`, `led` (6 bits), `uart_tx`, `uart_rx`, `sd_*`. LEDs are active low
 (`B.ledsActiveLow`); the clock is 27 MHz (`B.baudDiv 115200`).
 ```haskell
@@ -204,8 +204,7 @@ circuit =
 main = case B.emitRtlilBundle "blink" circuit of Ok s -> print s | Err e -> error e.
 ```
 ```sh
-export FPR=/path/to/fprisc/fpr
-"$FPR" sol .fpr/deps/hdl/tools/synthesise.sol src/blink.fpr   # build/blink.{v,cst,json,fs}
+fpr sol .fpr/deps/hdl/tools/synthesise.sol src/blink.fpr   # build/blink.{v,cst,json,fs}
 ```
 
 The blink above, saved as `src/blink.fpr`, was run through to a `.fs` bitstream here. Loading was **not** run, and needs the user's explicit go-ahead because it
@@ -242,8 +241,12 @@ image (LEDs off) afterwards unless `--keep`. `flash` writes persistent SPI flash
 - `rv32core` treats SLT as unsigned and SRL/SRA alike, and lists JAL without implementing it.
 
 ## Development
-Run from the repository root with a main-built `fpr` first on PATH (the tools call `fpr`):
+The repository is an `fpr.toml` project (`kind = "sol"`, entry `project.sol`) pinned to exactly fpr 0.23.0: run
+`fprmeta install 0.23.0` once and the `fpr` launcher picks it here; another `fpr` refuses the project. Bare-metal FP-RISC
+firmware (`boards/tangnano20k/rv32imac/builtin`) is built from the fprisc commit in `fprisc.lock` by `tools/fprisc-pin.sh`,
+which keeps a worktree at `../fprisc-pin-<commit>`. Change either pin on purpose, then rerun the checks below.
 ```sh
+fpr run -- test               # the same as fpr sol project.sol test
 fpr sol project.sol test      # 41 core + 11 Tang + 7 Arty board tests
 fpr sol project.sol verify    # emits 10 examples, then iverilog and yosys if installed
 fpr run examples/counter.fpr > build/counter.v      # Verilog for one example

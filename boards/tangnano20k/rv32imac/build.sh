@@ -26,8 +26,10 @@ case "${1:-}" in
             *) models=lora; program=demo ;;
         esac
         out="$root/build/imac-builtin-$models"
-        export FPR_HOME="${FPR_HOME:-$root/../fprisc}"
-        export FPR="${FPR:-$FPR_HOME/fpr}" ;;
+        # Firmware: fprisc.lock's sources and fpr. Hardware: fpr.toml's fpr,
+        # which must not see FPR_HOME (it would read that tree's std).
+        firmware_home=${FPR_HOME:-$(sh "$root/tools/fprisc-pin.sh")}
+        unset FPR_HOME ;;
     lora|lora-sim)
         out="$out-${1}"
         BOOT_ASM="$here/lora.S"
@@ -56,7 +58,7 @@ if [ "${1:-}" = manifest ]; then
     exit
 fi
 if [ "$board" = builtin/board ]; then
-    sh "$here/builtin/build.sh" "$program"
+    FPR_HOME="$firmware_home" sh "$here/builtin/build.sh" "$program"
 else
 riscv64-unknown-elf-as -march=rv32imac -mabi=ilp32 "${BOOT_ASM:-$root/tests/rv32imac/boot.S}" -o boot.o
 riscv64-unknown-elf-ld -m elf32lriscv -Ttext=0 -e _start boot.o -o boot.elf
