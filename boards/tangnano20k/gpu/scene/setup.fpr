@@ -1,0 +1,43 @@
+# Fixed-function barycentric setup. Columns are vertices. Multiply three
+# signed coefficient rows by three attributes (depth, U, V) in parallel.
+# One 23-bit edge value needs two DSPs, each 12-bit derivative needs one.
+H = use "../../../../hdl".
+S = use "../../../../components/rv32imac/signals".
+Io = use "../../spectre32/io".
+L = use "std/list".
+ids = [0,1,2].
+circuit =
+  io = Io.request 12 Nil;
+  field = fn i w ->
+    r = H.register "arg{i}" w 0;
+    { state = r.bindNextEn (io.write (4*i)) (H.trunc w io.data), value = r.current };
+  args = fn i -> { edge = field i 24, base = field (i+3) 23, attr = field (i+6) 24 };
+  operand = fn i j k ->
+    a = args i;
+    x = a.edge.value;
+    e = a.base.value;
+    attr = H.sext 32 (H.slice (j*8+7) (j*8) a.attr.value);
+    coef = case k of
+        0 -> H.sext 32 (H.trunc 12 x)
+      | 1 -> H.sext 32 (H.slice 23 12 x)
+      | 2 -> H.zext 32 (H.trunc 12 e)
+      | _ -> H.sext 32 (H.slice 22 12 e);
+    # Depth is unsigned. U and V are signed.
+    factor = if j == 0 then H.zext 32 (H.trunc 8 a.attr.value) else attr;
+    r = H.register "product_{i}_{j}_{k}" 32 0;
+    { state = r.bindNext (H.mul coef factor), value = r.current };
+  dot = fn j k ->
+    p = fn i -> (operand i j k).value;
+    r = H.register "dot_{j}_{k}" 32 0;
+    { state = r.bindNext (H.add (H.add (p 0) (p 1)) (p 2)), value = r.current };
+  result = fn j ->
+    r = H.register "intercept{j}" 32 0;
+    hi = H.concat (H.trunc 20 (dot j 3).value) (S.c 12 0);
+    { state = r.bindNext (H.add (dot j 2).value hi),
+      ports = [(12*j,(dot j 0).value),(12*j+4,(dot j 1).value),(12*j+8,r.current)] };
+  fold = fn f -> L.fold (fn acc i -> acc + f i) Nil ids;
+  H.elaborateSeq (
+    fold (fn i -> a = args i; [a.edge.state,a.base.state,a.attr.state]) +
+    fold (fn j -> [(result j).state] + L.fold (fn acc k -> acc +
+      List.map (fn i -> (operand i j k).state) ids + [(dot j k).state]) Nil [0,1,2,3]))
+    (io.answer (L.fold (fn acc j -> acc + (result j).ports) Nil ids) (List.map (fn i -> i*4) (L.range 0 8))).

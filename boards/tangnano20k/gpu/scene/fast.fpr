@@ -10,58 +10,93 @@ Fabric = use "../../spectre32/fabric".
 Serial = use "../../spectre32/serial".
 Spi = use "../../spectre32/spi".
 Gpu = use "stream".
+Pipe = use "pipeline".
+Setup = use "setup".
 Vertex = use "../shader".
 Cpu = use "../cpu".
 Base = use "system".
 names = Base.names.
-devices = [("serial","uart",Serial.circuit 469),("sd","spi",Spi.circuit),("raster","pins",Gpu.control)].
-shared = [("scanning",1),("blanking",1),("step",1),("block",12),("flags",5)]
-    + L.fold (fn acc i -> acc + [("origin{i}",Gpu.width i),("stride{i}",Gpu.width i)]) Nil Gpu.planes.
+devicesFor = devicesAt 469.
+devicesOn split = devicesAt (if split then 417 else 469).
+devicesAt divisor wide piped = [("serial","uart",Serial.circuit divisor),("sd","spi",Spi.circuit),("raster","pins",if piped then Pipe.control else Gpu.controlFor wide)] + (if wide then [("setup","plic",Setup.circuit)] else Nil).
+shared wide = [("scanning",1),("blanking",1),("step",1),("block",12),("flags",5)]
+    + L.fold (fn acc i -> acc + [("origin{i}",Gpu.width wide i),("stride{i}",Gpu.width wide i)]) Nil Gpu.planes.
 local = [("low",32),("high",32),("texel",8),("tex_addr",13),("low_we",4),("high_we",4),("fb_addr",10),("fb_in",32)].
 laneWires j = [("read{j}",16)] + List.map (fn pair -> case pair of (n,w) -> ("{n}{j}",w)) local.
-bank j =
+bank wide j =
   store = fn k ->
     low = k % 2 * 16;
     lowByte = k % 2 * 2;
     port = if k < 2 then "low" else "high";
     T.ramWord 16 "bank{j}_{k}" 10 1024 "clk" "fb_addr{j}" (T.select "fb_in{j}" (low+15) low)
       (T.select "{port}_we{j}" lowByte lowByte) (T.select "{port}{j}" (low+15) low);
-  [T.graphInstance "lane{j}" "pixel{j}" (Gpu.lane j) ([("readback",T.ref "read{j}")] +
+  [T.graphInstance "lane{j}" "pixel{j}" (Gpu.laneFor wide j) ([("readback",T.ref "read{j}")] +
       List.map (fn n -> (n,T.ref "{n}{j}")) (names local)),
    T.syncRam "atlas{j}" 13 8 "clk" "tex_addr{j}" "tex_in" "tex_write" "texel{j}"]
    + List.map store Gpu.ids.
 bus = Fabric.circuitFor True.
-memory = Ram.circuit 2.
+memory wide piped = Ram.controllerFor 2 wide piped.
 shader = Vertex.circuitFor True.
-system words =
+videoPads = [("hdmi_p",4),("hdmi_n",4)].
+videoWires = [("cpu_point",14),("pix",1),("video_reset",1),("rgb",24),("de",1),("hs",1),("vs",1)].
+lineBus = [("line_req",1),("line_row",11),("line_ack",1),("line_valid",1),("line_col",8)].
+pipeWires = [("paint",1),("owner",13),("identify",1),("cmd_req",1),("cmd_addr",16),("cmd_valid",1),("cmd_index",5)].
+transfer = [("tile_req",1),("tile_addr",14),("tile_word",32),("tile_done",1),("tile_col",5)].
+lineWires = lineBus + [
+  ("mem_req",1),("mem_addr",32),("mem_write",1),("mem_mask",4),("mem_data",32),("mem_done",1)].
+display wide piped = [
+  T.instanceOf "video_phy" "phy" Nil (T.pins ["clk_27m","hdmi_p","hdmi_n","pix","rgb","de","hs","vs"] + [("reset",T.ref "video_reset")]),
+  T.instanceOf (if wide then "wide_scanout" else "scanout") "video" Nil (T.pins (["clk","rst","pix","video_reset","select_sound","io_write","io_addr","sound_rdata",
+    "sound_fault","cpu_point","point","read0","read1","read2","read3","rgb","de","hs","vs"] +
+    (if piped then names (lineBus + transfer) + ["scanning","io_wdata","dq_in"] else if wide then names lineWires + ["dq_in","io_wdata","dma_req","dma_addr","dma_write","bus_wdata","bus_mask","ram_done"] else Nil)))].
+ramPins wide = if wide then [("ram_req",T.ref "mem_req"),("bus_addr",T.ref "mem_addr"),("bus_write",T.ref "mem_write"),
+      ("bus_wdata",T.ref "mem_data"),("bus_mask",T.ref "mem_mask"),("ram_done",T.ref "mem_done")]
+    else [("ram_req",T.ref "dma_req"),("bus_addr",T.ref "dma_addr"),("bus_write",T.ref "dma_write")].
+systemFor = systemClocked False.
+systemClocked split video wide piped words =
+  busGraph = if split then Fabric.circuit else bus;
+  romBits = if video then 8 else 11;
+
   blocks = names Fabric.blocks;
   extra = [("ext_valid",1),("ext_retire",1),("a",32),("instruction",32)];
   wires = [("ack",1),("fault",1),("rdata",32),("boot_data",32),("fast_data",32),("fast_addr",14),("short_addr",12),("fast_write",4),
       ("ram_req",1),("ram_data",32),("ram_done",1),("cpu_done",1),("dma_req",1),("dma_addr",32),("dma_write",1),
       ("io_addr",32),("io_wdata",32),("io_mask",4),("io_write",1),("break",1),("line_uart",1),
       ("point",14),("tex_write",1),("tex_in",8),("vx",48),("vy",48),("clear",1),("take",1)]
-    + Gpu.descriptors + shared + L.fold (fn acc i -> acc + laneWires i) Nil Gpu.ids
+    + Gpu.descriptors wide + shared wide + L.fold (fn acc i -> acc + (if piped then Pipe.wires i else laneWires i)) Nil Gpu.ids
     + Core.outputs + extra + List.map (fn n -> ("select_" + n,1)) blocks
     + List.map (fn n -> (n + "_rdata",32)) blocks + List.map (fn n -> (n + "_fault",1)) blocks;
   device = fn d -> case d of (kind,name,graph) ->
     T.graphInstance kind name graph ([("select",T.ref ("select_" + name)),("io_rdata",T.ref (name + "_rdata")),("io_fault",T.ref (name + "_fault"))]
+      + (if video and name == "pins" then [("point",T.ref "cpu_point")] else Nil)
       + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
   unused = fn name -> [I.connect (T.ref (name + "_rdata")) "32'0",I.connect (T.ref (name + "_fault")) "1'1"];
-  T.moduleText "system" ([("clk",1),("rst",1),("dq_in",32)] + Base.inputs) (Base.outputs + Plain.split) Nil wires (
-    [T.instanceOf "rv32imac" "cpu" Nil (T.pins (names (Core.inputs + Core.outputs + extra))),
-     T.graphInstance "shader" "vertex" shader Nil,
-     T.graphInstance "fabric" "bus" bus [("bus_fetch","1'0"),("ram_done",T.ref "cpu_done")],
-     T.graphInstance "sdram" "memory" memory [("ram_req",T.ref "dma_req"),("bus_addr",T.ref "dma_addr"),("bus_write",T.ref "dma_write")],
-     T.syncRom "boot_rom" 11 32 words "clk" (T.select "bus_addr" 12 2) "boot_data",
-     I.connect (T.ref "short_addr") (T.select "fast_addr" 11 0),
-     T.syncRam "fast_ram" 12 32 "clk" "short_addr" "bus_wdata" "fast_write" "fast_data",
-     T.graphInstance "scan" "walker" Gpu.scan Nil]
-    + L.fold (fn acc j -> acc + bank j) Nil Gpu.ids
-    + unused "supervisor" + unused "plic" + unused "sound" + List.map device devices).
-main = case File.readBytes "boot.bin" of
+  master = if split then [
+      T.instanceOf "split_master" "master" Nil (T.pins (names (Core.inputs + Core.outputs) + ["cpu_clk","cpu_rst","vx","vy"])),
+      I.connect (T.ref "fast_data") "32'0",I.connect (T.ref "boot_data") "32'0"]
+    else [
+      T.instanceOf "rv32imac" "cpu" Nil (T.pins (names (Core.inputs + Core.outputs + extra))),
+      T.graphInstance "shader" "vertex" shader Nil];
+  localMemory = if split then Nil else [
+      T.syncRom "boot_rom" romBits 32 words "clk" (T.select "bus_addr" (romBits + 1) 2) "boot_data",
+      I.connect (T.ref "short_addr") (T.select "fast_addr" 11 0),
+      T.syncRam "fast_ram" 12 32 "clk" "short_addr" "bus_wdata" "fast_write" "fast_data"];
+  T.moduleText "system" ([("clk",1),("rst",1),("dq_in",32)] + Base.inputs + (if split then [("cpu_clk",1),("cpu_rst",1)] else Nil) + (if video then [("clk_27m",1)] else Nil))
+    (Base.outputs + Plain.split + (if video then videoPads else Nil)) Nil
+    (wires + (if piped then lineBus + pipeWires + transfer else if wide then lineWires else Nil) + (if video then videoWires else Nil)) (
+    master + [T.graphInstance "fabric" "bus" busGraph [("bus_fetch","1'0"),("ram_done",T.ref (if piped then "ram_done" else "cpu_done"))],
+     T.graphInstance "sdram" "memory" (memory wide piped) (if piped then Nil else ramPins wide)]
+    + localMemory + [T.graphInstance "scan" "walker" (Gpu.walker wide piped) Nil]
+    + L.fold (fn acc j -> acc + (if piped then Pipe.bank j else bank wide j)) Nil Gpu.ids
+    + unused "supervisor" + (if wide then Nil else unused "plic") + (if video then display wide piped else unused "sound") + List.map device (devicesOn split wide piped)).
+emitBoard video = emitProfile video False.
+emitProfile video wide = emitVariant video wide False.
+emitVariant = emitClocked False (fn _ -> "").
+emitClocked split wrapper video wide piped = case File.readBytes "boot.bin" of
     Err msg -> error msg
-  | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" bus,Core.emit "sdram" memory,
-      Core.emit "scan" Gpu.scan,Cpu.emit "shader" shader]
-      + List.map (fn j -> Core.emit "lane{j}" (Gpu.lane j)) Gpu.ids
-      + List.map (fn d -> case d of (kind,_,graph) -> Core.emit kind graph) devices
-      + [system (List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),Base.topFor 2])).
+  | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" (if split then Fabric.circuit else bus),Core.emit "sdram" (memory wide piped),
+      Core.emit "scan" (Gpu.walker wide piped),Cpu.emit "shader" shader]
+      + List.map (fn j -> Core.emit "lane{j}" (if piped then Pipe.lane j else Gpu.laneFor wide j)) Gpu.ids
+      + List.map (fn d -> case d of (kind,_,graph) -> (if kind == "setup" then Cpu.emit kind graph else Core.emit kind graph)) (devicesOn split wide piped)
+      + [systemClocked split video wide piped (List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),if split then wrapper bytes else if video then Base.topWith 2 videoPads ["clk_27m","hdmi_p","hdmi_n"] else Base.topFor 2])).
+main = emitBoard False.

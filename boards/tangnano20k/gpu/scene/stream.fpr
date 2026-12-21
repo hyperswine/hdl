@@ -13,11 +13,13 @@ inv = S.inv.
 inc x = H.add x (c (H.sigWidth x) 1).
 ids = [0,1,2,3].
 planes = L.range 0 5.
-width k = if k < 3 then 19 else if k == 3 then 16 else 13.
+width wide k = if k < 3 then (if wide then 23 else 19) else if k == 3 then 16 else 13.
 terms = ["initial","delta","down"].
-fields = L.fold (fn acc k -> acc + List.map (fn t -> ("{t}{k}",width k)) terms) Nil planes.
-descriptors = [("mode",5),("rect",32)] + fields.
-control =
+fields wide = L.fold (fn acc k -> acc + List.map (fn t -> ("{t}{k}",width wide k)) terms) Nil planes.
+descriptors wide = [("mode",5),("rect",32)] + fields wide.
+control = controlFor False.
+controlFor wide =
+  params = descriptors wide;
   io = Io.request 12 Nil;
   ticks = H.register "ticks" 32 0;
   point = H.register "point" 14 0;
@@ -37,22 +39,26 @@ control =
   item = fn pair -> case pair of (i,(name,w)) ->
     r = H.register "pending_{name}" w 0;
     (r.bindNextEn (both valid (is index.current i)) (H.trunc w data),(name,r.current));
-  regs = List.map item (L.zip (L.range 0 19) descriptors);
+  regs = List.map item (L.zip (L.range 0 19) params);
   result = fn k -> H.inputBits "read{k}" 16;
   read = S.decode (H.trunc 2 point.current) [(0,result 0),(1,result 1),(2,result 2)] (result 3);
   vector = fn i ->
     get = fn n -> H.slice (16*i+15) (16*i) (H.inputBits n 48);
     (20+4*i,H.concat (get "vy") (get "vx"));
-  H.elaborateSeq ([
+  # A wide frame uses forty 128 KiB tile lists starting at 0x80100000.
+  tile = H.register "tile" 6 0;
+  first = if wide then S.pack [H.add tile.current (c 6 8),c 15 0]
+    else S.pack [H.add (H.zext 4 (H.slice 18 16 io.data)) (c 4 2),c 17 0];
+  H.elaborateSeq ((if wide then [tile.bindNextEn (idleWrite 4) (H.trunc 6 io.data)] else Nil) + [
     ticks.bindNext (inc ticks.current),
     point.bindNextEn (idleWrite 8) (H.trunc 14 io.data),
     address.bindNextEn (either start valid) (H.mux start
-       (S.pack [H.add (H.zext 4 (H.slice 18 16 io.data)) (c 4 2),c 17 0]) (inc address.current)),
+       first (inc address.current)),
     left.bindNextEn (either start last) (H.mux start (H.trunc 13 io.data) (H.sub left.current (c 13 1))),
     index.bindNextEn valid (H.mux last (c 5 0) (inc index.current)),
     full.bindNext (either last (both full.current (inv next)))]
     + List.map (fn pair -> case pair of (r,_) -> r) regs)
-    (io.answer ([(0,busy),(8,read),(16,ticks.current)] + List.map vector [0,1,2]) [0,8,12]
+    (io.answer ([(0,busy),(8,read),(16,ticks.current)] + List.map vector [0,1,2]) (if wide then [0,4,8,12] else [0,8,12])
      + [("dma_req",H.mux owns (inv full.current) (H.inputBool "ram_req")),
         ("dma_addr",H.mux owns (S.pack [c 9 256,address.current,c 2 0]) (H.input32 "bus_addr")),
         ("dma_write",both (inv owns) (H.inputBool "bus_write")),
@@ -63,7 +69,9 @@ control =
 
 # Four adjacent pixels share a scan position. All planes advance on
 # the write phase, after the four synchronous texture and depth reads.
-scan =
+scan = scanFor False.
+scanFor wide = walker wide False.
+walker wide piped =
   clear = H.inputBool "clear";
   take = H.inputBool "take";
   start = either clear take;
@@ -73,14 +81,14 @@ scan =
   x = H.register "column" 5 0;
   y = H.register "row" 7 0;
   rect = H.register "bounds" 32 0;
-  box = H.mux clear (H.const32 2139029504) (H.input32 "rect");
-  step = both running.current (either blank.current phase.current);
-  endX = H.mux blank.current (is x.current 28) (H.eq x.current (H.slice 22 18 rect.current));
+  box = H.mux clear (H.const32 (if piped then 998178816 else 2139029504)) (H.input32 "rect");
+  step = if piped then running.current else both running.current (either blank.current phase.current);
+  endX = if piped then H.eq x.current (H.slice 22 18 rect.current) else H.mux blank.current (is x.current 28) (H.eq x.current (H.slice 22 18 rect.current));
   endY = H.eq y.current (H.slice 30 24 rect.current);
   stop = both step (both endX endY);
   mode = H.register "flags" 5 0;
   plane = fn k ->
-    w = width k;
+    w = width wide k;
     base = H.register "base{k}" w 0;
     value = H.register "value{k}" w 0;
     dx = H.register "dx{k}" w 0;
@@ -100,7 +108,7 @@ scan =
     phase.bindNext (both running.current (both (inv blank.current) (inv phase.current))),
     rect.bindNextEn start box,mode.bindNextEn take (H.inputBits "mode" 5),
     x.bindNextEn (either start step) (S.choose [(start,left box),(endX,left rect.current)]
-       (H.add x.current (H.mux blank.current (c 5 4) (c 5 1)))),
+       (H.add x.current (if piped then c 5 1 else H.mux blank.current (c 5 4) (c 5 1)))),
     y.bindNextEn (either start (both step endX)) (H.mux start (H.slice 14 8 box) (inc y.current))]
     + L.fold (fn acc p -> acc + p.regs) Nil ps)
     ([("scanning",running.current),("step",step),("blanking",blank.current),
@@ -109,16 +117,8 @@ scan =
 
 # Each lane has its own texture copy and one quarter of the depth/colour
 # buffer. Four interleaved words per lane make a clear 16 pixels wide.
-lane j =
-  blank = H.inputBool "blanking";
-  block = H.inputBits "block" 12;
-  step = H.inputBool "step";
-  flags = H.inputBits "flags" 5;
-  point = H.inputBits "point" 14;
-  pos = H.mux (H.inputBool "scanning") block (H.slice 13 2 point);
-  slot = H.trunc 2 pos;
-  at = fn k ->
-    w = width k;
+sample wide j k =
+    w = width wide k;
     base = H.inputBits "origin{k}" w;
     dx = H.inputBits "stride{k}" w;
     twice = H.concat (H.trunc (w - 1) dx) (c 1 0);
@@ -126,7 +126,18 @@ lane j =
       0 -> base
     | 1 -> H.add base dx
     | 2 -> H.add base twice
-    | _ -> H.add (H.add base twice) dx;
+    | _ -> H.add (H.add base twice) dx.
+
+lane j = laneFor False j.
+laneFor wide j =
+  blank = H.inputBool "blanking";
+  block = H.inputBits "block" 12;
+  step = H.inputBool "step";
+  flags = H.inputBits "flags" 5;
+  point = H.inputBits "point" 14;
+  pos = H.mux (H.inputBool "scanning") block (H.slice 13 2 point);
+  slot = H.trunc 2 pos;
+  at = sample wide j;
   sub = fn i -> H.slice (16*i+15) (16*i);
   lo = H.input32 "low";
   hi = H.input32 "high";
@@ -140,7 +151,7 @@ lane j =
   pixel = H.mux blank (c 16 0) (H.concat depth.current colour);
   tex = S.pack [H.trunc 3 flags,H.slice 12 8 (at 5),H.slice 12 8 (at 4)];
   H.elaborateSeq [
-    inside.bindNext (is (S.pack [H.bit 18 (at 0),H.bit 18 (at 1),H.bit 18 (at 2)]) 0),
+    inside.bindNext (is (S.pack [H.bit (width wide 0 - 1) (at 0),H.bit (width wide 0 - 1) (at 1),H.bit (width wide 0 - 1) (at 2)]) 0),
     depth.bindNext (H.slice 15 8 (at 3))]
     [("tex_addr",H.mux (H.inputBool "scanning") tex (H.trunc 13 point)),
      ("fb_addr",H.slice 11 2 pos),("low_we",mask 0),("high_we",mask 2),

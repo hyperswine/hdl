@@ -12,7 +12,13 @@ idle = 2.
 access = 3.
 refreshing = 4.
 complete = 5.
-circuit scale =
+circuit scale = controller scale False.
+# The optional video master reads one complete 256-word row. Keep burst
+# length one and issue back-to-back READs, auto-precharging the last one.
+controller scale video = controllerFor scale video False.
+# The 54 MHz pipeline reserves one open row per 20-word aligned
+# descriptor or 32-word tile row. Only change owners after precharge.
+controllerFor scale video piped =
   countWidth = 12 + scale;
   ageWidth = 8 + scale;
   state = H.register "state" 3 powerUp;
@@ -34,34 +40,75 @@ circuit scale =
   at = fn st n -> both (phase st) (tick n);
   due = is age.current (270 * scale - 1);
   refresh = both (phase idle) due;
-  accept = both (phase idle) (both (S.inv due) (H.inputBool "ram_req"));
+  available = both (phase idle) (S.inv due);
+  line = if video then H.inputBool "line_req" else c 1 0;
+  row = if video then H.inputBits "line_row" 11 else c 11 0;
+  fetch = both available line;
+  ready = both available (S.inv line);
+  cmdReq = H.inputBool "cmd_req";
+  cmdAddr = H.inputBits "cmd_addr" 16;
+  tileAddr = H.inputBits "tile_addr" 14;
+  load = both ready cmdReq;
+  ordinary = both ready (S.inv cmdReq);
+  save = both (both ordinary (S.inv (H.inputBool "ram_req"))) (H.inputBool "tile_req");
+  stream = phase 7;
+  store = H.register "tile_write" 1 0;
+  streaming = both stream store.current;
+  loading = both stream (S.inv store.current);
+  accept = if piped then both ordinary (H.inputBool "ram_req") else if video then both available (both (S.inv line) (H.inputBool "ram_req"))
+           else both (phase idle) (both (S.inv due) (H.inputBool "ram_req"));
+  page = if video then phase 6 else c 1 0;
+  col = H.sub count.current (c countWidth 1);
+  issue = both page (H.ult col (c countWidth 256));
+  sample = H.sub count.current (c countWidth 4);
+  strobe = both page (H.ult sample (c countWidth 256));
+  pageAddr = S.pack [is col 255,c 2 0,H.trunc 8 col];
+  push = both streaming (H.ult col (c countWidth 32));
+  pop = both loading (H.ult col (c countWidth 20));
+  beat = both loading (H.ult sample (c countWidth 20));
+  tileDone = both streaming (tick 36);
+  tileCol = S.pack [is col 31,c 2 0,H.trunc 3 tileAddr,H.trunc 5 col];
+  cmdCol = S.pack [is col 19,c 2 0,H.trunc 3 cmdAddr,H.trunc 5 col];
   cas = at access (scale - 1);
   writing = both cas write.current;
   reading = both cas (S.inv write.current);
   capture = both (at access (scale + 2)) (S.inv write.current);
-  nextState = S.choose [(at powerUp (5400 * scale),c 3 configure),(at configure (12 * scale),c 3 idle),
-    (refresh,c 3 refreshing),(accept,c 3 access),(at refreshing (4 * scale),c 3 idle),
-    (at access (scale + 3),c 3 complete),(phase complete,c 3 idle)] state.current;
+  driveNow = if piped then S.either writing push else writing;
+  nextState = S.choose ([(at powerUp (5400 * scale),c 3 configure),(at configure (12 * scale),c 3 idle),
+    (refresh,c 3 refreshing)] + (if video then [(fetch,c 3 6),(both page (tick 261),c 3 idle)] else Nil)
+    + (if piped then [(S.either load save,c 3 7),(tileDone,c 3 idle),(both loading (tick 25),c 3 idle)] else Nil)
+    + [(accept,c 3 access),(at refreshing (4 * scale),c 3 idle),
+    (at access (scale + 3),c 3 complete),(phase complete,c 3 idle)]) state.current;
   precharge = at configure 0;
   setMode = at configure (9 * scale);
   issueRefresh = S.either refresh (S.either (at configure scale) (at configure (5 * scale)));
-  cmd = S.choose [(precharge,c 3 2),(issueRefresh,c 3 1),(setMode,c 3 0),
-    (accept,c 3 3),(writing,c 3 4),(reading,c 3 5)] (c 3 7);
-  newAddress = S.choose [(precharge,c 11 1024),(setMode,c 11 32),
-    (accept,H.slice 20 10 addr),(cas,H.concat (c 3 4) column.current)] address.current;
-  H.elaborateSeq [
+  cmd = S.choose ([(precharge,c 3 2),(issueRefresh,c 3 1),(setMode,c 3 0)] +
+    (if video then [(S.either accept fetch,c 3 3),(issue,c 3 5)] else [(accept,c 3 3)]) +
+    (if piped then [(S.either load save,c 3 3),(push,c 3 4),(pop,c 3 5)] else Nil) +
+    [(writing,c 3 4),(reading,c 3 5)]) (c 3 7);
+  newAddress = S.choose ([(precharge,c 11 1024),(setMode,c 11 32)] +
+    (if video then [(fetch,row),(issue,pageAddr)] else Nil)
+    + (if piped then [(load,H.slice 13 3 cmdAddr),(save,H.slice 13 3 tileAddr),(push,tileCol),(pop,cmdCol)] else Nil)
+    + [(accept,H.slice 20 10 addr),(cas,H.concat (c 3 4) column.current)]) address.current;
+  tileData = H.register "tile_data" 32 0;
+  H.elaborateSeq ((if piped then [store.bindNextEn (S.either save load) save,
+      tileData.bindNext (H.input32 "tile_word")] else Nil) + [
     state.bindNext nextState,
     count.bindNext (mux (H.eq state.current nextState) (H.add count.current (c countWidth 1)) (c countWidth 0)),
     age.bindNext (mux refresh (c ageWidth 0) (mux due age.current (H.add age.current (c ageWidth 1)))),
     command.bindNext cmd,address.bindNext newAddress,
-    bank.bindNext (mux accept (H.slice 22 21 addr) bank.current),
+    bank.bindNext (S.choose ((if video then [(fetch,c 2 3)] else Nil)
+      + (if piped then [(save,c 2 3),(load,H.slice 15 14 cmdAddr)] else Nil) + [(accept,H.slice 22 21 addr)]) bank.current),
     column.bindNext (mux accept (H.slice 9 2 addr) column.current),
     write.bindNext (mux accept (H.inputBool "bus_write") write.current),
     payload.bindNext (mux accept (H.input32 "bus_wdata") payload.current),
     savedMask.bindNext (mux accept (H.inputBits "bus_mask" 4) savedMask.current),
-    mask.bindNext (mux writing (H.bitNot savedMask.current) (c 4 0)),drive.bindNext writing,
-    result.bindNext (mux capture (H.input32 "dq_in") result.current)]
-    [("ram_done",phase complete),("ram_data",result.current),("dq_drive",drive.current),
-     ("dq_out",payload.current),("O_sdram_dqm",mask.current),("O_sdram_addr",address.current),
+    mask.bindNext (mux writing (H.bitNot savedMask.current) (c 4 0)),drive.bindNext driveNow,
+    result.bindNext (mux capture (H.input32 "dq_in") result.current)])
+    ((if piped then [("cmd_valid",beat),("cmd_index",H.trunc 5 sample),
+       ("tile_col",H.trunc 5 count.current),("tile_done",tileDone)] else Nil)
+     + (if video then [("line_ack",fetch),("line_valid",strobe),("line_col",H.trunc 8 sample)] else Nil)
+     + [("ram_done",phase complete),("ram_data",result.current),("dq_drive",drive.current),
+     ("dq_out",if piped then mux streaming tileData.current payload.current else payload.current),("O_sdram_dqm",mask.current),("O_sdram_addr",address.current),
      ("O_sdram_ba",bank.current),("O_sdram_ras_n",H.bit 2 command.current),
-     ("O_sdram_cas_n",H.bit 1 command.current),("O_sdram_wen_n",H.bit 0 command.current)].
+     ("O_sdram_cas_n",H.bit 1 command.current),("O_sdram_wen_n",H.bit 0 command.current)]).

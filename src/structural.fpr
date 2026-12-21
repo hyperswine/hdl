@@ -76,13 +76,17 @@ ramByte name aw size clk addr writeData enable readData =
 
 # One write enable for the whole word, including 16-bit depth/colour banks.
 ramWord width name aw size clk addr writeData enable readData =
+    dualAddressWord width name aw size clk (ref addr) (ref addr) writeData enable readData.
+
+# Single-clock simple dual port. The caller avoids read/write collisions.
+dualAddressWord width name aw size clk readAddr writeAddr writeData enable readData =
     wrEn = (chr 123) + " " + strJoin " " (List.map (fn bit -> enable) (L.range 0 (width - 1))) + " " + (chr 125);
     dims = [("MEMID","\"${escapedName name}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
       ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","{width}'x"),("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),
       ("INIT","{size * width}'x")];
     set = ["RD_CLK_ENABLE","RD_CLK_POLARITY","WR_CLK_ENABLE","WR_CLK_POLARITY"];
     clear = ["RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
-    ports = [("RD_ADDR",ref addr),("WR_ADDR",ref addr),("RD_DATA",readData),("WR_DATA",writeData),
+    ports = [("RD_ADDR",readAddr),("WR_ADDR",writeAddr),("RD_DATA",readData),("WR_DATA",writeData),
       ("RD_CLK",ref clk),("WR_CLK",ref clk),("RD_EN","1'1"),("WR_EN",wrEn),("RD_ARST","1'0"),("RD_SRST","1'0")];
     strJoin "\n" (["  cell $mem_v2 {ref name}"] + lines "parameter" dims
       + lines "parameter" (List.map (fn p -> (p,"1'1")) set) + lines "parameter" (List.map (fn p -> (p,"1'0")) clear)

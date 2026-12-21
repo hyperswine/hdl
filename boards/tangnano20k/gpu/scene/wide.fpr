@@ -1,0 +1,2 @@
+Fast = use "fast".
+main = Fast.emitProfile True True.

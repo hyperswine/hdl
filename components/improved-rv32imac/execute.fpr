@@ -27,7 +27,8 @@ jalrCode = 103.
 jalCode = 111.
 systemCode = 115.
 
-circuit =
+circuit = circuitFor False.
+circuitFor scene =
   i = H.input32 "instruction";
   pc = H.input32 "pc";
   short = H.inputBool "short_insn";
@@ -42,7 +43,7 @@ circuit =
   opimm = is op immCode;
   memLoad = is op loadCode;
   memStore = is op storeCode;
-  atomic = is op atomicCode;
+  atomic = if scene then H.constBool False else is op atomicCode;
   lr = both atomic (is amo 2);
   sc = both atomic (is amo 3);
   mext = both opreg (is f7 1);
@@ -85,7 +86,7 @@ circuit =
                                       (both (is amo 2) (is (s 24 20 i) 0)));
   valid = S.decode op [(luiCode,H.constBool True),(auipcCode,H.constBool True),(jalCode,H.constBool True),
     (jalrCode,is f 0),(branchCode,S.anyOf f [0,1,4,5,6,7]),(immCode,immOK),(regCode,regOK),
-    (loadCode,S.anyOf f [0,1,2,4,5]),(storeCode,S.anyOf f [0,1,2]),(atomicCode,atomicOK),(fenceCode,is f 0),(systemCode,systemOK)] (H.constBool False);
+    (loadCode,S.anyOf f [0,1,2,4,5]),(storeCode,S.anyOf f [0,1,2]),(atomicCode,if scene then H.constBool False else atomicOK),(fenceCode,is f 0),(systemCode,systemOK)] (H.constBool False);
   address = mux atomic a (H.add a (mux memStore si ii));
   lane = s 1 0 address;
   byteShift = H.zext 32 (H.concat lane (c 3 0));

@@ -5,7 +5,8 @@ H = use "../../hdl".
 L = use "std/list".
 S = use "../rv32imac/signals".
 T = use "../../src/structural".
-control =
+control = controlFor False.
+controlFor pipeline =
   we = H.inputBool "rf_write";
   rd = H.inputBits "rd" 5;
   read = H.inputBool "read_regs";
@@ -16,11 +17,13 @@ control =
   port = fn name ->
     index = H.inputBits name 5;
     live = H.register (name + "_live") 1 0;
+    operand = H.register (name + "_operand") 32 0;
+    value = H.mux live.current (H.input32 (name + "_q")) S.zero;
     { addr = H.mux write rd index, update = live.bindNext (H.mux read (seen index) live.current),
-      value = H.mux live.current (H.input32 (name + "_q")) S.zero };
+      stage = operand.bindNext value, value = if pipeline then operand.current else value };
   x = port "rs1";
   y = port "rs2";
-  H.elaborateSeq [x.update,y.update,valid.bindNext (H.mux write (H.bitOr valid.current (bitFor rd)) valid.current)]
+  H.elaborateSeq ((if pipeline then [x.stage,y.stage] else Nil) + [x.update,y.update,valid.bindNext (H.mux write (H.bitOr valid.current (bitFor rd)) valid.current)])
     [("address1",x.addr),("address2",y.addr),("a",x.value),("bdata",y.value),("write",write)].
 
 # One whole-word write enable per copy allows each port to use one BSRAM.

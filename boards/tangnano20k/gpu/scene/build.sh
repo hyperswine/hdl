@@ -7,8 +7,13 @@ entry=system
 core=$here/../../rv32imac/hardware.fpr
 mhz=27
 flags=
+split=no
 case "$profile" in
   base) ;;
+  pipe96) out=$out-pipe96; entry=split; core=$here/split_cpu.fpr; mhz=48; flags="-DFAST -DWIDE -DPIPE -DSPLIT"; split=yes; profile=pipe ;;
+  pipe) out=$out-pipe; entry=pipe; core=$here/fast_cpu.fpr; mhz=54; flags="-DFAST -DWIDE -DPIPE" ;;
+  wide) out=$out-wide; entry=wide; core=$here/fast_cpu.fpr; mhz=54; flags="-DFAST -DWIDE" ;;
+  hdmi) out=$out-hdmi; entry=hdmi; core=$here/fast_cpu.fpr; mhz=54; flags="-DFAST -DHDMI" ;;
   fast) out=$out-fast; entry=fast; core=$here/fast_cpu.fpr; mhz=54; flags=-DFAST ;;
   *) exit 2 ;;
 esac
@@ -22,16 +27,73 @@ compile() {
     wc -c "$4.bin"
 }
 case "${1:-build}" in
+    quiet)
+        grep '"led\[' "$here/../../../../constraints/tangnano20k.cst" >quiet.cst
+        grep '"uart_tx"' "$here/../../rv32imac/pins.cst" >>quiet.cst
+        cp "$here/quiet.v" .
+        yosys -q -p 'read_verilog quiet.v; synth_gowin -top top -json quiet.json'
+        nextpnr-himbaechel --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt cst=quiet.cst --freq 27 --json quiet.json --write quiet-routed.json >quiet.log 2>&1
+        gowin_pack -d GW2A-18C -o quiet.fs quiet-routed.json
+        exit ;;
     app) compile scene 0x20000000 12288 scene; exit ;;
     build|sim) ;;
-    *) echo "Usage: $0 [build|app|sim] [base|fast]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [build|app|sim|quiet] [base|fast|hdmi|wide|pipe|pipe96]" >&2; exit 2 ;;
 esac
-compile loader 0 8192 boot
+rom=8192
+if [ "$profile" = hdmi ] || [ "$profile" = wide ] || [ "$profile" = pipe ]; then rom=1024; fi
+compile loader 0 "$rom" boot
 grep -v 'radio_' "$here/../../rv32imac/pins.cst" >pins.cst
 grep -E '"(sd_clk|sd_cmd|sd_dat0|sd_dat3|uart_rx)"' "$here/../../spectre32/pins.cst" >>pins.cst
+extra=
+checks=
+if [ "$profile" = hdmi ] || [ "$profile" = wide ] || [ "$profile" = pipe ]; then
+    cat "$here/video/pins.cst" >>pins.cst
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$here" python3 -c 'from verify import palette; print("\n".join(c.hex() for c in palette()))' >palette.hex
+    cp "$here/video/output.v" "$here/video/scanout.v" .
+    checks="; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF"
+    extra="read_verilog -sv output.v scanout.v;"
+    if [ "$profile" = wide ] || [ "$profile" = pipe ]; then
+        cp "$here/video/wide_scanout.v" .
+        extra="read_verilog -sv -DWIDE output.v wide_scanout.v;"
+        if [ "$profile" = pipe ]; then extra="read_verilog -sv -DWIDE -DPIPE output.v wide_scanout.v;"; fi
+        checks="$checks; select -assert-count 43 t:MULT18X18"
+    elif [ "${1:-}" = sim ]; then
+        for test in encode_tb video_tb; do
+            iverilog -g2012 -s "$test" -o "$test" output.v scanout.v "$here/video/video_tb.v"
+            vvp "$test"
+        done
+        exit
+    fi
+fi
 fpr run "$here/$entry.fpr" >board.il
 if [ "${1:-}" = sim ]; then
-    if [ "$profile" = fast ]; then
+    if [ "$profile" = wide ] || [ "$profile" = pipe ]; then
+        yosys -q -p 'read_rtlil board.il; hierarchy -top setup; write_verilog -noattr setup.v'
+        iverilog -g2012 -s setup_tb -o dot setup.v "$here/video/setup_tb.v"
+        vvp dot
+        yosys -q -p 'read_rtlil board.il; hierarchy -top sdram; check -assert; write_verilog -noattr mem.v'
+        simflags=
+        if [ "$profile" = pipe ]; then
+            simflags=-DPIPE
+            master="system/c:cpu system/c:vertex"
+            if [ "$split" = yes ]; then
+                master=system/c:master
+                simflags="-DPIPE -DSPLIT"
+                fpr run "$core" >cpu.il
+                cp "$here/split.v" .
+                python3 "$here/split_test.py" >upload.hex
+                yosys -q -p 'read_rtlil cpu.il board.il; read_verilog -sv split.v; hierarchy -top split_master; proc; write_verilog -noattr master.v'
+                iverilog -g2012 -s split_tb -o master master.v "$here/video/setup_tb.v" "$here/split_tb.v"
+                vvp master
+            fi
+            yosys -q -p "read_rtlil board.il; delete $master system/c:bus system/c:phy; hierarchy -top system; write_verilog -noattr gpu.v"
+            iverilog -g2012 $simflags -s pipe_tb -o pp gpu.v wide_scanout.v "$here/video/setup_tb.v" "$here/video/pipe_tb.v"
+            vvp pp
+        fi
+        iverilog -g2012 $simflags -s wide_tb -o wide_tb mem.v wide_scanout.v "$here/video/wide_tb.v"
+        vvp wide_tb
+        exit
+    elif [ "$profile" = fast ]; then
         yosys -q -p 'read_rtlil board.il; delete system/c:cpu system/c:memory system/c:vertex system/c:bus; hierarchy -top system; write_verilog -noattr raster.v'
         yosys -q -p 'read_rtlil board.il; hierarchy -top fabric; check -assert; write_verilog -noattr fabric.v'
         iverilog -g2012 -s fetch_tb -o fetch fabric.v "$here/fetch_tb.v"
@@ -57,9 +119,18 @@ if [ "${1:-}" = sim ]; then
     done
     exit
 fi
+if [ "$split" = yes ]; then
+    cp "$here/split.v" .
+    extra="$extra read_verilog -sv split.v;"
+fi
 fpr run "$core" >cpu.il
-yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; synth_gowin -nodsp -top top -json mapped.json' >/dev/null
+yosys -Q -l synth.log -p "read_rtlil cpu.il board.il; $extra synth_gowin -nodsp -top top -json mapped.json$checks" >/dev/null
+if grep -Eq "implicitly declared|used but has no driver" synth.log; then echo "Unconnected net in synth.log" >&2; exit 1; fi
 set --
-if [ "$profile" = fast ]; then set -- --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3; fi
+if [ "$profile" != base ]; then set -- --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3; fi
+if [ "$split" = yes ]; then
+    echo 'create_clock -period 10.416667 [get_nets cpu_clk]' > clocks.sdc
+    set -- "$@" --sdc clocks.sdc
+fi
 nextpnr-himbaechel "$@" --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt "cst=$out/pins.cst" --freq "$mhz" --json mapped.json --write routed.json --report timing.json >route.log 2>&1
 gowin_pack -d GW2A-18C -o scene.fs routed.json

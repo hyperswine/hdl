@@ -1,0 +1,23 @@
+Fast = use "fast".
+Base = use "system".
+Plain = use "../../rv32imac/system".
+T = use "../../../../src/structural".
+I = use "../../../../src/rtlil".
+L = use "std/list".
+
+wrapper bytes =
+  words = List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1));
+  local = T.moduleText "local_memory" [("clk",1),("addr",12),("data",32),("we",4)]
+    [("rom",32),("ram",32)] Nil Nil [
+    T.syncRom "boot_rom" 8 32 words "clk" (T.select "addr" 7 0) "rom",
+    T.syncRam "fast_ram" 12 32 "clk" "addr" "data" "we" "ram"];
+  clocks = ["clk","rst","cpu_clk","cpu_rst"];
+  top = T.moduleText "top" ([("clk_27m",1)] + Base.inputs)
+    (Base.outputs + Fast.videoPads + [("led",6),("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
+    [("IO_sdram_dq",32)] (List.map (fn n -> (n,1)) clocks + [("dq_in",32)] + Plain.split)
+    [T.instanceOf "split_clocks" "clocks" Nil (T.pins (clocks + ["clk_27m","O_sdram_clk"])),
+     T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
+     I.connect (T.ref "led") "6'111111",I.connect (T.ref "O_sdram_cke") "1'1",I.connect (T.ref "O_sdram_cs_n") "1'0",
+     T.instanceOf "system" "soc" Nil (T.pins (clocks + ["clk_27m","dq_in"] + Base.names (Base.inputs + Base.outputs + Plain.split + Fast.videoPads)))];
+  strJoin "\n" [local,top].
+main = Fast.emitClocked True wrapper True True True.

@@ -36,12 +36,13 @@ system words =
      T.syncRam "atlas" 13 8 "clk" "tex_addr" "tex_in" "tex_write" "texel"]
     + unused "supervisor" + unused "plic" + unused "sound" + List.map device devices).
 top = topFor scale.
-topFor multiplier =
-  T.moduleText "top" ([("clk_27m",1)] + inputs) (outputs + [("led",6),("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
+topFor multiplier = topWith multiplier Nil Nil.
+topWith multiplier extraOutputs extraPins =
+  T.moduleText "top" ([("clk_27m",1)] + inputs) (outputs + extraOutputs + [("led",6),("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
     [("IO_sdram_dq",32)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32)] + Plain.split)
     [Plain.pll multiplier,Plain.resetPipe,T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
      I.connect (T.ref "led") "6'111111",I.connect (T.ref "O_sdram_cke") "1'1",I.connect (T.ref "O_sdram_cs_n") "1'0",
-     T.instanceOf "system" "soc" Nil (T.pins (["clk","dq_in"] + names (inputs + outputs + Plain.split)) + [("rst",T.select "reset_pipe" 2 2)])].
+     T.instanceOf "system" "soc" Nil (T.pins (["clk","dq_in"] + names (inputs + outputs + Plain.split) + extraPins) + [("rst",T.select "reset_pipe" 2 2)])].
 main = case File.readBytes "boot.bin" of
     Err msg -> error msg
   | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" Fabric.circuit,Core.emit "sdram" (Ram.circuit scale)]

@@ -2,6 +2,11 @@
 #include "console.h"
 #define GPU ((volatile uint32_t *)0x10002000u)
 #define TICKS GPU[4]
+#ifdef SPLIT
+#define DEVICE_MHZ 48
+#else
+#define DEVICE_MHZ 54
+#endif
 #define DATA ((volatile uint8_t *)SDRAM)
 #define POSITIONS ((volatile int8_t *)0x80080000u)
 #define MAGIC 0x314c5453u
@@ -12,6 +17,33 @@ static void field(unsigned x) {
   sendbyte(' ');
   hex(x);
 }
+#ifdef HDMI
+#define DISPLAY ((volatile uint32_t *)0x10003000u)
+// The snapshot starts in blanking. The next blank latches its RGB hash.
+static int snapshot(unsigned *epoch) {
+  unsigned start = TICKS;
+  DISPLAY[0] = 1;
+  unsigned status;
+  do {
+    if (TICKS - start > 5400000u)
+      return 0;
+    status = DISPLAY[0];
+  } while ((status & 3) != 2);
+  *epoch = status >> 16;
+  return 1;
+}
+
+static int wait_scan(unsigned *epoch) {
+  unsigned start = TICKS, prior = *epoch;
+  do {
+    if (TICKS - start > 5400000u)
+      return 0;
+    *epoch = DISPLAY[0] >> 16;
+  } while (*epoch == prior);
+  return 1;
+}
+#endif
+
 // Table in fast RAM for the long scene checksum. Boot ROM keeps its tiny loop.
 static unsigned scene_crc(Bytes p, unsigned n) {
   unsigned table[256], crc = ~0u;
@@ -53,6 +85,9 @@ static int load(void) {
     GPU[2] = i;
     GPU[3] = DATA[512 + i];
   }
+#ifdef PIPE
+  cache_materials(DATA, POSITIONS);
+#endif
   unsigned t3 = TICKS;
   say("LOADED");
   field(n);
@@ -60,7 +95,7 @@ static int load(void) {
   field(t2 - t1);
   field(t3 - t0);
 #ifdef FAST
-  field(54);
+  field(DEVICE_MHZ);
 #endif
   sendbyte('\n');
   return 1;
@@ -88,15 +123,92 @@ static int install(void) {
       return 0;
   return write_sector(0, SDRAM);
 }
+#ifdef HDMI
+// Prepare any missing command lists, then render into the GPU banks while
+// the previous snapshot is being sent to the display. Hold each angle for
+// eight refreshes. The last blank reports the final snapshot's signature.
+static void play(unsigned cache[8]) {
+  unsigned signatures[8], epoch = 0, first = 0, start = 0, elapsed = 0;
+  for (unsigned v = 0; v < 8; v++)
+    if (!cache[v])
+      render(DATA, POSITIONS, v, SDRAM + 0x40000 + v * 0x20000, &cache[v]);
+  for (unsigned i = 0; i <= 64; i++) {
+    if (i < 64) {
+      unsigned v = i / 8;
+      render(DATA, POSITIONS, v, SDRAM + 0x40000 + v * 0x20000, &cache[v]);
+      if (!snapshot(&epoch))
+        goto timeout;
+    } else if (!wait_scan(&epoch)) {
+      goto timeout;
+    }
+    // Measure 63 intervals between 64 copy completions. The final
+    // signature arrives in blanking without another copy.
+    unsigned now = TICKS;
+    if (i == 63)
+      elapsed = now - start;
+    if (!i) {
+      first = epoch;
+      start = now;
+    } else {
+      unsigned v = (i - 1) / 8, hash = DISPLAY[1];
+      if ((i - 1) % 8 == 0)
+        signatures[v] = hash;
+      else if (hash != signatures[v]) {
+        say("ERR VIDEO UNSTABLE\n");
+        return;
+      }
+    }
+  }
+  say("PLAY");
+  field((epoch - first) & 65535u);
+  field(elapsed);
+  field(DEVICE_MHZ);
+  for (unsigned v = 0; v < 8; v++)
+    field(signatures[v]);
+  sendbyte('\n');
+  return;
+timeout:
+  say("ERR VIDEO TIMEOUT\n");
+}
+#endif
+
+#ifdef WIDE
+#include "wide_monitor.h"
+#endif
+
 int main(void) {
   int resident = 0;
+#ifdef PIPE
+  Pipeline pipe;
+  pipe.batch.lists = SDRAM + 0x38000;
+  pipe.batch.draws = pipe.valid = 0;
+#elif defined(WIDE)
+  Batch batch;
+  batch.lists = SDRAM + 0x40000;
+  batch.draws = 0;
+#else
   unsigned cache[8];
+#endif
   UART_CTRL = 4;
   say("STL READY\n");
   for (;;) {
     int cmd = receive();
     if (cmd == 'Q')
       __asm__ volatile("jr zero");
+#ifdef SPLIT
+    // Compare hardware counters over ~50 ms. Both differences wrap safely.
+    if (cmd == 'K') {
+      unsigned c0, c1, t0 = TICKS, elapsed;
+      __asm__ volatile("rdcycle %0" : "=r"(c0) :: "memory");
+      do { elapsed = TICKS - t0; } while (elapsed < DEVICE_MHZ * 50000u);
+      __asm__ volatile("rdcycle %0" : "=r"(c1) :: "memory");
+      say("CLOCK");
+      field(c1 - c0);
+      field(elapsed);
+      field(DEVICE_MHZ);
+      sendbyte('\n');
+    }
+#endif
     if (cmd == '?') {
       unsigned cid = 0, blocks = 0;
       int err = identify(&cid, &blocks);
@@ -104,7 +216,11 @@ int main(void) {
       field(err);
       field(cid);
       field(blocks);
+#ifdef WIDE
+      volatile uint32_t *p = SDRAM + 0x30000;
+#else
       volatile uint32_t *p = SDRAM + 0x1c0000;
+#endif
       unsigned errors = 0;
       for (unsigned i = 0; i < 4096; i++)
         p[i] = i * 0x112233u + 17;
@@ -119,12 +235,44 @@ int main(void) {
       say(install() ? "WRITTEN\n" : "ERR INSTALL\n");
     }
     if (cmd == 'L') {
+#ifdef PIPE
+      pipe.batch.draws = pipe.valid = 0;
+#elif defined(WIDE)
+      batch.draws = 0;
+#else
       for (int i = 0; i < 8; i++)
         cache[i] = 0;
+#endif
       resident = load();
       if (!resident)
         say("ERR LOAD\n");
     }
+#ifdef PIPE
+    if (cmd == 'N' || cmd == 'S' || cmd == 'V' || cmd == 'R' || cmd == 'T' ||
+        cmd == 'C' || cmd == 'P' || cmd == 'D') {
+      if (!resident) say("ERR NO SCENE\n");
+      else if (cmd == 'P') present_loop(&pipe);
+      else if (cmd == 'D') dump_wide();
+      else show_pipe(&pipe, cmd);
+    }
+#elif defined(WIDE)
+    if (cmd == 'N' || cmd == 'S' || cmd == 'R') {
+      if (resident)
+        show_wide(&batch, cmd);
+      else
+        say("ERR NO SCENE\n");
+    }
+    if (cmd == 'D')
+      dump_wide();
+#else
+#ifdef HDMI
+    if (cmd == 'P') {
+      if (resident)
+        play(cache);
+      else
+        say("ERR NO SCENE\n");
+    }
+#endif
     if (cmd == 'B') {
       // A fixed sequence, with no UART or SD accesses between frames.
       unsigned ready = resident;
@@ -146,7 +294,7 @@ int main(void) {
       field(draws);
       field(clocks);
 #ifdef FAST
-      field(54);
+      field(DEVICE_MHZ);
 #else
       field(27);
 #endif
@@ -164,13 +312,24 @@ int main(void) {
           render(DATA, POSITIONS, view, SDRAM + 0x40000 + view * 0x20000,
                  &cache[view]);
       unsigned elapsed = TICKS - t;
+#ifdef HDMI
+      unsigned epoch;
+      if (!snapshot(&epoch) || !wait_scan(&epoch)) {
+        say("ERR VIDEO TIMEOUT\n");
+        continue;
+      }
+#endif
       say("FRAME");
       field(cmd - '0');
       field(triangles);
       field(elapsed);
       field(warm);
 #ifdef FAST
-      field(54);
+      field(DEVICE_MHZ);
+#endif
+#ifdef HDMI
+      field(epoch);
+      field(DISPLAY[1]);
 #endif
       sendbyte('\n');
       for (unsigned i = 0; i < 16384; i++) {
@@ -179,5 +338,6 @@ int main(void) {
       }
       say("END\n");
     }
+#endif
   }
 }

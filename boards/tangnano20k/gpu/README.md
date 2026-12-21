@@ -1,8 +1,12 @@
 # Tang Nano 20K textured triangle
 
 This experiment pairs the existing RV32IMAC CPU with a small OP-V execution
-unit and a tile rasterizer. All three are built in FP-RISC HDL. The only
-Verilog sources here are testbenches. The CPU executes the GNU assembler
+unit and a tile rasterizer. All three are built in FP-RISC HDL.
+The [pipelined profile](scene/README.md#pipelined-1024600) overlaps tile writes with rendering and supports static visibility lists.
+The [native 1024×600 profile](scene/README.md#native-1024600) renders 40 tiles into double-buffered SDRAM with parallel DSP setup.
+The optional [HDMI output](scene/README.md#hdmi-output) uses Verilog for scanout
+and the board video interface.
+The CPU executes the GNU assembler
 output of [demo.S](demo.S) from a synchronous ROM.
 
 For a single 256×256 scene with several objects, see the [textured box benchmark](boxes/README.md). It measures repeated draws with an FPGA cycle counter.

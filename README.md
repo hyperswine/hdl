@@ -151,6 +151,10 @@ on the onboard USB UART at 115200 baud. To check a loaded counter, run
 `python3 tools/check-demo.py counter --port /dev/cu.usbserial-20250303171`
 with the serial device path for your board.
 
+If JTAG works but the serial port returns no bytes, see
+[Tang Nano USB-UART diagnosis and recovery](boards/tangnano20k/USB-UART.md).
+Keep the port open while the FPGA transmits.
+
 On 2026-11-30, after loading `blinky_tn20k` into SRAM, the board operator
 visually confirmed that the six onboard LEDs counted in the expected binary pattern.
 

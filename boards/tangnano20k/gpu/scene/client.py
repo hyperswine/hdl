@@ -3,11 +3,12 @@ import argparse
 import os
 import select
 import struct
+import subprocess
 import termios
 import time
 import zlib
 from pathlib import Path
-from verify import png
+from verify import png, scanout, reference, wide_image
 
 
 def checked_pack(path):
@@ -33,6 +34,8 @@ class Link:
         termios.tcsetattr(self.fd, termios.TCSANOW, a)
         termios.tcflush(self.fd, termios.TCIFLUSH)
         self.buf = bytearray()
+        self.signatures = {}
+        self.wide = None
 
     def send(self, data):
         for i in range(0, len(data), 48):
@@ -68,6 +71,38 @@ class Link:
         print(f'SDHC/XC {count/2097152:.2f} GiB, SDRAM test passed', flush=True)
         return cid
 
+    def check_native(self, view, sig, draws=None):
+        if not Path('castle.pack').exists():
+            print('No local castle.pack for reference verification')
+            return
+        if view not in self.signatures:
+            expected, count = reference(checked_pack(Path('castle.pack')), view, True)
+            if draws is not None and draws != count:
+                raise ValueError('draw count mismatch')
+            self.signatures[view] = wide_image(expected, Path(f'expected{view}.png'))
+        if sig != self.signatures[view]:
+            raise ValueError(f'wide RGB mismatch, expected {self.signatures[view]:08x}')
+        print('Full scan signature matches software', flush=True)
+
+    def pipeline(self, op):
+        command = {'pipe': 'N', 'cpu': 'S', 'train': 'V', 'cache': 'C', 'again': 'R', 'serial': 'T'}
+        name, _, angle = op.partition('=')
+        if name not in ('again', 'serial') and angle not in list('01234567'):
+            raise ValueError('angle must be 0..7')
+        self.send((command[name] + angle).encode())
+        view, draws, count, setup, prep, cycles, overlap, sig, late, epoch, *clock = self.expect(b'PIPE', 30)
+        mhz = clock[0] if clock else 54
+        if late or (angle and view != int(angle)) or not cycles or overlap > cycles:
+            raise ValueError('scan underrun, bad timer or wrong angle')
+        if name == 'serial' and overlap:
+            raise ValueError('unexpected overlap in serial baseline')
+        self.wide = view, sig
+        print(f'{op} view {view}, {draws} faces, {count} commands, setup {setup/(1000*mhz):.3f} ms, '
+              f'visibility {prep/(1000*mhz):.3f} ms, work {cycles/(1000*mhz):.3f} ms, '
+              f'overlap {overlap/(1000*mhz):.3f} ms, {(mhz*1e6)/cycles:.2f} renders/s excluding setup, '
+              f'scan {epoch} RGB {sig:08x}', flush=True)
+        self.check_native(view, sig, draws)
+
     def run(self, op):
         if op == 'boot':
             self.send(b'Q')
@@ -75,6 +110,12 @@ class Link:
             code = Path('scene.bin').read_bytes()
             self.send(f'U{len(code):08x}{zlib.crc32(code):08x}'.encode() + code.hex().encode())
             self.expect(b'STL READY')
+        elif op == 'clock':
+            self.send(b'K')
+            cpu, ticks, mhz = self.expect(b'CLOCK')
+            if not ticks or abs(cpu - 2*ticks) > 100:
+                raise ValueError('unexpected CPU/device clock ratio')
+            print(f'CPU/device {cpu/ticks:.6f}, CPU {cpu*mhz/ticks:.3f} MHz assuming {mhz} MHz devices')
         elif op == 'probe':
             self.card()
         elif op.startswith('write='):
@@ -88,6 +129,8 @@ class Link:
                 if self.read(1) != b'+': raise IOError('upload')
             self.expect(b'WRITTEN', 20)
         elif op == 'load':
+            self.signatures.clear()
+            self.wide = None
             self.send(b'L')
             size, crc, read, total, *clock = self.expect(b'LOADED', 20)
             mhz = clock[0] if clock else 27
@@ -99,6 +142,69 @@ class Link:
             print(
                 f'{size} bytes, CRC {crc:08x}, read {read/(1000*mhz):.2f} ms, total {total/(1000*mhz):.2f} ms'
             )
+        elif op == 'repeat' or op.startswith(('wide=', 'scalar=')):
+            if op == 'repeat':
+                self.send(b'R')
+            else:
+                mode, angle = op.split('=')
+                if angle not in list('01234567'):
+                    raise ValueError('angle must be 0..7')
+                self.send((b'N' if mode == 'wide' else b'S') + angle.encode())
+            view, dsp, draws, commands, setup, raster, total, sig, misses, epoch = self.expect(b'WIDE', 15)
+            if misses or (op != 'repeat' and (view != int(angle) or dsp != (mode == 'wide'))):
+                raise ValueError('scanline deadline or wrong view/mode')
+            self.wide = view, sig
+            print(f'1024x600 view {view}, DSP setup {dsp}, {draws} faces, {commands} tile/face pairs, '
+                  f'setup {setup/54000:.3f} ms, raster {raster/54000:.3f} ms, '
+                  f'tile writes {(total-raster)/54000:.3f} ms, cached {54e6/total:.2f} renders/s, '
+                  f'scan {epoch} RGB {sig:08x}', flush=True)
+            self.check_native(view, sig, draws)
+        elif op == 'flips':
+            self.send(b'P')
+            scans, cycles, work, errors, late, *hashes = self.expect(b'FLIPS', 15)
+            mhz = hashes.pop() if len(hashes) == 9 else 54
+            if errors or late or len(hashes) != 8 or not work or not cycles or scans < 64:
+                raise ValueError('flip timing or signature error')
+            for view, sig in enumerate(hashes):
+                self.check_native(view, sig)
+            self.wide = 0, hashes[0]
+            print(f'64 flips in {scans} refreshes, {64*mhz*1e6/cycles:.3f} presented FPS, '
+                  f'{scans*mhz*1e6/cycles:.3f} Hz, {work/64/(1000*mhz):.3f} ms work/frame')
+        elif op in ('again', 'serial') or op.startswith(('pipe=', 'cpu=', 'train=', 'cache=')):
+            self.pipeline(op)
+        elif op == 'dump':
+            self.send(b'D')
+            self.expect(b'PIXELS')
+            data = bytearray()
+            while len(data) < 1024 * 600:
+                n, index = self.read(2)
+                if not n or n + len(data) > 1024 * 600:
+                    raise ValueError('bad run length')
+                data.extend(bytes([index]) * n)
+            self.expect(b'END')
+            view, sig = self.wide if self.wide else ('dump', None)
+            Path(f'wide{view}.raw').write_bytes(data)
+            path = Path(f'wide{view}.png')
+            actual = wide_image(data, path)
+            print(path.resolve(), f'RGB {actual:08x}', flush=True)
+            if self.wide and Path('castle.pack').exists():
+                expected, _ = reference(checked_pack(Path('castle.pack')), view, True)
+                errors = sum(a != b for a, b in zip(data, expected))
+                print(f'{errors} mismatches out of {len(data)} pixels')
+                if errors:
+                    raise ValueError('wide frame mismatch')
+            if sig is not None and actual != sig:
+                raise ValueError('scan differs from framebuffer')
+        elif op == 'play':
+            self.send(b'P')
+            frames, cycles, mhz, *hashes = self.expect(b'PLAY', 12)
+            if frames != 64 or not cycles or len(hashes) != 8:
+                raise ValueError('missed refresh or incomplete playback')
+            for view, expected in self.signatures.items():
+                if hashes[view] != expected:
+                    raise ValueError(f'playback mismatch for view {view}')
+            print(f'{frames} consecutive snapshots, {(frames-1)*mhz*1e6/cycles:.2f} Hz, '
+                  f'{len(self.signatures)} angles compared with UART')
         elif op == 'bench':
             self.send(b'B')
             frames, draws, cycles, mhz = self.expect(b'BATCH', 12)
@@ -116,6 +222,14 @@ class Link:
             Path(f'{prefix}{view}.raw').write_bytes(data)
             preview = Path(f'view{view}.png')
             png(data, preview)
+            if len(clock) > 1:
+                _, epoch, signature = clock
+                preview = Path(f'scanout{view}.png')
+                expected = scanout(data, preview)
+                if signature != expected:
+                    raise ValueError(f'RGB mismatch {signature:08x}, expected {expected:08x}')
+                self.signatures[view] = expected
+                print(f'RGB frame {epoch}, verified {signature:08x}')
             print(preview.resolve())
             print(
                 f'{prefix} view {view}, {count} draws, {cycles} clocks, {cycles/(1000*mhz):.3f} ms, {mhz*1e6/cycles:.2f} renders/s'
@@ -127,11 +241,31 @@ class Link:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
-    parser.add_argument('ops', nargs='+', help='boot probe write=CID load 0..7 bench')
+    parser.add_argument('ops', nargs='+', help='boot clock probe write=CID load 0..7 bench play wide=N scalar=N repeat dump pipe=N cpu=N train=N cache=N again serial flips')
+    parser.add_argument('--sram', action='store_true',
+                        help='load scene.fs with the port open, then silence the board with quiet.fs')
     args = parser.parse_args()
+    if not args.serial.isdigit():
+        parser.error('expected numeric FTDI serial')
+
+    def load_sram(path):
+        subprocess.run(['openFPGALoader', '-b', 'tangnano20k', '--ftdi-serial',
+                        args.serial, '-m', path], check=True)
+
+    if args.sram:
+        if not (Path('quiet.fs').is_file() and Path('scene.fs').is_file()):
+            parser.error('build quiet and scene images first')
+        load_sram('quiet.fs')
     link = Link(args.serial)
     try:
+        if args.sram:
+            load_sram('scene.fs')
         for op in args.ops:
             link.run(op)
     finally:
-        os.close(link.fd)
+        try:
+            # Stop the periodic ROM banner or an interrupted dump before close.
+            if args.sram:
+                load_sram('quiet.fs')
+        finally:
+            os.close(link.fd)
