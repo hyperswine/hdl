@@ -36,8 +36,8 @@ python3 "$src/client.py" --sram --keep-display "$serial" boot load \
   pipe=0 pipe=1 pipe=2 pipe=3 pipe=4 pipe=5 pipe=6 pipe=7 dynamic pipe=1 dump
 ```
 
-The monitor supports `load`, `upload`, `pipe=0` through `pipe=7`, `dynamic` and
-`dump`. Use the older profiles for SD installation or replay of trained
+The monitor supports `load`, `upload`, `pipe=0` through `pipe=7`, `dynamic`,
+`orbit`, `shuffle=SEED`, `spin`, `stop` and `dump`. Use the older profiles for SD installation or replay of trained
 lists. The `dynamic` benchmark rebuilds the next camera from the packed
 world-space triangles during rasterization. It repeats the eight poses,
 checks the previous page's signature at each flip, and sends the measurements
@@ -45,6 +45,118 @@ only after the timed interval. The first flip primes the pipeline. Work time
 excludes waiting for presentation. Presented FPS includes that wait.
 The overlap counter counts clocks where the geometry engine is busy and
 the raster walker is scanning, including stalls inside the front end.
+
+## Move the camera every frame
+
+Use the updated `stream54` monitor with the existing FPGA image. Rebuild
+with `sh "$src/build.sh" app stream54` from the repository root and keep
+the generated `scene.bin` alongside the FPGA images. From
+`build/gpu-scene-stream54`, with the matching local castle pack, run
+
+```sh
+python3 "$src/client.py" --sram --keep-display "$serial" boot load orbit spin
+```
+
+`orbit` times one full revolution and returns to phase zero. `spin`
+then keeps the camera moving independently of the host. The monitor
+acknowledges the command once and remains silent during continuous
+motion. The next command interrupts the loop after the current frame
+and pending setup have finished. To pause and resume without reloading,
+use these separate commands.
+
+```sh
+python3 "$src/client.py" "$serial" stop
+python3 "$src/client.py" "$serial" spin
+```
+
+Each start begins at phase zero. To switch to another scene, run
+`python3 "$src/client.py" "$serial" upload orbit spin` from its
+[landscape directory](#forest-village-and-mountain). Keep the local
+`castle.pack` matched to the data in SDRAM for verification.
+
+The Builtin CPU computes a 256-entry Q8 rotation table at boot using
+three fixed-point shears per step over the first octant and symmetry
+for the remaining angles. Each submitted frame advances by 1.40625°
+at fixed elevation and distance. The setup engine reads the original
+triangles for the next pose while the current pose rasterizes. Both
+`pipe=N` and `dynamic` retain their eight original views at phases
+0, 32, …, 224. The step is per rendered frame, so speed changes with
+scene complexity and presentation cadence.
+
+The first flip primes the pipeline. Each of the next 256 flips records
+the RGB signature of the previous page and the number of refreshes
+it was visible. The CPU buffers the measurements until the lap ends.
+`orbit.csv` contains one row per phase. The client checks scan timing
+and compares the eight preset angles and four intermediate angles
+against the Python renderer when a local pack is present.
+
+### On-board orbits, 21 December 2026
+
+One timed revolution per scene on the Tang Nano 20K at 54/54 MHz and
+1024×600. The last two columns count how many frames were visible for
+one or two refreshes at 59.363 Hz.
+
+| Scene | Presented FPS | Mean work | Lap | One refresh | Two refreshes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Castle | 29.68 | 29.27 ms | 8.62 s | 0 | 256 |
+| Forest | 40.10 | 16.69 ms | 6.38 s | 133 | 123 |
+| Village | 31.53 | 18.72 ms | 8.12 s | 30 | 226 |
+| Mountain | 33.62 | 16.83 ms | 7.61 s | 60 | 196 |
+
+Each run produced 256 distinct digital scan signatures and zero late
+lines. All 1,024 signatures agreed with an independent host rasterizer
+using rounded sine and cosine. The village spends most of the orbit
+above the 16.85 ms single-refresh budget. Its eight-pose benchmark
+below samples fewer of those slower angles. Forest motion also has
+variable pacing even though its average is higher.
+
+### Random bearing order
+
+Run these commands with the current `stream54` monitor in a directory
+containing the matching scene pack. Use `load` for the SD castle or
+`upload` for a landscape directory. For example, with the firmware
+already booted, run
+
+```sh
+python3 "$src/client.py" "$serial" upload orbit shuffle=54 shuffle=2026 shuffle=7319 spin
+```
+
+`orbit` writes the ordered scan signatures to `orbit.csv`. Each
+`shuffle=SEED` generates a reproducible permutation of the same 256
+phases. A phase represents `phase × 360 / 256` degrees. The host sends
+command `J`, waits for `>` and transfers the 256 bytes before timing.
+The monitor accepts binary 0x03 as data during the transfer. A partial
+transfer requires finishing the remaining bytes or rebooting the monitor.
+
+Both paths read the next bearing from SDRAM and launch a fresh geometry
+pass during the current raster. Each timed run includes the transition
+back to its starting view. After the run the client checks every scan
+against the ordered signature for that bearing, then writes
+`shuffle-SEED.csv` with frame index, phase, degrees, RGB signature and
+refresh count. Run `orbit` again after changing scenes. The final
+`spin` in the example restores continuous ordered motion.
+
+#### Tang Nano 20K, 21 December 2026
+
+The table gives presented FPS at 1024×600 with 54 MHz CPU, GPU and
+SDRAM. The ordered control uses the same 55,784-byte firmware as the
+three shuffles. The combined rate divides 768 frames by their total
+elapsed time.
+
+| Scene | Ordered | Seed 54 | Seed 2026 | Seed 7319 | Combined shuffled | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Castle | 29.68 | 29.68 | 29.68 | 29.68 | 29.68 | 0.00% |
+| Forest | 39.07 | 39.27 | 39.27 | 39.17 | 39.23 | +0.43% |
+| Village | 31.53 | 31.53 | 31.53 | 31.53 | 31.53 | 0.00% |
+| Mountain | 33.40 | 33.25 | 33.33 | 33.18 | 33.25 | -0.44% |
+
+Across 3,072 randomized frames, every digital scan signature matched
+the corresponding ordered bearing and no late lines were reported.
+The three schedules average 89.77° per jump including the wrap back
+to the first view. Frame pacing still depends on which views need
+two refreshes. The timed interval excludes the list upload and the
+serial report. It measures fresh rendering with a buffered sequence
+of camera commands.
 
 ## Forest, village and mountain
 
@@ -54,7 +166,7 @@ has a creek, footbridge and campsite. Six cottages surround a fountain
 and windmill in the village. A waterfall runs from the mountain peaks
 into a lake beside a cabin.
 
-Use the same FPGA image with the updated 45,980-byte monitor. After
+Use the same FPGA image with the 55,784-byte monitor. After
 building as above, run from `build/gpu-scene-stream54` with `src` and
 `serial` set. This keeps the castle pack and each scene's readback in
 separate directories. The board stays on the last view.
@@ -130,7 +242,7 @@ RV64 raw ABI are outside this target.
   frame pipeline. It also handles UART input, counters and RLE readback.
 * [scene.ld](scene.ld) keeps the upload contiguous. Startup copies selected
   hot functions to local RAM so their instruction fetches do not contend
-  with graphics DMA. Local RAM reserves 2 KiB for bin addresses, scratch and the CRC table,
+  with graphics DMA. Local RAM reserves 2 KiB for bin addresses, orbit intervals, scratch and the CRC table,
   10 KiB for code and 4 KiB for the stack.
 
 ## Data flow
@@ -159,6 +271,9 @@ per-pixel depth testing. No visibility training is required.
 | --- | --- |
 | 0x80000000–0x8003ffff | Original SD pack, up to 256 KiB |
 | 0x80040000–0x8004efff | Uploaded monitor, up to 60 KiB |
+| 0x8004f000–0x8004f3ff | 256 packed Q8 rotation pairs |
+| 0x8004f400–0x8004f7ff | 256 completed scan signatures |
+| 0x8004f800–0x8004f8ff | 256 camera phases in presentation order |
 | 0x80050000–0x8005ffff | Up to 5,100 three-word facets |
 | 0x80080000–0x8033ffff | Directory 0 command storage |
 | 0x80340000–0x805fffff | Directory 1 command storage |

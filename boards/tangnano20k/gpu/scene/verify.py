@@ -3,6 +3,7 @@ from pathlib import Path
 from struct import pack, unpack_from
 from zlib import compress, crc32
 import sys
+from math import sin, tau
 
 
 def divide(x, d):
@@ -19,11 +20,13 @@ def project(x, y, z, a, b, wide=False):
         222 * f + 32768 * z + 32768) // 65536
 
 
-def reference(data, view, wide=False):
+def reference(data, view, wide=False, orbit=False):
     width, height = (1024, 600) if wide else (128, 128)
     frame = bytearray(width * height)
     depth = bytearray(width * height)
-    sine = [0, 181, 256, 181, 0, -181, -256, -181]
+    phases = 256 if orbit else 8
+    a = round(256 * sin(tau * (view + phases // 4) / phases))
+    b = round(256 * sin(tau * view / phases))
     draws = 0
     assert len(data) == unpack_from('<I', data, 4)[0] and crc32(data[12:]) == unpack_from(
         '<I', data, 8)[0]
@@ -35,7 +38,7 @@ def reference(data, view, wide=False):
                     int(v + (.5 if v >= 0 else -.5))
                     for v in unpack_from('<fff', data, pos + i * 12)) for i in range(3)
             ]
-            p = [project(*xyz, sine[(view + 2) % 8], sine[view], wide) for xyz in world]
+            p = [project(*xyz, a, b, wide) for xyz in world]
             sx, sy, d = zip(*p)
             x0, y0 = max(0, min(sx)), max(0, min(sy))
             x1, y1 = min(width-1, max(sx)), min(height-1, max(sy))

@@ -227,14 +227,31 @@ load serial =
   0.
 # A camera command starts a fresh frame in the selected directory.
 # The CPU prepares the next camera while the first tile is in flight.
-sine i =
-  if i == 0 or i == 4 then 0 else if i == 2 then 256 else
-  if i == 6 then -256 else if i < 4 then 181 else -181.
-camera view bank =
-  a = sine (if view >= 6 then view - 6 else view + 2);
-  b = sine view;
+# Store one Q8 rotation per phase in the 4 KiB gap between monitor
+# and vertex memory. One octant mirrored eight ways avoids drift.
+rotation i = ram (323584 + 4 * i).
+angle i a b =
   lo = if a < 0 then a + 65536 else a;
-  _ = put (engine 4) (lo + b * 65536);
+  put (rotation i) (lo + b * 65536).
+quadrants i a b =
+  _ = angle i a b;
+  _ = angle (i + 64) (0 - b) a;
+  _ = angle (i + 128) (0 - a) (0 - b);
+  angle (i + 192) b (0 - a).
+# Three Q14 shears, tan(pi/256) and sin(pi/128), rounded to nearest.
+turns : (n : Int | measure n) -> Int -> Int -> Unit .
+turns n x y =
+  if n <= 0 then Unit else
+  i = 33 - n;
+  a = (x + 32) / 64;
+  b = (y + 32) / 64;
+  _ = quadrants i a b;
+  _ = if i == 0 or i == 32 then Unit else quadrants (64 - i) b a;
+  mid = x - (201 * y + 8192) / 16384;
+  v = y + (402 * mid + 8192) / 16384;
+  turns (n - 1) (mid - (201 * v + 8192) / 16384) v.
+camera phase bank =
+  _ = Mem.write32 (engine 4) (Mem.read32 (rotation phase));
   put (engine 0) (bank * 65536 + Mem.read16 (local 8)).
 waitSetup : unsafe Unit -> Bool .
 waitSetup u =
@@ -281,7 +298,7 @@ waitPage n dest mask =
 show : unsafe Int -> Unit .
 show view =
   if view < 0 or view > 7 then fail 14 else
-  _ = camera view 0;
+  _ = camera (view * 32) 0;
   if not (waitSetup Unit) then fail 15 else
   dest = 1 - page Unit;
   start = ticks Unit;
@@ -309,7 +326,7 @@ animate i view bank dest first errors work =
   next = if view == 7 then 0 else view + 1;
   _ = if i > 0 then Mem.write32 (local 24) (Mem.read32 (local 24) + Mem.read32 (engine 16)) else Unit;
   start = ticks Unit;
-  _ = frame bank dest (if i == 64 then -1 else next);
+  _ = frame bank dest (if i == 64 then -1 else next * 32);
   cost = ticks Unit - start;
   _ = put (video 0) (2 + dest);
   if not (waitPage 5000 dest 3) then fail 17 else
@@ -334,6 +351,65 @@ play u =
   _ = put (local 24) 0;
   _ = camera 0 0;
   animate 0 0 0 (1 - page Unit) 0 0 (I32.truncN 0).
+
+# O records one lap. G keeps moving until a command is queued.
+# Preserve all scan signatures and refresh intervals until timing ends.
+# Both tests read the same one-byte-per-frame schedule. J accepts a
+# binary schedule, O and G restore sequential phases before starting.
+schedule i = ram (325632 + i).
+ordered : (n : Int | measure n) -> Unit .
+ordered n =
+  if n <= 0 then Unit else
+  _ = Mem.write8 (schedule (n - 1)) (n - 1);
+  ordered (n - 1).
+signature i = ram (324608 + i * 4).
+interval i = local (640 + i).
+report : unsafe Int -> Unit .
+report i =
+  if i >= 256 then tx 10 else
+  _ = field (Mem.read32 (signature i));
+  _ = hex 2 (I32.shl (I32.truncN (Mem.read8 (interval i))) 24);
+  report (i + 1).
+orbitFrame : unsafe Bool -> Int -> Int -> Int -> Int -> I32 -> Unit .
+orbitFrame continuous i bank dest last work =
+  if not (waitSetup Unit) then fail 15 else
+  status = Mem.read8 (uart 4);
+  if continuous and (status == 2 or status == 3 or status >= 6) then Unit else
+  slot = if i == 256 then 0 else i;
+  final = i == 256 and not continuous;
+  start = ticks Unit;
+  next = if slot == 255 then 0 else slot + 1;
+  _ = frame bank dest (if final then -1 else Mem.read8 (schedule next));
+  cost = ticks Unit - start;
+  _ = put (video 0) (2 + dest);
+  if not (waitPage 5000 dest 3) then fail 17 else
+  now = ticks Unit;
+  epoch = scans Unit;
+  if continuous then orbitFrame True (slot + 1) (1 - bank) (1 - dest) epoch work else
+  if i == 0 then
+    _ = Mem.write32 (local 16) now;
+    orbitFrame False 1 1 (1 - dest) epoch work
+  else
+    delta = epoch - last;
+    count = if delta < 0 then delta + 65536 else delta;
+    if count < 1 or count > 255 then fail 20 else
+    _ = Mem.write8 (interval (i - 1)) count;
+    _ = Mem.write32 (signature (i - 1)) (Mem.read32 (video 4));
+    if not final then orbitFrame False (i + 1) (1 - bank) (1 - dest) epoch (work + cost) else
+    _ = tx 79; _ = tx 82; _ = tx 66; _ = tx 73; _ = tx 84;
+    _ = field (now - Mem.read32 (local 16));
+    _ = field (work + cost); _ = field (Mem.read32 (video 8));
+    report 0.
+orbit : unsafe Bool -> Bool -> Unit .
+orbit continuous uploaded =
+  _ = if uploaded then
+    _ = put (uart 12) 4;
+    _ = tx 62;
+    _ = receive 256 (schedule 0);
+    put (uart 12) 0
+  else ordered 256;
+  _ = camera (Mem.read8 (schedule 0)) 0;
+  orbitFrame continuous 0 0 (1 - page Unit) 0 (I32.truncN 0).
 
 # RLE readback of the active page. The final run stops at the page
 # boundary, including when the last index is the background colour.
@@ -370,8 +446,11 @@ monitor u =
     if err == 0 then Unit else fail err
   else if Mem.read16 (local 8) == 0 then fail 18
   else if c == 78 then show (rx Unit - 48)
+  else if c == 79 or c == 74 then orbit False (c == 74)
+  else if c == 71 then (_ = ready Unit; orbit True False)
+  else if c == 33 then ready Unit
   else if c == 89 then play Unit
   else if c == 68 then dump Unit
   else fail 255;
   monitor Unit.
-main = _ = initBins 80 524288; _ = put (local 8) 0; _ = initTable 256; _ = ready Unit; monitor Unit.
+main = _ = turns 33 16384 0; _ = initBins 80 524288; _ = put (local 8) 0; _ = initTable 256; _ = ready Unit; monitor Unit.

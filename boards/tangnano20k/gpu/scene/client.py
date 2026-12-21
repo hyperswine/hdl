@@ -1,6 +1,8 @@
 """UART client for the Tang Nano scene monitor. Run in build/gpu-scene."""
 import argparse
+import csv
 import os
+import random
 import select
 import struct
 import subprocess
@@ -26,6 +28,7 @@ class Link:
 
     def __init__(self, serial, pipe72=False):
         self.pipe72 = pipe72
+        self.spinning = False
         if not serial.isdigit(): raise ValueError('expected numeric FTDI serial')
         self.fd = os.open('/dev/cu.usbserial-' + serial + '1',
                           os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -98,14 +101,69 @@ class Link:
             raise ValueError('scan underrun, bad timer or wrong angle')
         if name == 'serial' and overlap:
             raise ValueError('unexpected overlap in serial baseline')
-        self.wide = view, sig
+        self.wide = view, sig, False
         print(f'{op} view {view}, {draws} faces, {count} commands, setup {setup/(1000*mhz):.3f} ms, '
               f'visibility {prep/(1000*mhz):.3f} ms, work {cycles/(1000*mhz):.3f} ms, '
               f'overlap {overlap/(1000*mhz):.3f} ms, {(mhz*1e6)/cycles:.2f} renders/s excluding setup, '
               f'scan {epoch} RGB {sig:08x}', flush=True)
         self.check_native(view, sig, draws)
 
+    def orbit(self, seed=None):
+        """Benchmark the ordered lap or send a permutation of its camera phases."""
+        phases = list(range(256))
+        if seed is None:
+            self.send(b'O')
+        else:
+            if not Path('orbit.csv').is_file():
+                raise ValueError('run orbit first for the current scene')
+            with Path('orbit.csv').open() as stream:
+                rows = list(csv.DictReader(stream))
+            if [int(row['phase']) for row in rows] != phases:
+                raise ValueError('run orbit first for the current scene')
+            baseline = [int(row['rgb'], 16) for row in rows]
+            random.Random(seed).shuffle(phases)
+            self.send(b'J')
+            if self.read(1) != b'>':
+                raise IOError('expected bearing list request')
+            self.send(bytes(phases))
+        cycles, work, late, *samples = self.expect(b'ORBIT', 30)
+        if late or not 0 < work <= cycles or len(samples) != 256:
+            raise ValueError('bad orbit timing or scan underrun')
+        hashes = [sample >> 8 for sample in samples]
+        holds = [sample & 255 for sample in samples]
+        scans = sum(holds)
+        if not min(holds) or abs(scans * 54000000 / cycles - 59.363) > 0.02:
+            raise ValueError('invalid refresh intervals')
+        print(f'256 frames, {len(set(hashes))} distinct scans, {scans} refreshes, '
+              f'{256*54000000/cycles:.3f} presented FPS, {work/256/54000:.3f} ms work/frame')
+        if seed is not None:
+            for i, phase in enumerate(phases):
+                if hashes[i] != baseline[phase]:
+                    raise ValueError(f'frame {i}, phase {phase} differs from orbit')
+            path = Path(f'shuffle-{seed}.csv')
+            with path.open('w', newline='') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(['frame', 'phase', 'degrees', 'rgb', 'refreshes'])
+                for i, phase in enumerate(phases):
+                    writer.writerow([i, phase, phase * 360 / 256, f'{hashes[i]:08x}', holds[i]])
+            print(f'{path}: all 256 bearings match orbit')
+            self.wide = phases[0], hashes[0], True
+            return
+        if Path('castle.pack').exists():
+            for view in range(8):
+                self.check_native(view, hashes[view * 32])
+            blob = checked_pack(Path('castle.pack'))
+            for phase in (13, 77, 141, 205):
+                expected, _ = reference(blob, phase, True, orbit=True)
+                if wide_image(expected, Path(f'phase{phase}.png')) != hashes[phase]:
+                    raise ValueError(f'orbit mismatch at phase {phase}')
+            print('Intermediate phases match software in all four quadrants')
+        Path('orbit.csv').write_text('phase,rgb,refreshes\n' + ''.join(
+            f'{i},{sig:08x},{holds[i]}\n' for i, sig in enumerate(hashes)))
+        self.wide = 0, hashes[0], False
+
     def run(self, op):
+        self.spinning = False
         if op == 'boot':
             self.send(b'Q')
             self.expect(b'SCENE ROM')
@@ -163,12 +221,21 @@ class Link:
             view, dsp, draws, commands, setup, raster, total, sig, misses, epoch = self.expect(b'WIDE', 15)
             if misses or (op != 'repeat' and (view != int(angle) or dsp != (mode == 'wide'))):
                 raise ValueError('scanline deadline or wrong view/mode')
-            self.wide = view, sig
+            self.wide = view, sig, False
             print(f'1024x600 view {view}, DSP setup {dsp}, {draws} faces, {commands} tile/face pairs, '
                   f'setup {setup/54000:.3f} ms, raster {raster/54000:.3f} ms, '
                   f'tile writes {(total-raster)/54000:.3f} ms, cached {54e6/total:.2f} renders/s, '
                   f'scan {epoch} RGB {sig:08x}', flush=True)
             self.check_native(view, sig, draws)
+        elif op in ('spin', 'stop'):
+            self.send(b'G' if op == 'spin' else b'!')
+            self.expect(b'STL READY')
+            self.spinning = op == 'spin'
+            self.wide = None
+        elif op == 'orbit':
+            self.orbit()
+        elif op.startswith('shuffle='):
+            self.orbit(int(op.split('=', 1)[1]))
         elif op in ('flips', 'dynamic'):
             fresh = op == 'dynamic'
             self.send(b'Y' if fresh else b'P')
@@ -187,7 +254,7 @@ class Link:
                 print(f'Fresh geometry, {overlap/(64*1000*mhz):.3f} ms setup/raster overlap per frame')
             for view, sig in enumerate(hashes):
                 self.check_native(view, sig)
-            self.wide = 0, hashes[0]
+            self.wide = 0, hashes[0], False
             print(f'64 flips in {scans} refreshes, {64*mhz*1e6/cycles:.3f} presented FPS, '
                   f'{scans*mhz*1e6/cycles:.3f} Hz, {work/64/(1000*mhz):.3f} ms work/frame')
         elif op in ('again', 'serial') or op.startswith(('pipe=', 'cpu=', 'train=', 'cache=')):
@@ -202,13 +269,14 @@ class Link:
                     raise ValueError('bad run length')
                 data.extend(bytes([index]) * n)
             self.expect(b'END')
-            view, sig = self.wide if self.wide else ('dump', None)
-            Path(f'wide{view}.raw').write_bytes(data)
-            path = Path(f'wide{view}.png')
+            view, sig, orbit = self.wide or ('dump', None, False)
+            stem = f'phase{view}' if orbit else f'wide{view}'
+            Path(stem + '.raw').write_bytes(data)
+            path = Path(stem + '.png')
             actual = wide_image(data, path)
             print(path.resolve(), f'RGB {actual:08x}', flush=True)
             if self.wide and Path('castle.pack').exists():
-                expected, _ = reference(checked_pack(Path('castle.pack')), view, True)
+                expected, _ = reference(checked_pack(Path('castle.pack')), view, True, orbit=orbit)
                 errors = sum(a != b for a, b in zip(data, expected))
                 print(f'{errors} mismatches out of {len(data)} pixels')
                 if errors:
@@ -261,7 +329,7 @@ class Link:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
-    parser.add_argument('ops', nargs='+', help='boot clock probe write=CID load upload 0..7 bench play wide=N scalar=N repeat dump dynamic pipe=N cpu=N train=N cache=N again serial flips')
+    parser.add_argument('ops', nargs='+', help='boot clock probe write=CID load upload 0..7 bench play wide=N scalar=N repeat dump dynamic orbit shuffle=SEED spin stop pipe=N cpu=N train=N cache=N again serial flips')
     parser.add_argument('--sram', action='store_true',
                         help='load the FPGA image with the port open, then default to quiet.fs')
     parser.add_argument('--pipe72', action='store_true',
@@ -300,7 +368,7 @@ if __name__ == '__main__':
             termios.tcflush(link.fd, termios.TCIFLUSH)
         for op in args.ops:
             link.run(op)
-        if args.keep_display and link.wide is not None:
+        if args.keep_display and (link.wide is not None or link.spinning):
             if link.buf or select.select([link.fd], [], [], .5)[0]:
                 raise IOError('unexpected UART data after display command')
             keep = True
