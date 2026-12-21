@@ -224,6 +224,121 @@ two refreshes. The timed interval excludes the list upload and the
 serial report. It measures fresh rendering with a buffered sequence
 of camera commands.
 
+## Harbor detail sweep
+
+[harbor.py](../harbor.py) builds a lighthouse surrounded by 16 island
+quays. Detail levels 0–76 add docks, chimneys, trees, flags, boats,
+awnings and pilings to the same camera path. Higher numbers add geometry
+to the previous level. The scene fills the existing eight 32×32 indexed
+texture pages. The facade pages use different patterns for upper storeys
+and shopfronts. All levels share the same atlas.
+
+With `stream54` booted, set `src` and `serial` as above. From
+`build/gpu-scene-stream54`, use a separate directory per level to keep
+the castle pack and its measurements intact.
+
+```sh
+level=47
+mkdir -p "harbor-$level"
+(
+    cd "harbor-$level" || exit 1
+    python3 "$src/harbor.py" "$level" &&
+    python3 "$src/client.py" "$serial" upload orbit shuffle=54 pipe=1 dump spin
+)
+```
+
+### Tang Nano 20K, 21 December 2026
+
+The board ran the existing 54/54 MHz image and Builtin monitor at 1024×600.
+One refresh takes 16.85 ms. The columns count how many of 256 freshly
+rendered views occupied one or two refreshes in the first ordered lap.
+FPS includes presentation waits and excludes the serial upload and report.
+Draws count projected triangles after culling, and tile commands count
+the surviving triangle/tile pairs. Both are averages across camera angles
+from the host reference.
+
+| Detail | Input triangles | Draws | Tile commands | Work (ms) | One refresh | Two refreshes | FPS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6 | 1,598 | 836 | 1,834 | 13.03 | 256 | 0 | 59.36 |
+| 32 | 2,918 | 1,437 | 2,822 | 14.98 | 256 | 0 | 59.36 |
+| 47 | 3,488 | 1,730 | 3,282 | 15.83 | 256 | 0 | 59.36 |
+| 48 | 3,526 | 1,750 | 3,313 | 15.89 | 255 | 1 | 59.13 |
+| 64 | 4,486 | 2,219 | 3,936 | 16.70 | 62 | 194 | 33.77 |
+| 76 | 5,055 | 2,501 | 4,388 | 17.30 | 30 | 226 | 31.53 |
+
+Level 47 presented every view in one refresh on both ordered laps and
+a shuffled lap (seed 54). Adding the last boat at level 48 cost one
+extra refresh in the measured lap. The average work time alone hides
+that missed deadline. At level 76 both ordered laps presented 31.53 FPS.
+The shuffled lap presented 32.54 FPS. Every frame took at most two
+refreshes, with variable spacing between flips.
+
+The 256 KiB pack holds a 512-byte header, eight 1,024-byte pages and
+eight 84-byte STL headers. That leaves 252,768 bytes for 50-byte facets,
+or 5,055 triangles with 18 bytes of padding. This is the storage limit
+for this layout. It leaves the actual 30 FPS compute limit unmeasured.
+The busiest regular bin in the host model at level 76 had 250 of 256
+slots occupied. The larger central bins peaked at 222 of 384. Moving
+objects closer together can exhaust a bin earlier. Triangle size, overlap
+and the fraction culled also affect throughput.
+
+All 2,560 measured frames matched their host RGB signatures with no
+late lines. The host check used the scalar renderer in `render.h` with
+256 rounded Q8 rotations and a software depth and texture pass. At
+levels 47 and 76 the view 1 UART dumps additionally matched all 614,400
+indices from `verify.py`. The board used volatile scene uploads only.
+
+## Terra II Blackpine
+
+[terra2.py](../terra2.py) recreates a saved turn-six Empire vs Angels
+position in the Blackpine setting. The original scene submitted 229,796
+triangles before clipping and culling. The stand-in models preserve the
+eight occupied slots, both HQs, three bridges and selected tree locations.
+The 16-unit grid snaps the original proportions to integer coordinates.
+The eight texture pages include baked tile seams, markings and water.
+The board rotates and rasterizes fresh geometry for every camera bearing.
+It uses no cached background image, cached HQ render or hardware instancing.
+The test excludes gameplay logic, HUD, weather and combat animation.
+
+From a new directory, with the stream54 Builtin monitor running, use the
+same src and serial variables as above. Upload goes to volatile RAM.
+
+```sh
+python3 "$src/terra2.py" &&
+python3 "$src/client.py" "$serial" stop upload orbit shuffle=54 orbit pipe=1 dump spin
+```
+
+Each run comprises two ordered laps and a shuffled lap of 256 bearings
+each. Average work below is for the first ordered lap. Presented FPS
+includes waits for HDMI page flips. Upload and reporting are outside the
+timed interval. All tests use 54 MHz for both logic and SDRAM, with
+1024×600 output at 59.363 Hz on the Tang Nano 20K, 21 December 2026.
+
+| Generator option | Triangles | Work (ms) | Ordered FPS | Shuffle 54 FPS | Repeat FPS | Missed refreshes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `--compact` | 1,714 | 13.770 | 59.363 | 59.363 | 59.363 | 0 |
+| `--long-edges` | 2,832 | 14.739 | 52.045 | 47.789 | 52.585 | 131 |
+| `--split` | 2,988 | 13.124 | 59.363 | 59.132 | 59.363 | 1 |
+| Default | 2,548 | 11.959 | 59.363 | 59.363 | 59.363 | 0 |
+
+The long-edge and split versions use the same scenery. Dividing the
+roads and rim into shorter sections reduces the area of their projected
+bounding boxes at diagonal angles. That saves raster work even though it
+adds 156 triangles. The default uses segmented rim faces and four-sided
+pines. Compact uses crossed tree silhouettes and the original long edges.
+
+Across these 3,072 frames, all scan signatures matched the host scalar
+reference and the scanout late-line counter stayed at zero. A UART
+readback at 45 degrees for each variant matched all 614,400 palette
+indices from verify.py. These checks cover the framebuffer and scanout
+data. Physical panel behavior was not independently observed.
+
+After reloading the default scene, three more shuffles (6, 2026 and 17)
+also held every refresh with matching signatures. The default presented
+1,536 frames in 1,536 refreshes over all six measured laps. Mean work
+ranged from 11.956 to 12.275 ms per frame by lap, against 16.845 ms
+available. The run ended in continuous rotation on HDMI.
+
 ## Forest, village and mountain
 
 The [landscape generator](../landscapes.py) builds eight textured STL

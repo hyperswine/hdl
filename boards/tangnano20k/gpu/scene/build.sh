@@ -9,8 +9,11 @@ mhz=27
 flags=
 split=no
 builtin=no
+mpu=$here/../../spectre-mpu
+variant=$profile
 case "$profile" in
   base) ;;
+  spectre-mpu) out=$out-spectre-mpu; entry=../../spectre-mpu/system; core=$mpu/core.fpr; mhz=54; builtin=yes; profile=pipe ;;
   stream54) out=$out-stream54; entry=stream54; core=$here/split_cpu.fpr; mhz=54; builtin=yes; profile=pipe ;;
   pipe96) out=$out-pipe96; entry=split; core=$here/split_cpu.fpr; mhz=48; flags="-DFAST -DWIDE -DPIPE -DSPLIT"; split=yes; profile=pipe ;;
   pipe) out=$out-pipe; entry=pipe; core=$here/fast_cpu.fpr; mhz=54; flags="-DFAST -DWIDE -DPIPE" ;;
@@ -50,11 +53,11 @@ case "${1:-build}" in
         gowin_pack -d GW2A-18C -o quiet.fs quiet-routed.json
         exit ;;
     app)
-        if [ "$builtin" = yes ]; then exec sh "$here/builtin/build.sh" scene; fi
+        if [ "$builtin" = yes ]; then exec sh "$here/builtin/build.sh" scene "$variant"; fi
         compile scene 0x20000000 12288 scene
         exit ;;
     build|sim) ;;
-    *) echo "Usage: $0 [build|app|sim|quiet|repack72] [base|fast|hdmi|wide|pipe|pipe96|stream54]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [build|app|sim|quiet|repack72] [base|fast|hdmi|wide|pipe|pipe96|stream54|spectre-mpu]" >&2; exit 2 ;;
 esac
 rom=8192
 if [ "$profile" = hdmi ] || [ "$profile" = wide ] || [ "$profile" = pipe ]; then rom=1024; fi
@@ -93,8 +96,9 @@ if [ "${1:-}" = sim ]; then
     if [ "$profile" = wide ] || [ "$profile" = pipe ]; then
         if [ "$builtin" = yes ]; then
             fpr run "$core" >cpu.il
-            sh "$here/builtin/build.sh" scene
-            sh "$here/builtin/sim.sh"
+            sh "$here/builtin/build.sh" scene "$variant"
+            if [ "$variant" = spectre-mpu ]; then sh "$mpu/sim.sh"; fi
+            sh "$here/builtin/sim.sh" "$variant"
             exit
         fi
         yosys -q -p 'read_rtlil board.il; hierarchy -top setup; write_verilog -noattr setup.v'

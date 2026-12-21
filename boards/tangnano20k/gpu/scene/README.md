@@ -730,3 +730,5 @@ See the [stream54 build, Bare-metal Builtin firmware and checks](builtin/README.
 [Generate and run the forest, village and mountain](builtin/README.md#forest-village-and-mountain) over UART without changing the SD card.
 
 [Run a continuous 256-frame camera orbit](builtin/README.md#move-the-camera-every-frame) or measure one lap with scan timing.
+
+[Run the lighthouse harbor detail sweep](builtin/README.md#harbor-detail-sweep) and compare frame pacing up to 5,055 triangles.

@@ -1,5 +1,5 @@
-# One instruction and at most one word request in flight. An environment trap
-# stops retirement and exposes the faulting PC and RISC-V cause to the host.
+# One instruction and at most one word request in flight. A trap either
+# halts the core or vectors through the machine CSR file.
 # mcycle counts every clock and minstret counts retirements; each is two 32-bit
 # halves, and the high half advances when the low half wraps past 0xFFFFFFFF.
 #
@@ -26,10 +26,12 @@ amoPrepState = 10.
 operandState = 11.
 
 circuit = circuitFor False.
-# The scene firmware is compiled for RV32IM and a fixed OP-V subset.
-# Drop halfword fetch and capture combinational execution results before
-# the retirement mux. Register-store and multiply results keep their timing.
-circuitFor scene =
+# The compact scene profile drops halfword fetch. Both scene profiles
+# capture combinational execution results before the retirement mux.
+circuitFor = configured False.
+# Machine mode keeps the scene pipeline cuts, restores A/C and vectors traps.
+configured machine scene =
+  compact = scene and not machine;
   savedAddr = H.register "saved_addr" 32 0;
   savedMask = H.register "saved_mask" 4 0;
   savedData = H.register "saved_data" 32 0;
@@ -48,6 +50,8 @@ circuitFor scene =
   reserved = H.register "reserved" 1 0;
   scFailure = H.register "sc_failure" 1 0;
   cause = H.register "cause" 4 0;
+  interrupt = H.register "trap_interrupt" 1 0;
+  tval = H.register "trap_value" 32 0;
   st = is stage.current;
   fetch = st fetchState;
   cross = st crossState;
@@ -74,10 +78,10 @@ circuitFor scene =
   mem = either atomic (either load store);
   failed = S.inv (both reserved.current (H.eq addr reservation.current));
   skip = both sc failed;
-  high = if scene then H.constBool False else H.bit 1 pc.current;
+  high = if compact then H.constBool False else H.bit 1 pc.current;
   half = mux high (H.slice 31 16 rdata) (H.trunc 16 rdata);
   needCross = both high (is (H.trunc 2 half) 3);
-  short = if scene then H.constBool False else S.inv (is (H.trunc 2 raw.current) 3);
+  short = if compact then H.constBool False else S.inv (is (H.trunc 2 raw.current) 3);
   alignedPC = H.bitAnd pc.current (H.const32 4294967292);
   memoryFault = both ack fault;
   badAlign = both mem (H.inputBool "misaligned");
@@ -89,6 +93,15 @@ circuitFor scene =
   trapCause = S.choose [(fetchStage,c 4 1),(dataFault,mux readOnly (c 4 5) (c 4 7)),
     (both valid badAlign,mux readOnly (c 4 4) (c 4 6)),(is insn.current 115,c 4 11),
     (is insn.current 1048691,c 4 3)] (c 4 2);
+  wfi = fn _ -> is insn.current 273678451;
+  irq = fn _ -> both retire (H.inputBool "irq_take");
+  # The word that faulted: the second half of a split fetch is the next word.
+  badFetch = mux cross (H.add alignedPC (H.const32 4)) pc.current;
+  badRaw = mux short (H.zext 32 (H.trunc 16 raw.current)) raw.current;
+  trapValue = S.choose [(fetchStage,badFetch),(either dataFault (both valid badAlign),addr),
+    (is insn.current 115,S.zero),(is insn.current 1048691,pc.current)] badRaw;
+  early = if machine then [(irq Unit,c 4 trapState),(halted,c 4 fetchState),
+    (both exec (both (wfi Unit) (S.inv (H.inputBool "irq_wake"))),c 4 execState)] else Nil;
   result = H.register "result_q" 32 0;
   target = H.register "target_q" 32 0;
   cut = if scene then [result.bindNextEn exec (H.input32 "alu_result"),
@@ -96,7 +109,7 @@ circuitFor scene =
   nextPC = mux retire (if scene then target.current else H.input32 "next_pc") pc.current;
   decodeSteps = if scene then [(decode,c 4 operandState),(st operandState,c 4 execState)]
     else [(decode,c 4 execState)];
-  nextStage = S.choose ([(st multiplyState,c 4 retireState),(prepare,c 4 modifyState),(trap,c 4 trapState),(both fetch ack,mux needCross (c 4 crossState) (c 4 decodeState)),
+  nextStage = S.choose (early + [(st multiplyState,c 4 retireState),(prepare,c 4 modifyState),(trap,c 4 trapState),(both fetch ack,mux needCross (c 4 crossState) (c 4 decodeState)),
     (both cross ack,c 4 decodeState)] + decodeSteps + [
     (exec,S.choose [(mulOp,c 4 multiplyState),(divOp,c 4 divideState),(both mem (S.inv skip),c 4 dataState)] (c 4 retireState)),
     (both data ack,mux (both atomic (S.inv (either lr sc))) (c 4 amoPrepState) (c 4 retireState)),
@@ -108,33 +121,39 @@ circuitFor scene =
   decoded = mux short (H.input32 "expanded") raw.current;
   issuing = S.anyOf nextStage [fetchState,crossState,dataState,modifyState];
   clear = both exec (either sc (either store (both atomic (S.inv lr))));
-  wb = S.choose [(mulOp,H.input32 "mul_result"),(divOp,H.input32 "div_result"),(sc,H.zext 32 scFailure.current),
-    (atomic,old.current),(load,H.input32 "load_data")] (if scene then result.current else H.input32 "alu_result");
-  counters = [
+  # machine.csr_old is latched on the same edge as result_q.
+  csr = if machine then [(is (H.trunc 7 insn.current) 115,H.input32 "csr_old")] else Nil;
+  wb = S.choose (csr + [(mulOp,H.input32 "mul_result"),(divOp,H.input32 "div_result"),(sc,H.zext 32 scFailure.current),
+    (atomic,old.current),(load,H.input32 "load_data")]) (if scene then result.current else H.input32 "alu_result");
+  counters = if machine then Nil else [
     cyc.bindNext (H.add cyc.current (H.const32 1)),
     cych.bindNext (mux (H.eq cyc.current (H.const32 4294967295)) (H.add cych.current (H.const32 1)) cych.current),
     ret.bindNext (mux retire (H.add ret.current (H.const32 1)) ret.current),
     reth.bindNext (mux (both retire (H.eq ret.current (H.const32 4294967295))) (H.add reth.current (H.const32 1)) reth.current)];
+  traps = if machine then [interrupt.bindNext (mux (irq Unit) (H.constBool True) (mux trap (H.constBool False) interrupt.current)),
+    tval.bindNext (mux (irq Unit) S.zero (mux trap trapValue tval.current))] else Nil;
+  newCause = mux trap trapCause cause.current;
   counterPorts = [("mcycle",cyc.current),("mcycleh",cych.current),("minstret",ret.current),("minstreth",reth.current)];
+  trapPorts = [("exec",exec),("retire",retire),("trap_enter",halted),("trap_interrupt",interrupt.current),("trap_value",tval.current),("bus_fetch",fetchStage),("bus_atomic",both atomic (either data modify))];
   H.elaborateSeq ([
-    stage.bindNext nextStage, pc.bindNext nextPC,
+    stage.bindNext nextStage, pc.bindNext (if machine then mux halted (H.input32 "trap_vector") nextPC else nextPC),
     request.bindNext issuing,
     savedAddr.bindNext (mux exec addr savedAddr.current),
-    savedWrite.bindNext (S.choose [(prepare,H.constBool True),(exec,either store sc),(retire,H.constBool False)] savedWrite.current),
+    savedWrite.bindNext (S.choose [(prepare,H.constBool True),(exec,either store sc),(either retire halted,H.constBool False)] savedWrite.current),
     savedMask.bindNext (S.choose [(prepare,c 4 15),(exec,H.inputBits "mask" 4)] savedMask.current),
     savedData.bindNext (S.choose [(prepare,H.input32 "amo_data"),(exec,H.input32 "store_data")] savedData.current),
     raw.bindNext (mux (both fetchStage ack) newRaw raw.current),
     insn.bindNext (mux decode decoded insn.current),
     old.bindNext (mux (both data ack) rdata old.current),
     reservation.bindNext (mux (both data lr) savedAddr.current reservation.current),
-    reserved.bindNext (S.choose [(clear,H.constBool False),(both lr (both data ack),H.constBool True)] reserved.current),
+    reserved.bindNext (S.choose [(either clear halted,H.constBool False),(both lr (both data ack),H.constBool True)] reserved.current),
     scFailure.bindNext (mux (both exec sc) failed scFailure.current),
-    cause.bindNext (mux trap trapCause cause.current)] + counters + cut) ([
+    cause.bindNext (if machine then mux (irq Unit) (H.inputBits "irq_cause" 4) newCause else newCause)] + counters + cut + traps) ([
     ("read_regs",decode),("rs1",H.slice 19 15 decoded),("rs2",H.slice 24 20 decoded),
     ("bus_valid",request.current),("bus_write",savedWrite.current),
     ("bus_addr",S.choose [(fetch,alignedPC),(cross,H.add alignedPC (H.const32 4))] savedAddr.current),
     ("bus_mask",savedMask.current),("bus_wdata",savedData.current),
     ("instruction",insn.current),("halfword",H.trunc 16 raw.current),("short_insn",short),
     ("pc",pc.current),("memory_word",old.current),("div_start",both exec divOp),
-    ("rf_write",both retire (H.inputBool "write_rd")),("wb",wb),("halted",halted),("trap_cause",cause.current)]
-    + counterPorts + (if scene then [("ext_retire",retire)] else Nil)).
+    ("rf_write",both retire (H.inputBool "write_rd")),("wb",wb),("halted",if machine then H.constBool False else halted),("trap_cause",cause.current)]
+    + (if machine then trapPorts else counterPorts) + (if scene then [("ext_retire",retire)] else Nil)).

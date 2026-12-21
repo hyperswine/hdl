@@ -1,9 +1,11 @@
 #!/bin/sh
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+romflags=
+if [ "${1:-}" = spectre-mpu ]; then romflags=-DSPECTRE_MPU; fi
 python3 "$here/../split_test.py" >upload.hex
 yosys -q -p 'read_rtlil cpu.il board.il; delete system/c:uart system/c:memory system/c:phy system/c:video system/c:walker system/c:pixel* system/c:plic system/c:pins system/c:spi; hierarchy -top system; write_verilog -noattr processor.v'
-iverilog -g2012 -s boot_tb -o romtest processor.v "$here/../video/setup_tb.v" "$here/boot_tb.v"
+iverilog -g2012 $romflags -s boot_tb -o romtest processor.v "$here/../video/setup_tb.v" "$here/boot_tb.v"
 vvp romtest
 yosys -q -p 'read_rtlil board.il; hierarchy -top sdram; check -assert; write_verilog -noattr mem.v'
 iverilog -g2012 -s arbiter_tb -o arbiter mem.v "$here/arbiter_tb.v"

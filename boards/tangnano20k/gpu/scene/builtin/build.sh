@@ -9,7 +9,14 @@ case "$1" in
     scene) script=$here/scene.ld; flags= ;;
     *) exit 2 ;;
 esac
-"$FPR_HOME/fpr" compile --system=bare-metal --profile=builtin --target=rv32 "$here/$1.fpr" "$1.s" >"$1.log" 2>&1 || { cat "$1.log" >&2; exit 1; }
+source_file=$here/$1.fpr
+if [ "$1" = scene ] && [ "${2:-}" = spectre-mpu ]; then
+    # Resolve the monitor's relative gpu_map import against the MPU map.
+    cp "$source_file" mpu_scene.fpr
+    cp "$here/../../../spectre-mpu/gpu_map.fpr" gpu_map.fpr
+    source_file=$PWD/mpu_scene.fpr
+fi
+"$FPR_HOME/fpr" compile --system=bare-metal --profile=builtin --target=rv32 "$source_file" "$1.s" >"$1.log" 2>&1 || { cat "$1.log" >&2; exit 1; }
 input="$1.s"
 if [ "$1" = scene ]; then
     # Assign sections only. Keep the compiler's actual RV32 instructions.

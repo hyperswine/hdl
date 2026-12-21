@@ -6,6 +6,7 @@ L = use "std/list".
 Core = use "../../../../components/rv32imac/core".
 Plain = use "../../rv32imac/system".
 Ram = use "../../rv32imac/sdram".
+Mpu = use "../../spectre-mpu/platform".
 Fabric = use "../../spectre32/fabric".
 Serial = use "../../spectre32/serial".
 Spi = use "../../spectre32/spi".
@@ -59,21 +60,25 @@ systemClocked = systemEngine False.
 geometry = [("vertex_req",1),("vertex_addr",32),("vertex_done",1),("bin_req",1),("bin_slot",16),("bin_done",1),("bin_word",32)].
 frontend = T.instanceOf "triangle_stream" "plic" Nil (T.pins (names geometry + ["clk","rst","select_plic","io_addr","io_write","io_wdata","io_mask","plic_rdata","plic_fault","ram_data","tile_col","scanning"])).
 peripherals geo split wide piped = L.filter (fn item -> case item of (kind,_,_) -> not geo or kind != "setup") (devicesOn split wide piped).
-systemEngine geo split video wide piped words =
-  busGraph = if split then Fabric.circuit else bus;
+systemEngine = systemProfile False.
+fabricFor mpu split = if mpu then Mpu.fabric else if split then Fabric.circuit else bus.
+devicesForProfile mpu geo split wide piped = peripherals geo split wide piped + (if mpu then Mpu.devices else Nil).
+systemProfile mpu geo split video wide piped words =
+  busGraph = fabricFor mpu split;
   romBits = if geo then 10 else if video then 8 else 11;
 
-  blocks = names Fabric.blocks;
+  blocks = names (if mpu then Mpu.blocks else Fabric.blocks);
   extra = [("ext_valid",1),("ext_retire",1),("a",32),("instruction",32)];
   wires = [("ack",1),("fault",1),("rdata",32),("boot_data",32),("fast_data",32),("fast_addr",14),("short_addr",12),("fast_write",4),
       ("ram_req",1),("ram_data",32),("ram_done",1),("cpu_done",1),("dma_req",1),("dma_addr",32),("dma_write",1),
       ("io_addr",32),("io_wdata",32),("io_mask",4),("io_write",1),("break",1),("line_uart",1),
       ("point",14),("tex_write",1),("tex_in",8),("vx",48),("vy",48),("clear",1),("take",1)]
     + (if geo then geometry else Nil) + Gpu.descriptors wide + shared wide + L.fold (fn acc i -> acc + (if piped then Pipe.wires i else laneWires i)) Nil Gpu.ids
-    + Core.outputs + extra + List.map (fn n -> ("select_" + n,1)) blocks
+    + Core.outputsWith mpu + (if mpu then Mpu.wires else Nil) + extra + List.map (fn n -> ("select_" + n,1)) blocks
     + List.map (fn n -> (n + "_rdata",32)) blocks + List.map (fn n -> (n + "_fault",1)) blocks;
   device = fn d -> case d of (kind,name,graph) ->
     T.graphInstance kind name graph ([("select",T.ref ("select_" + name)),("io_rdata",T.ref (name + "_rdata")),("io_fault",T.ref (name + "_fault"))]
+      + (if mpu then Mpu.devicePins name else Nil)
       + (if video and name == "pins" then [("point",T.ref "cpu_point")] else Nil)
       + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
   unused = fn name -> [I.connect (T.ref (name + "_rdata")) "32'0",I.connect (T.ref (name + "_fault")) "1'1"];
@@ -81,8 +86,8 @@ systemEngine geo split video wide piped words =
       T.instanceOf "split_master" "master" Nil (T.pins (names (Core.inputs + Core.outputs) + ["cpu_clk","cpu_rst","vx","vy"])),
       I.connect (T.ref "fast_data") "32'0",I.connect (T.ref "boot_data") "32'0"]
     else [
-      T.instanceOf "rv32imac" "cpu" Nil (T.pins (names (Core.inputs + Core.outputs + extra))),
-      T.graphInstance "shader" "vertex" shader Nil];
+      T.instanceOf "rv32imac" "cpu" Nil (if mpu then Mpu.cpuPins extra else T.pins (names (Core.inputs + Core.outputs + extra))),
+      T.graphInstance "shader" "vertex" shader (if mpu then Mpu.restart else Nil)];
   localMemory = if split then Nil else [
       T.syncRom "boot_rom" romBits 32 words "clk" (T.select "bus_addr" (romBits + 1) 2) "boot_data",
       I.connect (T.ref "short_addr") (T.select "fast_addr" 11 0),
@@ -90,20 +95,22 @@ systemEngine geo split video wide piped words =
   T.moduleText "system" ([("clk",1),("rst",1),("dq_in",32)] + Base.inputs + (if split then [("cpu_clk",1),("cpu_rst",1)] else Nil) + (if video then [("clk_27m",1)] else Nil))
     (Base.outputs + Plain.split + (if video then videoPads else Nil)) Nil
     (wires + (if piped then lineBus + pipeWires + transfer else if wide then lineWires else Nil) + (if video then videoWires else Nil)) (
-    master + [T.graphInstance "fabric" "bus" busGraph [("bus_fetch","1'0"),("ram_done",T.ref (if piped then "ram_done" else "cpu_done"))],
+    master + [T.graphInstance "fabric" "bus" busGraph ((if mpu then Mpu.restart else [("bus_fetch","1'0")])
+      + [("ram_done",T.ref (if piped then "ram_done" else "cpu_done"))]),
      T.graphInstance "sdram" "memory" (Ram.geometryController geo 2 wide piped) (if piped then Nil else ramPins wide)]
     + localMemory + [T.graphInstance "scan" "walker" (Gpu.walker wide piped) Nil]
     + L.fold (fn acc j -> acc + (if piped then Pipe.bank j else bank wide j)) Nil Gpu.ids
-    + unused "supervisor" + (if wide then Nil else unused "plic") + (if video then display wide piped else unused "sound") + (if geo then [frontend] else Nil) + List.map device (peripherals geo split wide piped)).
+    + (if mpu then Nil else unused "supervisor") + (if wide then Nil else unused "plic") + (if video then display wide piped else unused "sound") + (if geo then [frontend] else Nil) + List.map device (devicesForProfile mpu geo split wide piped)).
 emitBoard video = emitProfile video False.
 emitProfile video wide = emitVariant video wide False.
 emitVariant = emitClocked False (fn _ -> "").
 emitClocked = emitEngine False.
-emitEngine geo split wrapper video wide piped = case File.readBytes "boot.bin" of
+emitEngine = emitSystem False.
+emitSystem mpu geo split wrapper video wide piped = case File.readBytes "boot.bin" of
     Err msg -> error msg
-  | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" (if split then Fabric.circuit else bus),Core.emit "sdram" (Ram.geometryController geo 2 wide piped),
+  | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" (fabricFor mpu split),Core.emit "sdram" (Ram.geometryController geo 2 wide piped),
       Core.emit "scan" (Gpu.walker wide piped),Cpu.emit "shader" shader]
       + List.map (fn j -> Core.emit "lane{j}" (if piped then Pipe.lane j else Gpu.laneFor wide j)) Gpu.ids
-      + List.map (fn d -> case d of (kind,_,graph) -> (if kind == "setup" then Cpu.emit kind graph else Core.emit kind graph)) (peripherals geo split wide piped)
-      + [systemEngine geo split video wide piped (List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),if split then wrapper bytes else if video then Base.topWith 2 videoPads ["clk_27m","hdmi_p","hdmi_n"] else Base.topFor 2])).
+      + List.map (fn d -> case d of (kind,_,graph) -> (if kind == "setup" then Cpu.emit kind graph else Core.emit kind graph)) (devicesForProfile mpu geo split wide piped)
+      + [systemProfile mpu geo split video wide piped (List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),if split then wrapper bytes else if video then Base.topWith 2 videoPads ["clk_27m","hdmi_p","hdmi_n"] else Base.topFor 2])).
 main = emitBoard False.

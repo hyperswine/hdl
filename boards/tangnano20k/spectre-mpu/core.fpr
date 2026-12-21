@@ -1,0 +1,4 @@
+# Spectre-MPU combines machine mode with the pipelined scene extension.
+Core = use "../../../components/improved-rv32imac/core".
+Cpu = use "../gpu/cpu".
+main = print (Core.modulesConfigured True True Cpu.emit).

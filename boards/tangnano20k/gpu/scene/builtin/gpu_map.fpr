@@ -1,0 +1,4 @@
+# Legacy stream54 device addresses.
+raster = 268443648.
+scanout = 268447744.
+geometry = 201326592.

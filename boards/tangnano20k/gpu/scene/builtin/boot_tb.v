@@ -14,6 +14,11 @@ module boot_tb;
     wire ready=delay==4;
     initial begin
         $readmemh("upload.hex",payload);
+`ifdef SPECTRE_MPU
+        // The UART stub must not issue a break or a spurious interrupt.
+        force dut.\break =0;
+        force dut.line_uart=0;
+`endif
         force dut.uart_fault=0;
         force dut.uart_rdata=uart;
         force dut.ram_done=ready;

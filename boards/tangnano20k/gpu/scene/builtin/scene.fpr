@@ -1,11 +1,12 @@
 profile builtin.
+Map = use "gpu_map".
 # Only first-order, allocation-free operations in the board ABI.
 at n = Addr.add (Addr.null Unit) n.
 ram n = Addr.add (Addr.add (at 536870912) 805306368) (805306368 + n).
 local n = at (536870912 + n).
-gpu n = at (268443648 + n).
-video n = at (268447744 + n).
-engine n = at (201326592 + n).
+gpu n = at (Map.raster + n).
+video n = at (Map.scanout + n).
+engine n = at (Map.geometry + n).
 ticks u = Mem.read32 (gpu 16).
 put p n = Mem.write32 p (I32.truncN n).
 byte w = _ = Mem.write32 (local 0) w; Mem.read8 (local 0).

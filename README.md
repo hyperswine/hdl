@@ -290,6 +290,8 @@ The [Tang Nano 20K tile GPU experiment](boards/tangnano20k/gpu/README.md) couple
 
 The [microSD scene renderer](boards/tangnano20k/gpu/scene/README.md) loads textured STL meshes into SDRAM. Its fast profile combines vector transforms, instruction lookahead, a hardware command reader, four texture lanes and a shared depth buffer. The [box benchmark](boards/tangnano20k/gpu/boxes/README.md) measures the contribution of queuing and wide clears.
 
+[Spectre-MPU](boards/tangnano20k/spectre-mpu/README.md) combines the improved RV32IMAC CPU, machine traps, CLINT and PLIC with the streaming 1024×600 GPU and HDMI on the Tang Nano 20K. The `spectre-mpu` profile builds separately from `stream54`.
+
 The [Tang Nano 20K processor](boards/tangnano20k/rv32imac/README.md) adds a multicycle RV32IMAC core with BRAM boot, DSP multiplication and onboard SDRAM. Its WCET timing manifest (`boards/tangnano20k/rv32imac/wcet/`) gives exact per-instruction cycle counts and the SDRAM refresh bound, measured on the HDL and checked against `mcycle`. [Spectre-32](boards/tangnano20k/spectre32/README.md) extends that core with machine mode, interrupts, a boot ROM, the microSD slot, header pins, PWM and I2S sound.
 
 ## Licence

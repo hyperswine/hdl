@@ -29,11 +29,13 @@ inputsWith machine = if machine then inputs + interruptInputs else inputs.
 # bus_fetch marks instruction fetches, so that devices can refuse them.
 outputsWith machine = if machine then outputs + [("bus_fetch",1)] else outputs.
 shellWith machine = shellFor machine False.
-shellFor machine extension =
+systemWires machine =
   counterWires = [("mcycle",32),("mcycleh",32),("minstret",32),("minstreth",32)];
   trapWires = [("csr_old",32),("mepc",32),("trap_vector",32),("trap_value",32),("irq_cause",4)]
     + List.map (fn n -> (n,1)) ["exec","retire","trap_enter","trap_interrupt","csr_valid","irq_take","irq_wake"];
-  wires = [("instruction",32),("expanded",32),("memory_word",32),("effective",32),("next_pc",32),("alu_result",32),("a",32),("bdata",32),("wb",32),("load_data",32),("amo_data",32),("store_data",32),("div_result",32),("halfword",16),("mask",4)] + (if machine then trapWires else counterWires)
+  if machine then trapWires else counterWires.
+shellFor machine extension =
+  wires = [("instruction",32),("expanded",32),("memory_word",32),("effective",32),("next_pc",32),("alu_result",32),("a",32),("bdata",32),("wb",32),("load_data",32),("amo_data",32),("store_data",32),("div_result",32),("halfword",16),("mask",4)] + systemWires machine
           + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op","div_start","div_done","write_rd","rf_write"];
   field = T.select "instruction";
   extraIn = if extension then [("ext_valid",1)] else Nil;

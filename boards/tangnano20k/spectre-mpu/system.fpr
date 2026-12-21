@@ -1,0 +1,3 @@
+# Main Processing Unit. One 54 MHz clock for CPU, devices, GPU and SDRAM.
+Fast = use "../gpu/scene/fast".
+main = Fast.emitSystem True True False (fn _ -> "") True True True.

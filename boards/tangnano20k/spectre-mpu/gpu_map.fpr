@@ -1,0 +1,4 @@
+# 4 KiB pages shared by the decoder and the Builtin scene monitor.
+raster = 268451840.    # 0x10004000
+scanout = 268455936.   # 0x10005000
+geometry = 268460032.  # 0x10006000
