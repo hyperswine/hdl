@@ -167,8 +167,11 @@ if __name__ == '__main__':
     scenes = {f.__name__: f for f in (forest, village, mountain)}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('scene', choices=scenes)
-    name = parser.parse_args().scene
-    write_meshes(scenes[name])
+    parser.add_argument('--two-sided', action='store_true',
+                        help='draw every facet from both sides, as before back-face culling')
+    args = parser.parse_args()
+    name = args.scene
+    write_meshes(scenes[name], args.two_sided)
     textures()
     if name == 'mountain':
         # Repurpose the masonry page for snow, with occasional blue shadows.

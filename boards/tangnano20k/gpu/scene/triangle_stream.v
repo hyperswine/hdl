@@ -89,6 +89,9 @@ module triangle_stream(
     // Projection uses the CPU's signed Q8 camera coefficients.
     reg signed [7:0] x,y,z;
     reg [4:0] flags;
+    // Bit 29 of a vertex word marks a facet of a closed solid. Its back
+    // (positive area on a y-down screen) is never visible, so it stops at SIGN.
+    reg single;
     wire signed [35:0] ax,by,bx,ay,zz,depth;
     scene_mul m0(clk,{{8{cosine[9]}},cosine},{{10{x[7]}},x},ax),m1(clk,{{8{sine[9]}},sine},{{10{y[7]}},y},by),m2(clk,{{8{sine[9]}},sine},{{10{x[7]}},x},bx),m3(clk,{{8{cosine[9]}},cosine},{{10{y[7]}},y},ay);
     reg signed [17:0] horizontal,front;
@@ -218,7 +221,7 @@ module triangle_stream(
                     if(clear_id==79) state<=remaining==0 ? IDLE : FETCH;
                 end
                 FETCH: if(vertex_done) begin
-                    {flags,z,y,x}<=ram_data[28:0]; address<=address+4; state<=XY_WAIT;
+                    {single,flags,z,y,x}<=ram_data[29:0]; address<=address+4; state<=XY_WAIT;
                 end
                 XY_WAIT: state<=PROJECT;
                 PROJECT: begin horizontal<=ax+by; front<=bx-ay; state<=Z_WAIT; end
@@ -243,7 +246,7 @@ module triangle_stream(
                 MUL: state<=SUM;
                 SUM: state<=DET;
                 DET: begin area<=oriented; state<=SIGN; end
-                SIGN: state<=area==0 ? NEXT : NORMALIZE;
+                SIGN: state<=area==0 || (single && area>0) ? NEXT : NORMALIZE;
                 NORMALIZE: begin
                     if(area<0) area<=-area;
                     draws<=draws+1;

@@ -90,6 +90,9 @@ CMD24. The controller always uses the onboard slot.
   little-endian 32-bit. Each 24-byte record holds offset, byte length,
   texture page and a 12-byte name. Eight 32×32 byte-indexed textures
   follow, then contiguous unmodified binary STL files and zero padding.
+* Facets of closed solids carry STL attribute 1 and every profile draws
+  them from the front only. `castle.py --two-sided` writes the earlier
+  pack (CRC e8db93f3), which the dated results below used.
 * Run castle.py to generate original assets. Replace individual .stl
   and .tex files and run castle.py --pack-only to keep edits. Meshes
   share one coordinate system with Z up. Use integer coordinates from

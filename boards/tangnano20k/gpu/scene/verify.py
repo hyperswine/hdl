@@ -49,6 +49,9 @@ def reference(data, view, wide=False, orbit=False):
 
             det = weight(0, sx[0], sy[0])
             if not det or x0 > x1 or y0 > y1: continue
+            # Attribute bit 0 marks a facet of a closed solid. With y
+            # down, its front is the side where the vertices run clockwise.
+            if data[pos + 36] & 1 and det > 0: continue
             draws += 1
 
             def weights(x, y):

@@ -1,4 +1,7 @@
-"""Create original meshes and tiled palette textures and pack verbatim STLs."""
+"""Create original meshes and tiled palette textures and pack verbatim STLs.
+
+Facets of closed solids carry attribute 1 and are drawn from the front only.
+"""
 from pathlib import Path
 from math import pi, cos, sin
 import struct
@@ -7,24 +10,53 @@ import zlib
 NAMES = ['stone', 'roof', 'grass', 'wood', 'forest', 'water', 'gold', 'rock']
 
 
-def write_meshes(build):
+def cross(u, v):
+    return [u[i] * v[i - 2] - u[i - 2] * v[i] for i in (1, 2, 0)]
+
+
+def closed(triangles):
+    """True for a watertight surface wound counter-clockwise seen from outside.
+
+    Every directed edge must be matched by exactly one opposite edge, and
+    the enclosed volume must be positive. Only then can a triangle facing
+    away from the camera never be the visible one.
+    """
+    edges = {}
+    volume = 0
+    for a, b, c in triangles:
+        for u, v in ((a, b), (b, c), (c, a)):
+            edges[u, v] = edges.get((u, v), 0) + 1
+        volume += sum(x * y for x, y in zip(a, cross(b, c)))
+    return volume > 0 and all(n == 1 and edges.get((v, u)) == 1 for (u, v), n in edges.items())
+
+
+def write_meshes(build, two_sided=False):
     meshes = {name: [] for name in NAMES}
 
-    def face(mat, *points):
+    def triangles(points):
         for i in range(1, len(points) - 1):
             a, b, c = points[0], points[i], points[i + 1]
-            u = [y - x for x, y in zip(a, b)]
-            v = [y - x for x, y in zip(a, c)]
-            n = [u[i] * v[i - 2] - u[i - 2] * v[i] for i in (1, 2, 0)]
+            n = cross([y - x for x, y in zip(a, b)], [y - x for x, y in zip(a, c)])
+            if any(n):
+                yield a, b, c
+
+    # The attribute word of a facet is 1 when the setup engine may skip
+    # it while it faces away from the camera, and 0 when both sides show.
+    def emit(mat, items, single):
+        for a, b, c in items:
+            n = cross([y - x for x, y in zip(a, b)], [y - x for x, y in zip(a, c)])
             length = sum(k * k for k in n)**0.5
-            if length:
-                meshes[mat].append(struct.pack('<12fH', *(k / length for k in n), *a, *b, *c, 0))
+            meshes[mat].append(
+                struct.pack('<12fH', *(k / length for k in n), *a, *b, *c, single))
+
+    def face(mat, *points):
+        emit(mat, triangles(points), 0)
 
     def solid(mat, lo, hi):
-        face(mat, *reversed(lo))
-        face(mat, *hi)
+        items = [*triangles(lo[::-1]), *triangles(hi)]
         for i in range(len(lo)):
-            face(mat, lo[i - 1], lo[i], hi[i], hi[i - 1])
+            items += triangles([lo[i - 1], lo[i], hi[i], hi[i - 1]])
+        emit(mat, items, int(not two_sided and closed(items)))
 
     def box(mat, x, y, z, w, d, h):
 
@@ -83,8 +115,8 @@ def fortress(face, box, ring):
         ring('forest', x, y, 12, 5, 0, h, 6)
 
 
-def castle():
-    write_meshes(fortress)
+def castle(two_sided=False):
+    write_meshes(fortress, two_sided)
 
 
 def textures():
@@ -131,7 +163,8 @@ def pack():
 
 if __name__ == '__main__':
     import sys
+    # --two-sided writes the pack of the releases before back-face culling.
     if '--pack-only' not in sys.argv:
-        castle()
+        castle('--two-sided' in sys.argv)
         textures()
     pack()

@@ -140,7 +140,7 @@ coord p =
   k = (bits + scale / 2) / scale;
   if hi < 128 then k else 0 - k.
 mag n = if n < 0 then 0 - n else n.
-# Store x,y,z and page/light as bytes in each aligned vertex word.
+# Store x,y,z and page/light/one-sided as bytes in each aligned vertex word.
 vertex dest x y z flags =
   _ = Mem.write8 dest x;
   _ = Mem.write8 (Addr.add dest 1) y;
@@ -156,7 +156,9 @@ face p out page =
   ny = mag ((c-z)*(d-x) - (a-x)*(f-z));
   nz = mag ((a-x)*(e-y) - (b-y)*(d-x));
   light = if nz >= nx and nz >= ny then 3 else if nx > ny then 1 else 2;
-  flags = page + 8 * light;
+  # Bit 0 of the facet's attribute word: drawn from the front only.
+  attribute = Mem.read8 (Addr.add p 36);
+  flags = page + 8 * light + 32 * (attribute - attribute / 2 * 2);
   _ = vertex out x y z flags;
   _ = vertex (Addr.add out 4) a b c flags;
   _ = vertex (Addr.add out 8) d e f flags;

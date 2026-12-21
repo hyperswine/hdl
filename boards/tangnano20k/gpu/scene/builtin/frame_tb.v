@@ -75,7 +75,7 @@ module frame_tb;
             if(dut.sound_rdata!==0 || writes!=153600*(v+1)) $fatal(1,"misses or writes");
             addr=4; @(negedge clk);
             $display("RGB %h",dut.sound_rdata);
-            if(dut.sound_rdata!==(v ? 32'h8dc049fb : 32'h58b1b708)) $fatal(1,"RGB");
+            if(dut.sound_rdata!==(v ? 32'hac759278 : 32'h348a6478)) $fatal(1,"RGB");
             fd=$fopen(v ? "frame1.raw" : "frame0.raw","wb");
             for(i=0;i<153600;i=i+1) begin
                 entry=memory[1572864+(1-v)*262144+i];

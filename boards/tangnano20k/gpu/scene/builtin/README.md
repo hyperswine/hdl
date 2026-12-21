@@ -46,6 +46,72 @@ excludes waiting for presentation. Presented FPS includes that wait.
 The overlap counter counts clocks where the geometry engine is busy and
 the raster walker is scanning, including stalls inside the front end.
 
+## Tile loop, empty tiles and back faces, 21 December 2026
+
+Three changes took every scene to one frame per refresh. Each was
+measured with one timed orbit on the Tang Nano 20K at 54/54 MHz.
+
+| Scene | Before | Tile loop and empty tiles | With back faces skipped |
+| --- | ---: | ---: | ---: |
+| Castle | 29.29 ms, 29.68 FPS | 24.66 ms, 29.68 FPS | 13.68 ms, 59.36 FPS |
+| Forest | 16.70 ms, 39.07 FPS | 11.99 ms, 59.36 FPS | 8.89 ms, 59.36 FPS |
+| Village | 18.73 ms, 31.53 FPS | 14.12 ms, 59.36 FPS | 10.29 ms, 59.36 FPS |
+| Mountain | 16.84 ms, 33.25 FPS | 12.12 ms, 59.36 FPS | 10.82 ms, 59.36 FPS |
+
+Each cell is mean work per frame and presented FPS. Every orbit had
+256 distinct scans in 256 refreshes and no late lines. The eight
+preset views and four intermediate phases of each scene matched the
+host renderer. Three shuffled orbits per scene (seeds 54, 2026 and
+7319) matched the ordered signatures at every bearing, also at
+59.363 FPS. A UART readback of castle view 1 matched all 614,400
+palette indices.
+
+* **Tile loop.** The monitor used to spend about 2,900 clocks per tile
+  in checked Int arithmetic between one tile finishing and the next
+  starting, with the rasterizer idle. It now steps a pointer through
+  12-byte tile records, works out every register value while the
+  current tile draws, and starts the next tile and the transfer with
+  three writes. This needs no new FPGA image.
+* **Empty tiles.** A tile without commands is plain background. The
+  monitor keeps one flag per scanout page and tile, and leaves a tile
+  alone once that page already holds background there: no clear and
+  no transfer. Between 34 and 37 of the 80 tiles are empty in these
+  scenes.
+* **Back faces.** The generators set attribute word 1 on every facet of
+  a solid that is watertight and wound counter-clockwise seen from
+  outside ([castle.py](../castle.py) checks each one). The loader
+  copies the bit to bit 29 of the vertex words and the setup engine
+  drops such a facet when its projected area is positive, which on
+  this y-down screen means it faces away. Castle draws fall from
+  1,187–1,391 to 545–665 a view and setup from about 8.3 ms to 4.6 ms.
+  Faces written with `face` (terrain sheets, roofs, sails) keep
+  attribute 0 and show from both sides.
+
+Skipping back faces changes the picture slightly: 0.1% to 1.1% of
+pixels a view. With an 8-bit depth a back face drawn first could win a
+tie against the front face of the same solid; those pixels now show
+the front face. No pixel became background.
+
+The packs changed with the attribute, so the scan signatures and CRCs
+in the dated tables below belong to the earlier packs. `castle.py
+--two-sided` and `landscapes.py SCENE --two-sided` write those earlier
+packs byte for byte (castle CRC `e8db93f3`), and this image still draws
+them as before: view 0 gives `58b1b708` at 23.27 ms. A card that holds
+the earlier castle needs the matching local pack from `--two-sided`
+for `load` to verify, or use `upload` with the new one.
+
+| Scene | Pack CRC | One-sided facets | Draws, views 0 and 1 |
+| --- | --- | ---: | ---: |
+| Castle | `e4b7faf6` | 1,406 of 1,407 | 545, 656 |
+| Forest | `88412780` | 926 of 1,029 | 421, 509 |
+| Village | `1b323b4d` | 1,116 of 1,216 | 538, 663 |
+| Mountain | `bdf3e3b9` | 584 of 898 | 523, 576 |
+
+This image routed with an estimated 75.81 MHz on the 54 MHz clock,
+using 12,428 LUT4s, 6,799 flip-flops, 38 of 46 BSRAMs and 45 of 48
+multipliers. The monitor is 60,624 bytes of the 61,440 the upload
+region holds.
+
 ## Move the camera every frame
 
 Use the updated `stream54` monitor with the existing FPGA image. Rebuild
@@ -242,8 +308,8 @@ RV64 raw ABI are outside this target.
   frame pipeline. It also handles UART input, counters and RLE readback.
 * [scene.ld](scene.ld) keeps the upload contiguous. Startup copies selected
   hot functions to local RAM so their instruction fetches do not contend
-  with graphics DMA. Local RAM reserves 2 KiB for bin addresses, orbit intervals, scratch and the CRC table,
-  10 KiB for code and 4 KiB for the stack.
+  with graphics DMA. Local RAM reserves 3 KiB for bin addresses, orbit intervals, scratch, the CRC table
+  and the tile records, 9 KiB for code and 4 KiB for the stack.
 
 ## Data flow
 
@@ -252,7 +318,8 @@ lanes and [SDRAM controller](../../../rv32imac/sdram.fpr) to the
 [SystemVerilog front end](../triangle_stream.v). A single MMIO launch
 replaces the per-triangle dot-product transactions. The CPU supplies signed
 Q8 rotation coefficients and the facet count. Hardware streams three packed
-words per face, projects the vertices and builds three edge planes. It
+words per face, projects the vertices and builds three edge planes. A face
+marked one-sided stops after the area sign when it faces away. It
 time-shares twelve multipliers and three restoring dividers across Z, U and V.
 Division truncates toward zero before tile translation, including negative UVs.
 Eight multipliers handle projection, six handle edges and twelve translate

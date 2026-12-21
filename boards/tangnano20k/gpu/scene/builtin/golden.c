@@ -44,7 +44,7 @@ int main(void) {
             for (int j=0;j<3;j++) {
                 p[j].x=positions[pos++]; p[j].y=positions[pos++]; p[j].z=positions[pos++];
             }
-            unsigned flags=word(e+8) | (material(p)<<3);
+            unsigned flags=word(e+8) | (material(p)<<3) | ((data[word(e)+84+48+i*50]&1)<<5);
             for (int j=0;j<3;j++)
                 fprintf(out,"%02x%02x%02x%02x\n",flags,(uint8_t)p[j].z,(uint8_t)p[j].y,(uint8_t)p[j].x);
         }

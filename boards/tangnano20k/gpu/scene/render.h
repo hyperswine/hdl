@@ -141,8 +141,10 @@ static unsigned draw(Vertex *p, unsigned page, Command cmd) {
   b = min2(ymax, b);
   int area = (p[1].s - p[0].s) * (p[2].t - p[0].t) -
              (p[2].s - p[0].s) * (p[1].t - p[0].t);
-  if (!area || l > r || t > b)
+  // Bit 7 of page marks a facet of a closed solid: skip its back.
+  if (!area || l > r || t > b || (area > 0 && (page & 128)))
     return 0;
+  page &= 127;
   int sign = area < 0 ? -1 : 1;
 #ifdef PIPE
   int light = page >> 3;
@@ -259,6 +261,7 @@ static unsigned render(Bytes data, const volatile int8_t *positions,
     unsigned page = word(entry + 8), n = word(mesh + 80);
     for (unsigned i = 0; i < n; i++) {
       Vertex p[3];
+      unsigned single = (mesh[84 + 48 + i * 50] & 1) << 7;
 #if defined(FAST) && !defined(TRACE_GPU)
       // VL=3. The two products are bounded by 63*(181+181), so
       // the signed E16 result is exact for all eight camera poses.
@@ -319,12 +322,12 @@ static unsigned render(Bytes data, const volatile int8_t *positions,
       }
 #ifdef WIDE
 #if defined(TRACE_GPU) && defined(PIPE)
-      draws += draw(p, (page & 7) | (material(p) << 3), batch);
+      draws += draw(p, (page & 7) | (material(p) << 3) | single, batch);
 #else
-      draws += draw(p, page, batch);
+      draws += draw(p, page | single, batch);
 #endif
 #else
-      draws += draw(p, page, list + draws * 20);
+      draws += draw(p, page | single, list + draws * 20);
 #endif
     }
   }
