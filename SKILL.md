@@ -243,13 +243,15 @@ image (LEDs off) afterwards unless `--keep`. `flash` writes persistent SPI flash
 ## Development
 The repository is an `fpr.toml` project (`kind = "sol"`, entry `project.sol`) pinned to exactly fpr 0.23.0: run
 `fprmeta install 0.23.0` once and the `fpr` launcher picks it here; another `fpr` refuses the project. Bare-metal FP-RISC
-firmware (`boards/tangnano20k/rv32imac/builtin`) is built from the fprisc commit in `fprisc.lock` by `tools/fprisc-pin.sh`,
+firmware (`boards/tangnano20k/spectre-mpu/firmware`) is built from the fprisc commit in `fprisc.lock` by `tools/fprisc-pin.sh`,
 which keeps a worktree at `../fprisc-pin-<commit>`. Change either pin on purpose, then rerun the checks below.
 ```sh
 fpr run -- test               # the same as fpr sol project.sol test
 fpr sol project.sol test      # 41 core + 11 Tang + 7 Arty board tests
 fpr sol project.sol verify    # emits 10 examples, then iverilog and yosys if installed
 fpr run examples/counter.fpr > build/counter.v      # Verilog for one example
+sh boards/tangnano20k/spectre32/build.sh sim
+sh boards/tangnano20k/spectre-mpu/build.sh sim
 sh tools/tang-demo.sh counter sim   # accelerated RTLIL simulation and LED sequence check
 sh tools/tang-demo.sh counter build # direct RTLIL bitstream (OSS CAD Suite on PATH)
 ```
@@ -259,4 +261,4 @@ A new example needs a `main` that prints Verilog (or a bundle), plus an entry in
 behaviour, a check in `tests/run_all.fpr`. Bump `bundleVersion` in `hdl.fpr` with a release. Packing (`fpr pkg pack hdl
 VERSION hdl.fpr --min-fpr=0.19.0 --out=DIR`) is deterministic: packing 0.1.1 reproduced the registry's SHA-256. Publishing to
 the registry is the owner's step; a published version's contents can never change. The 0.1.1 package omits
-`constraints/*.cst`, `tools/*.sh` and `boards/tangnano20k/demo.v` (pack takes them only with `--include`).
+`constraints/*.cst` and `tools/*.sh` (pack takes them only with `--include`).

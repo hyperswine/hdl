@@ -4,7 +4,7 @@ A pure, source-only embedded hardware description language for describing, valid
 
 ## Toolchain
 
-This repository is an `fpr.toml` project pinned to exactly fpr 0.23.0. Install it once with `fprmeta install 0.23.0`; the `fpr` launcher then picks it inside this directory, and any other `fpr` refuses the project. `fpr run -- test` (or `fpr sol project.sol test`) runs the checks. Bare-metal FP-RISC firmware for the [RV32IMAC board](boards/tangnano20k/rv32imac/README.md) also needs fprisc's machine and runtime sources: `fprisc.lock` names the commit, and `tools/fprisc-pin.sh` builds it in a worktree at `../fprisc-pin-<commit>`. Packages built from this source keep their own `min_fpr` in the registry.
+This repository is an `fpr.toml` project pinned to exactly fpr 0.23.0. Install it once with `fprmeta install 0.23.0`; the `fpr` launcher then picks it inside this directory, and any other `fpr` refuses the project. `fpr run -- test` (or `fpr sol project.sol test`) runs the checks. Bare-metal FP-RISC firmware for the [Spectre-MPU](boards/tangnano20k/spectre-mpu/README.md) also needs fprisc's machine and runtime sources: `fprisc.lock` names the commit, and `tools/fprisc-pin.sh` builds it in a worktree at `../fprisc-pin-<commit>`. Packages built from this source keep their own `min_fpr` in the registry.
 
 ## Status: All 5 Milestones Complete (`v0.1.1`)
 
@@ -34,7 +34,6 @@ This repository is an `fpr.toml` project pinned to exactly fpr 0.23.0. Install i
   - `sol project.sol test` — runs the core `std/test` suite (`tests/run_all.fpr`).
   - `sol project.sol build examples/rv32cpu.fpr` — emits Verilog into `build/rv32cpu.v`.
   - `sol project.sol verify` — emits Verilog for all 10 examples and cross-checks with `iverilog` and `yosys` when installed.
-  - `sol project.sol manifest` — regenerates the RV32IMAC WCET timing manifests in `boards/tangnano20k/rv32imac/wcet/`.
   - `sol project.sol synthesise` / `sol project.sol flash` — Tang Nano 20K bitstream synthesis and flashing.
   - `sol project.sol artys7 ...` — Arty S7-50 bitstreams, loading and checks (see [Run on the Arty S7](#run-on-the-arty-s7-50)).
 
@@ -284,13 +283,19 @@ In `build/`, this produces `blinky_rtlil_tn20k.il` (direct netlist),
 (mapped netlist), `blinky_rtlil_tn20k_pnr.json` (routed design), and
 `blinky_rtlil_tn20k.fs` (bitstream).
 
-## RV32IMAC processor
+## Spectre systems
 
-The [Tang Nano 20K tile GPU experiment](boards/tangnano20k/gpu/README.md) couples this core to three INT16 vector MAC lanes and an 8×8 tile rasterizer. The optional 54 MHz profile uses six INT16 lanes, 96-bit vertex ROM loads and two independent rasterizers with texture samplers. The quad and max profiles expand to 12 lanes, four 40-bit render targets and an optional fifth indexed view. The simulation checks each stored byte against an independent reference.
+The Tang Nano 20K has two complete systems. Both share the
+[board clock and SDRAM controller](components/tangnano20k/README.md).
 
-The [microSD scene renderer](boards/tangnano20k/gpu/scene/README.md) loads textured STL meshes into SDRAM. Its fast profile combines vector transforms, instruction lookahead, a hardware command reader, four texture lanes and a shared depth buffer. The [box benchmark](boards/tangnano20k/gpu/boxes/README.md) measures the contribution of queuing and wide clears.
+| Board | Use | Simulation |
+| --- | --- | --- |
+| [Spectre-32](boards/tangnano20k/spectre32/README.md) | RV32IMAC, serial and SD boot, GPIO, PWM and I2S | `sh boards/tangnano20k/spectre32/build.sh sim` |
+| [Spectre-MPU](boards/tangnano20k/spectre-mpu/README.md) | Improved RV32IMAC, tile GPU, 1024×600 HDMI and a Builtin scene monitor | `sh boards/tangnano20k/spectre-mpu/build.sh sim` |
 
-The [Tang Nano 20K processor](boards/tangnano20k/rv32imac/README.md) adds a multicycle RV32IMAC core with BRAM boot, DSP multiplication and onboard SDRAM. Its WCET timing manifest (`boards/tangnano20k/rv32imac/wcet/`) gives exact per-instruction cycle counts and the SDRAM refresh bound, measured on the HDL and checked against `mcycle`. [Spectre-32](boards/tangnano20k/spectre32/README.md) extends that core with machine mode, interrupts, a boot ROM, the microSD slot, header pins, PWM and I2S sound.
+The [experiment index](docs/2026-12-21-EXPERIMENTS.md) lists earlier CPU,
+cache, WCET, radio and graphics work and how to reproduce it on the
+`experiments` branch.
 
 ## Licence
 

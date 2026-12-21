@@ -28,7 +28,7 @@ board)
         *) graph='Trace.demoOf 3 Example.advance (fn q -> q)' ;;
     esac
     cat > "$out/emit-$mode.fpr" <<EOF
-Demo = use "../../../boards/tangnano20k/demo".
+Demo = use "../../../examples/tangnano20k/demo".
 Example = use "../../../examples/$example".
 Trace = use "../../../examples/led_trace".
 T = use "../../../src/structural".
@@ -54,7 +54,7 @@ led)
     blinky_tn20k) if [ "$mode" = sim ]; then circuit='(Example.circuitOf 8)'; fi ;;
     esac
     cat > "$out/emit-$mode.fpr" <<EOF
-Demo = use "../../../boards/tangnano20k/demo".
+Demo = use "../../../examples/tangnano20k/demo".
 Example = use "../../../examples/$example".
 main = print (Demo.board "$example" $circuit $bit).
 EOF
@@ -84,7 +84,7 @@ case "$example" in
     fir|ram_checksum) sed -n '/"clk"/p' constraints/tangnano20k.cst > "$out/demo.cst" ;;
     *) sed '/"rst"/d' constraints/tangnano20k.cst > "$out/demo.cst" ;;
 esac
-sed -n '/"uart_tx"/p' boards/tangnano20k/rv32imac/pins.cst >> "$out/demo.cst"
+sed -n '/"uart_tx"/p' boards/tangnano20k/spectre32/pins.cst >> "$out/demo.cst"
 nextpnr-himbaechel --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C \
     --freq 27 --vopt "cst=$out/demo.cst" --json "$out/synth.json" --write "$out/routed.json"
 gowin_pack -d GW2A-18C -o "$out/$example.fs" "$out/routed.json"

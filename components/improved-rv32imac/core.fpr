@@ -1,5 +1,6 @@
 # Drop-in board interface. Emit this core instead of rv32imac/core.fpr.
 Base = use "../rv32imac/core".
+Mc = use "../rv32imac/machine".
 C = use "../rv32imac/compressed".
 D = use "../rv32imac/divide".
 E = use "execute".
@@ -9,26 +10,31 @@ R = use "registers".
 T = use "../../src/structural".
 L = use "std/list".
 shell = shellFor False.
-shellFor scene =
+shellFor = shellConfigured False.
+shellConfigured machine scene =
   wires = [("rs1",5),("rs2",5),("address1",5),("address2",5),("halfword",16),("mask",4)]
     + List.map (fn n -> (n,32)) ["rs1_q","rs2_q","instruction","expanded","memory_word","effective","next_pc","alu_result",
-        "a","bdata","wb","load_data","amo_data","store_data","div_result","mul_result","mcycle","mcycleh","minstret","minstreth"]
+        "a","bdata","wb","load_data","amo_data","store_data","div_result","mul_result"]
+    + Base.systemWires machine
     + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op",
         "div_start","div_done","write_rd","rf_write","read_regs","write","mul_op"];
-  inputs = Base.inputs + (if scene then [("ext_valid",1)] else Nil);
-  outputs = Base.outputs + (if scene then [("ext_retire",1),("instruction",32),("a",32)] else Nil);
+  inputs = Base.inputsWith machine + (if scene then [("ext_valid",1)] else Nil);
+  outputs = Base.outputsWith machine + (if machine then [("bus_atomic",1)] else Nil) + (if scene then [("ext_retire",1),("instruction",32),("a",32)] else Nil);
   local = if scene then L.filter (fn pair -> case pair of (n,_) -> n != "instruction" and n != "a") wires else wires;
-  T.moduleText "rv32imac" inputs outputs Nil local [
+  T.moduleText "rv32imac" inputs outputs Nil local ([
     T.graphInstance "rv_expand" "expand" C.circuit Nil,
     T.graphInstance "improved_regs" "regs" (R.controlFor scene) [("rd",T.select "instruction" 11 7)],
     R.bank "operand_a" "address1" "rs1_q", R.bank "operand_b" "address2" "rs2_q",
     T.graphInstance "rv_divide" "divide" D.circuit [("start",T.ref "div_start"),("funct",T.select "instruction" 14 12),
       ("b",T.ref "bdata"),("done",T.ref "div_done"),("result",T.ref "div_result")],
     T.graphInstance "improved_mul" "multiply" M.circuit Nil,
-    T.graphInstance "improved_execute" "execute" (E.circuitFor scene) [("result",T.ref "alu_result"),("addr",T.ref "effective")],
-    T.graphInstance "improved_control" "control" (F.circuitFor scene) Nil].
+    T.graphInstance "improved_execute" "execute" (E.configured machine scene) [("result",T.ref "alu_result"),("addr",T.ref "effective")],
+    T.graphInstance "improved_control" "control" (F.configured machine scene) Nil]
+    + (if machine then [T.graphInstance "rv_machine" "machine" Mc.circuit Nil] else Nil)).
 modules = modulesFor False.
-modulesFor scene emit = strJoin "\n" [emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
+modulesFor = modulesConfigured False.
+modulesConfigured machine scene emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
   emit "improved_regs" (R.controlFor scene),emit "improved_mul" M.circuit,
-  emit "improved_execute" (E.circuitFor scene),emit "improved_control" (F.circuitFor scene),shellFor scene].
+  emit "improved_execute" (E.configured machine scene),emit "improved_control" (F.configured machine scene)]
+  + (if machine then [emit "rv_machine" Mc.circuit] else Nil) + [shellConfigured machine scene]).
 main = print (modules Base.emit).

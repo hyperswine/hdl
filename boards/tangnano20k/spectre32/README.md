@@ -1,6 +1,6 @@
 # Spectre-32
 
-Spectre-32 is the [RV32IMAC core](../rv32imac/README.md) made into a complete
+Spectre-32 is the [RV32IMAC core](../../../components/rv32imac/core.fpr) made into a complete
 computer on the Sipeed Tang Nano 20K: machine-mode traps and interrupts, a timer,
 an interrupt controller, the serial port, the microSD slot, the LEDs, eleven
 header pins with PWM, and the I2S amplifier. A boot ROM loads programs over USB

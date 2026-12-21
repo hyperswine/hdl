@@ -1,6 +1,6 @@
 # Fill 512 words, replace alternating byte lanes, and read back the checksum.
 H = use "../hdl".
-F = use "../boards/tangnano20k/frame".
+F = use "tangnano20k/frame".
 T = use "../src/structural".
 c = H.constBits.
 controller divider =

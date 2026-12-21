@@ -1,7 +1,7 @@
 # Four signed 16-bit taps, with a 34-bit accumulator and one sample enable.
 H = use "../hdl".
 D = use "../components/decoder".
-F = use "../boards/tangnano20k/frame".
+F = use "tangnano20k/frame".
 L = use "std/list".
 
 filter4 advance sample k0 k1 k2 k3 =

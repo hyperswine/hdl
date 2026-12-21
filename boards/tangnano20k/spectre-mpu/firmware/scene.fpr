@@ -1,0 +1,534 @@
+profile builtin.
+Map = use "gpu_map".
+# Only first-order, allocation-free operations in the board ABI.
+at n = Addr.add (Addr.null Unit) n.
+ram n = Addr.add (Addr.add (at 536870912) 805306368) (805306368 + n).
+local n = at (536870912 + n).
+gpu n = at (Map.raster + n).
+video n = at (Map.scanout + n).
+engine n = at (Map.geometry + n).
+ticks u = Mem.read32 (gpu 16).
+put p n = Mem.write32 p (I32.truncN n).
+byte w = _ = Mem.write32 (local 0) w; Mem.read8 (local 0).
+uart n = at (268435456 + n).
+tx : unsafe Int -> Unit .
+tx c =
+  s = Mem.read8 (uart 4);
+  if s == 1 or s == 3 or s == 5 or s == 7 then Mem.write8 (uart 0) c else tx c.
+rx : unsafe Unit -> Int .
+rx u =
+  s = Mem.read8 (uart 4);
+  if s == 2 or s == 3 or s >= 6 then Mem.read8 (uart 8) else rx Unit.
+digit : unsafe Int -> Unit .
+digit n = tx (if n < 10 then n + 48 else n + 87).
+hex : unsafe Int -> I32 -> Unit .
+hex n x =
+  if n <= 0 then Unit else
+  _ = digit (byte (I32.shrU x 28));
+  hex (n - 1) (I32.shl x 4).
+field : unsafe I32 -> Unit .
+field x = _ = tx 32; hex 8 x.
+number : unsafe Int -> Unit .
+number x = field (I32.truncN x).
+fail : unsafe Int -> Unit .
+fail n = _ = tx 69; _ = tx 82; _ = tx 82; _ = number n; tx 10.
+
+# SPI mode 0, block-addressed SDHC/XC. No write commands.
+spiReg n = at (268439552 + n).
+waitSpi : unsafe Unit -> Unit .
+waitSpi u = if Mem.read8 (spiReg 4) == 0 then Unit else waitSpi Unit.
+spi : unsafe Int -> Int .
+spi v =
+  _ = Mem.write8 (spiReg 0) v;
+  _ = waitSpi Unit;
+  Mem.read8 (spiReg 0).
+clocks : unsafe Int -> Unit .
+clocks n = if n <= 0 then Unit else _ = spi 255; clocks (n - 1).
+token : unsafe Int -> Int .
+token n =
+  if n <= 0 then 255 else
+  b = spi 255;
+  if b == 255 then token (n - 1) else b.
+command : unsafe Int -> Int -> Int -> Int -> Int .
+command op hi arg crc =
+  _ = spi 255;
+  _ = spi (64 + op);
+  _ = spi hi;
+  _ = spi (arg / 65536);
+  _ = spi (arg / 256);
+  _ = spi arg;
+  _ = spi crc;
+  token 16.
+release : unsafe Unit -> Unit .
+release u = _ = put (spiReg 8) 768; _ = spi 255; Unit.
+idle : unsafe Int -> Bool .
+idle n = if n <= 0 then False else if command 0 0 0 149 == 1 then True else idle (n - 1).
+activate : unsafe Int -> Bool .
+activate n =
+  if n <= 0 then False else
+  if command 55 0 0 1 > 1 then False else
+  r = command 41 64 0 1;
+  if r == 0 then True else if r == 1 then activate (n - 1) else False.
+initialize : unsafe Unit -> Int .
+initialize u =
+  _ = put (spiReg 8) 65280;
+  _ = clocks 10;
+  _ = put (spiReg 8) 65281;
+  if not (idle 10) then 1 else
+  if command 8 0 426 135 != 1 then 2 else
+  _ = clocks 2;
+  a = spi 255;
+  b = spi 255;
+  if a != 1 or b != 170 then 3 else
+  if not (activate 2000) then 4 else
+  if command 58 0 0 1 != 0 then 5 else
+  flags = spi 255;
+  _ = clocks 3;
+  if flags < 192 then 6 else 0.
+words : unsafe Int -> Addr -> Unit .
+words n p =
+  if n <= 0 then Unit else
+  _ = put (spiReg 20) -1;
+  _ = waitSpi Unit;
+  _ = Mem.write32 p (Mem.read32 (spiReg 20));
+  words (n - 1) (Addr.add p 4).
+sector : unsafe Int -> Bool .
+sector i =
+  _ = put (spiReg 8) 769;
+  ok = if command 17 0 (163840 + i) 1 == 0 then token 200000 == 254 else False;
+  _ = if ok then (_ = words 128 (ram (i * 512)); clocks 2) else Unit;
+  _ = release Unit;
+  ok.
+sectors : unsafe Int -> Int -> Bool .
+sectors n i =
+  if i >= n then True else
+  if sector i then sectors n (i + 1) else False.
+
+# Generate the reflected CRC table in local RAM once at startup.
+crcBits : (k : Int | measure k) -> I32 -> I32 .
+crcBits k c =
+  if k <= 0 then c else
+  mask = I32.neg (I32.and c (I32.truncN 1));
+  crcBits (k - 1) (I32.xor (I32.shrU c 1) (I32.and mask (I32.truncN -306674912))).
+table i = local (1024 + 4 * i).
+initTable : (n : Int | measure n) -> Unit .
+initTable n =
+  if n <= 0 then Unit else
+  _ = Mem.write32 (table (n - 1)) (crcBits 8 (I32.truncN (n - 1)));
+  initTable (n - 1).
+checksum : (n : Int | measure n) -> Addr -> I32 -> I32 .
+checksum n p c =
+  if n <= 0 then I32.not c else
+  i = byte (I32.xor c (I32.truncN (Mem.read8 p)));
+  d = I32.xor (I32.shrU c 8) (Mem.read32 (table i));
+  checksum (n - 1) (Addr.add p 1) d.
+size u = Mem.read16 (ram 4) + 65536 * Mem.read8 (ram 6).
+# Decode binary STL once. Unaligned 32-bit fields are assembled by
+# byte because the scene CPU traps misaligned loads. Reject out-of-range
+# coordinates and malformed offsets before submitting any triangle.
+octet p i = Mem.read8 (Addr.add p i).
+smallWord p =
+  if octet p 3 != 0 then -1 else octet p 0 + 256 * octet p 1 + 65536 * octet p 2.
+coord p =
+  hi = octet p 3;
+  mid = octet p 2;
+  e = (hi - (hi / 128) * 128) * 2 + mid / 128;
+  if e < 126 then 0 else if e > 132 then 64 else
+  bits = octet p 0 + 256 * octet p 1 + 65536 * (mid - mid / 128 * 128) + 8388608;
+  scale = if e == 132 then 262144 else if e == 131 then 524288 else
+    if e == 130 then 1048576 else if e == 129 then 2097152 else
+    if e == 128 then 4194304 else if e == 127 then 8388608 else 16777216;
+  k = (bits + scale / 2) / scale;
+  if hi < 128 then k else 0 - k.
+mag n = if n < 0 then 0 - n else n.
+# Store x,y,z and page/light/one-sided as bytes in each aligned vertex word.
+vertex dest x y z flags =
+  _ = Mem.write8 dest x;
+  _ = Mem.write8 (Addr.add dest 1) y;
+  _ = Mem.write8 (Addr.add dest 2) z;
+  Mem.write8 (Addr.add dest 3) flags.
+face p out page =
+  x = coord p; y = coord (Addr.add p 4); z = coord (Addr.add p 8);
+  a = coord (Addr.add p 12); b = coord (Addr.add p 16); c = coord (Addr.add p 20);
+  d = coord (Addr.add p 24); e = coord (Addr.add p 28); f = coord (Addr.add p 32);
+  if mag x > 63 or mag y > 63 or mag z > 63 or mag a > 63 or mag b > 63 or
+     mag c > 63 or mag d > 63 or mag e > 63 or mag f > 63 then False else
+  nx = mag ((b-y)*(f-z) - (c-z)*(e-y));
+  ny = mag ((c-z)*(d-x) - (a-x)*(f-z));
+  nz = mag ((a-x)*(e-y) - (b-y)*(d-x));
+  light = if nz >= nx and nz >= ny then 3 else if nx > ny then 1 else 2;
+  # Bit 0 of the facet's attribute word: drawn from the front only.
+  attribute = Mem.read8 (Addr.add p 36);
+  flags = page + 8 * light + 32 * (attribute - attribute / 2 * 2);
+  _ = vertex out x y z flags;
+  _ = vertex (Addr.add out 4) a b c flags;
+  _ = vertex (Addr.add out 8) d e f flags;
+  True.
+faces : (n : Int | measure n) -> Addr -> Addr -> Int -> Bool .
+faces n p out page =
+  if n <= 0 then True else
+  if face p out page then faces (n - 1) (Addr.add p 50) (Addr.add out 12) page else False.
+meshes : (n : Int | measure n) -> Addr -> Int -> Int -> Int -> Int .
+meshes n entry offset limit count =
+  if n <= 0 then (if limit - offset < 512 then count else 0) else
+  bytes = smallWord (Addr.add entry 4);
+  page = smallWord (Addr.add entry 8);
+  if smallWord entry != offset or page < 0 or page >= 8 or bytes < 84 or bytes > limit - offset then 0 else
+  num = smallWord (ram (offset + 80));
+  if num <= 0 or num > 5100 - count or num * 50 + 84 != bytes then 0 else
+  if faces num (ram (offset + 96)) (ram (327680 + count * 12)) page then
+    meshes (n - 1) (Addr.add entry 24) (offset + bytes) limit (count + num)
+  else 0.
+atlas : (n : Int | measure n) -> Bool .
+atlas n =
+  if n <= 0 then True else
+  c = Mem.read8 (ram (511 + n));
+  if c >= 64 then False else
+  _ = put (gpu 8) (n - 1);
+  _ = put (gpu 12) c;
+  atlas (n - 1).
+
+# A requests the same pack over UART in 512-byte blocks. Issue a
+# ready byte per block so no input arrives while checking the header.
+receive : unsafe Int -> Addr -> Unit .
+receive n p =
+  if n <= 0 then Unit else
+  _ = Mem.write8 p (rx Unit);
+  receive (n - 1) (Addr.add p 1).
+blocks : unsafe Int -> Int -> Unit .
+blocks n i =
+  if i >= n then Unit else
+  _ = tx 62;
+  _ = receive 512 (ram (i * 512));
+  blocks n (i + 1).
+load : unsafe Bool -> Int .
+load serial =
+  _ = put (local 8) 0;
+  start = ticks Unit;
+  err = if serial then 0 else initialize Unit;
+  _ = if serial then Unit else release Unit;
+  if err != 0 then err else
+  first = if serial then (_ = blocks 1 0; True) else sector 0;
+  if not first then 7 else
+  n = size Unit;
+  if Mem.read32 (ram 0) != I32.truncN 827085907 or Mem.read8 (ram 7) != 0 then 8 else
+  if n < 8704 or n > 262144 or n / 512 * 512 != n then 9 else
+  rest = if serial then (_ = blocks (n / 512) 1; True) else sectors (n / 512) 1;
+  if not rest then 10 else
+  read = ticks Unit;
+  crc = checksum (n - 12) (ram 12) (I32.truncN -1);
+  if crc != Mem.read32 (ram 8) then 11 else
+  m = smallWord (ram 12);
+  if m <= 0 or m > 16 then 12 else
+  count = meshes m (ram 16) 8704 n 0;
+  if count == 0 or not (atlas 8192) then 13 else
+  _ = put (local 8) count;
+  done = ticks Unit;
+  _ = tx 76; _ = tx 79; _ = tx 65; _ = tx 68; _ = tx 69; _ = tx 68;
+  _ = number n; _ = field crc; _ = field (read - start); _ = field (done - start);
+  _ = number 54; _ = tx 10;
+  0.
+# A camera command starts a fresh frame in the selected directory.
+# The CPU prepares the next camera while the first tile is in flight.
+# Store one Q8 rotation per phase in the 4 KiB gap between monitor
+# and vertex memory. One octant mirrored eight ways avoids drift.
+rotation i = ram (323584 + 4 * i).
+angle i a b =
+  lo = if a < 0 then a + 65536 else a;
+  put (rotation i) (lo + b * 65536).
+quadrants i a b =
+  _ = angle i a b;
+  _ = angle (i + 64) (0 - b) a;
+  _ = angle (i + 128) (0 - a) (0 - b);
+  angle (i + 192) b (0 - a).
+# Three Q14 shears, tan(pi/256) and sin(pi/128), rounded to nearest.
+turns : (n : Int | measure n) -> Int -> Int -> Unit .
+turns n x y =
+  if n <= 0 then Unit else
+  i = 33 - n;
+  a = (x + 32) / 64;
+  b = (y + 32) / 64;
+  _ = quadrants i a b;
+  _ = if i == 0 or i == 32 then Unit else quadrants (64 - i) b a;
+  mid = x - (201 * y + 8192) / 16384;
+  v = y + (402 * mid + 8192) / 16384;
+  turns (n - 1) (mid - (201 * v + 8192) / 16384) v.
+camera phase bank =
+  _ = Mem.write32 (engine 4) (Mem.read32 (rotation phase));
+  put (engine 0) (bank * 65536 + Mem.read16 (local 8)).
+waitSetup : unsafe Unit -> Bool .
+waitSetup u =
+  s = Mem.read8 (engine 0);
+  if s == 1 then waitSetup Unit else s == 0.
+# Poll a busy bit. The caller passes the address and both constants so
+# one poll is a read, a mask and a compare.
+settle : unsafe Addr -> I32 -> I32 -> Unit .
+settle p one zero = if I32.and (Mem.read32 p) one == zero then Unit else settle p one zero.
+# The CPU owns the bin layout. Only read the live 9-bit count from
+# hardware. Build deterministic byte offsets once per boot in scratch.
+directory tile = local (256 + tile * 4).
+initBins : (n : Int | measure n) -> Int -> Unit .
+initBins n offset =
+  if n <= 0 then Unit else
+  tile = 80 - n;
+  _ = put (directory tile) offset;
+  initBins (n - 1) (offset + (if tile >= 24 and tile < 40 then 49152 else 32768)).
+bin tile bank = engine (1024 + bank * 512 + tile * 4).
+empty tile bank = I32.and (Mem.read32 (bin tile bank)) (I32.truncN 511) == I32.truncN 0.
+draw tile bank buf =
+  item = Mem.read32 (bin tile bank);
+  address = Mem.read32 (directory tile) + I32.truncN (bank * 2883584);
+  _ = Mem.write32 (gpu 4) address;
+  Mem.write32 (gpu 0) (I32.or (I32.and item (I32.truncN 511)) (I32.truncN (buf * 65536))).
+# A tile without commands rasterizes to plain background. Remember, per
+# scanout page, which tiles already hold that, and leave them alone:
+# no clear and no transfer. Unknown after boot, so the first two frames
+# write every tile.
+#
+# Checked Int arithmetic is the expensive part of this monitor, so the
+# tile loop does none. Each tile has a 12-byte record: its bin address
+# in directory 0, its row and column in the form the transfer register
+# takes, then one flag byte per scanout page. The loop steps a pointer.
+record tile = local (2048 + tile * 12).
+initTiles : (n : Int | measure n) -> Unit .
+initTiles n =
+  if n <= 0 then Unit else
+  tile = n - 1;
+  row = tile / 8;
+  r = record tile;
+  _ = Mem.write32 r (Mem.read32 (directory tile));
+  _ = put (Addr.add r 4) (row * 480 + (tile - row * 8));
+  _ = Mem.write8 (Addr.add r 8) 0;
+  _ = Mem.write8 (Addr.add r 9) 0;
+  initTiles (n - 1).
+# What depends on the tile buffer, set once per frame: the buffer bit of
+# a draw command, the buffer and page bits of a transfer, and the offset
+# of this frame's directory.
+side buf = local (3008 + buf * 12).
+aim buf bank dest =
+  s = side buf;
+  _ = put s (buf * 65536);
+  _ = put (Addr.add s 4) (buf * 16384 + dest * 8192);
+  put (Addr.add s 8) (bank * 2883584).
+# The first tile at or after `tile` that needs work, or 80.
+seek : unsafe Int -> Addr -> Addr -> Int -> Int .
+seek tile rec cnt where =
+  if tile >= 80 then 80 else
+  if Mem.read8 (Addr.add rec where) == 1 and I32.and (Mem.read32 cnt) (I32.truncN 511) == I32.truncN 0
+  then seek (tile + 1) (Addr.add rec 12) (Addr.add cnt 4) where else tile.
+finish : unsafe I32 -> Unit .
+finish place =
+  copy = video 0;
+  one = I32.truncN 1; zero = I32.truncN 0;
+  _ = settle (gpu 0) one zero;
+  _ = settle copy one zero;
+  _ = Mem.write32 (Addr.add copy 4) place;
+  settle copy one zero.
+# One tile is rasterizing and `place` is its transfer word. The
+# rasterizer and the transfer are the only things worth waiting for, so
+# `tile`, `rec` and `cnt` walk ahead to the next tile that needs work
+# and every register value is ready before this one finishes. Then three
+# writes start the next tile and the transfer of this one. `this` is the
+# side the next tile draws into.
+tiles : unsafe Int -> Addr -> Addr -> I32 -> Addr -> Addr -> Int -> Unit .
+tiles tile rec cnt place this that where =
+  if tile >= 80 then finish place else
+  count = I32.and (Mem.read32 cnt) (I32.truncN 511);
+  flag = Addr.add rec where;
+  none = count == I32.truncN 0;
+  if none and Mem.read8 flag == 1 then
+    tiles (tile + 1) (Addr.add rec 12) (Addr.add cnt 4) place this that where
+  else
+  _ = Mem.write8 flag (if none then 1 else 0);
+  address = Mem.read32 rec + Mem.read32 (Addr.add this 8);
+  command = I32.or count (Mem.read32 this);
+  after = Mem.read32 (Addr.add rec 4) + Mem.read32 (Addr.add this 4);
+  raster = gpu 0; copy = video 0;
+  list = Addr.add raster 4; target = Addr.add copy 4;
+  one = I32.truncN 1; zero = I32.truncN 0;
+  _ = settle raster one zero;
+  _ = settle copy one zero;
+  _ = Mem.write32 list address;
+  _ = Mem.write32 raster command;
+  _ = Mem.write32 target place;
+  tiles (tile + 1) (Addr.add rec 12) (Addr.add cnt 4) after that this where.
+frame : unsafe Int -> Int -> Int -> Unit .
+frame bank dest next =
+  where = 8 + dest;
+  _ = aim 0 bank dest;
+  _ = aim 1 bank dest;
+  first = seek 0 (record 0) (bin 0 bank) where;
+  if first >= 80 then (if next < 0 then Unit else camera next (1 - bank)) else
+  rec = record first;
+  _ = Mem.write8 (Addr.add rec where) (if empty first bank then 1 else 0);
+  _ = draw first bank 0;
+  _ = if next < 0 then Unit else camera next (1 - bank);
+  place = Mem.read32 (Addr.add rec 4) + Mem.read32 (Addr.add (side 0) 4);
+  tiles (first + 1) (Addr.add rec 12) (bin (first + 1) bank) place (side 1) (side 0) where.
+page u = byte (I32.and (I32.shrU (Mem.read32 (video 0)) 3) (I32.truncN 1)).
+waitPage : (n : Int | measure n) -> Int -> Int -> Bool .
+waitPage n dest mask =
+  if n <= 0 then False else
+  word = Mem.read32 (video 0);
+  want = I32.truncN (2 + dest);
+  seen = if mask == 1 then I32.shrU word 1 else I32.shrU word 3;
+  if I32.and seen (I32.truncN 3) == want then True else waitPage (n - 1) dest mask.
+show : unsafe Int -> Unit .
+show view =
+  if view < 0 or view > 7 then fail 14 else
+  _ = camera (view * 32) 0;
+  if not (waitSetup Unit) then fail 15 else
+  dest = 1 - page Unit;
+  start = ticks Unit;
+  first = Mem.read32 (video 12);
+  _ = frame 0 dest -1;
+  cycles = ticks Unit - start;
+  overlap = Mem.read32 (video 12) - first;
+  _ = put (video 0) (2 + dest);
+  if not (waitPage 5000 dest 1) then fail 16 else
+  _ = tx 80; _ = tx 73; _ = tx 80; _ = tx 69;
+  _ = number view; _ = field (Mem.read32 (engine 4)); _ = field (Mem.read32 (engine 8));
+  _ = field (Mem.read32 (engine 12)); _ = number 0; _ = field cycles; _ = field overlap;
+  _ = field (Mem.read32 (video 4)); _ = field (Mem.read32 (video 8));
+  _ = field (I32.shrU (Mem.read32 (video 0)) 16); tx 10.
+
+# Compare each finished scan to its first occurrence. The previous
+# page's hash is available at the flip. No UART inside the interval.
+hash v = local (64 + v * 4).
+hashes : unsafe Int -> Unit .
+hashes i = if i >= 8 then Unit else _ = field (Mem.read32 (hash i)); hashes (i + 1).
+scans u = Mem.read16 (video 2).
+animate : unsafe Int -> Int -> Int -> Int -> Int -> Int -> I32 -> Unit .
+animate i view bank dest first errors work =
+  if not (waitSetup Unit) then fail 15 else
+  next = if view == 7 then 0 else view + 1;
+  _ = if i > 0 then Mem.write32 (local 24) (Mem.read32 (local 24) + Mem.read32 (engine 16)) else Unit;
+  start = ticks Unit;
+  _ = frame bank dest (if i == 64 then -1 else next * 32);
+  cost = ticks Unit - start;
+  _ = put (video 0) (2 + dest);
+  if not (waitPage 5000 dest 3) then fail 17 else
+  if i == 0 then
+    _ = Mem.write32 (local 16) (ticks Unit);
+    animate 1 next 1 (1 - dest) (scans Unit) 0 work
+  else
+    elapsed = ticks Unit - Mem.read32 (local 16);
+    prev = hash (if view == 0 then 7 else view - 1);
+    actual = Mem.read32 (video 4);
+    _ = if i <= 8 then Mem.write32 prev actual else Unit;
+    bad = if Mem.read32 prev == actual then errors else errors + 1;
+    if i < 64 then animate (i + 1) next (1 - bank) (1 - dest) first bad (work + cost) else
+    diff = scans Unit - first;
+    _ = tx 68; _ = tx 89; _ = tx 78; _ = tx 65; _ = tx 77; _ = tx 73; _ = tx 67;
+    _ = number (if diff < 0 then diff + 65536 else diff);
+    _ = field elapsed; _ = field (work + cost); _ = number bad; _ = field (Mem.read32 (video 8));
+    _ = hashes 0; _ = number 54;
+    _ = field (Mem.read32 (local 24)); tx 10.
+play : unsafe Unit -> Unit .
+play u =
+  _ = put (local 24) 0;
+  _ = camera 0 0;
+  animate 0 0 0 (1 - page Unit) 0 0 (I32.truncN 0).
+
+# O records one lap. G keeps moving until a command is queued.
+# Preserve all scan signatures and refresh intervals until timing ends.
+# Both tests read the same one-byte-per-frame schedule. J accepts a
+# binary schedule, O and G restore sequential phases before starting.
+schedule i = ram (325632 + i).
+ordered : (n : Int | measure n) -> Unit .
+ordered n =
+  if n <= 0 then Unit else
+  _ = Mem.write8 (schedule (n - 1)) (n - 1);
+  ordered (n - 1).
+signature i = ram (324608 + i * 4).
+interval i = local (640 + i).
+report : unsafe Int -> Unit .
+report i =
+  if i >= 256 then tx 10 else
+  _ = field (Mem.read32 (signature i));
+  _ = hex 2 (I32.shl (I32.truncN (Mem.read8 (interval i))) 24);
+  report (i + 1).
+orbitFrame : unsafe Bool -> Int -> Int -> Int -> Int -> I32 -> Unit .
+orbitFrame continuous i bank dest last work =
+  if not (waitSetup Unit) then fail 15 else
+  status = Mem.read8 (uart 4);
+  if continuous and (status == 2 or status == 3 or status >= 6) then Unit else
+  slot = if i == 256 then 0 else i;
+  final = i == 256 and not continuous;
+  start = ticks Unit;
+  next = if slot == 255 then 0 else slot + 1;
+  _ = frame bank dest (if final then -1 else Mem.read8 (schedule next));
+  cost = ticks Unit - start;
+  _ = put (video 0) (2 + dest);
+  if not (waitPage 5000 dest 3) then fail 17 else
+  now = ticks Unit;
+  epoch = scans Unit;
+  if continuous then orbitFrame True (slot + 1) (1 - bank) (1 - dest) epoch work else
+  if i == 0 then
+    _ = Mem.write32 (local 16) now;
+    orbitFrame False 1 1 (1 - dest) epoch work
+  else
+    delta = epoch - last;
+    count = if delta < 0 then delta + 65536 else delta;
+    if count < 1 or count > 255 then fail 20 else
+    _ = Mem.write8 (interval (i - 1)) count;
+    _ = Mem.write32 (signature (i - 1)) (Mem.read32 (video 4));
+    if not final then orbitFrame False (i + 1) (1 - bank) (1 - dest) epoch (work + cost) else
+    _ = tx 79; _ = tx 82; _ = tx 66; _ = tx 73; _ = tx 84;
+    _ = field (now - Mem.read32 (local 16));
+    _ = field (work + cost); _ = field (Mem.read32 (video 8));
+    report 0.
+orbit : unsafe Bool -> Bool -> Unit .
+orbit continuous uploaded =
+  _ = if uploaded then
+    _ = put (uart 12) 4;
+    _ = tx 62;
+    _ = receive 256 (schedule 0);
+    put (uart 12) 0
+  else ordered 256;
+  _ = camera (Mem.read8 (schedule 0)) 0;
+  orbitFrame continuous 0 0 (1 - page Unit) 0 (I32.truncN 0).
+
+# RLE readback of the active page. The final run stops at the page
+# boundary, including when the last index is the background colour.
+runLength : (fuel : Int | measure fuel) -> Addr -> Int -> Int .
+runLength fuel p c =
+  if fuel <= 0 then 255 else
+  if Mem.read8 p != c then 255 - fuel else runLength (fuel - 1) (Addr.add p 1) c.
+pixels : unsafe Int -> Addr -> Unit .
+pixels n p =
+  if n <= 0 then Unit else
+  c = Mem.read8 p;
+  k = if n < 255 then 255 - n else 0;
+  length = runLength (254 - k) (Addr.add p 1) c - k;
+  _ = tx length; _ = tx c;
+  pixels (n - length) (Addr.add p length).
+dump : unsafe Unit -> Unit .
+dump u =
+  if Mem.read8 (video 0) < 16 then fail 19 else
+  _ = tx 80; _ = tx 73; _ = tx 88; _ = tx 69; _ = tx 76; _ = tx 83; _ = tx 10;
+  _ = pixels 614400 (ram (6291456 + page Unit * 1048576));
+  _ = tx 69; _ = tx 78; _ = tx 68; tx 10.
+ready : unsafe Unit -> Unit .
+ready u =
+  _ = tx 83; _ = tx 84; _ = tx 76; _ = tx 32;
+  _ = tx 82; _ = tx 69; _ = tx 65; _ = tx 68; _ = tx 89; tx 10.
+monitor : unsafe Unit -> Unit .
+monitor u =
+  c = rx Unit;
+  _ = if c == 76 or c == 65 then
+    # UART control bit 2 delivers binary 0x03 as data instead of reset.
+    _ = if c == 65 then put (uart 12) 4 else Unit;
+    err = load (c == 65);
+    _ = if c == 65 then put (uart 12) 0 else Unit;
+    if err == 0 then Unit else fail err
+  else if Mem.read16 (local 8) == 0 then fail 18
+  else if c == 78 then show (rx Unit - 48)
+  else if c == 79 or c == 74 then orbit False (c == 74)
+  else if c == 71 then (_ = ready Unit; orbit True False)
+  else if c == 33 then ready Unit
+  else if c == 89 then play Unit
+  else if c == 68 then dump Unit
+  else fail 255;
+  monitor Unit.
+main = _ = turns 33 16384 0; _ = initBins 80 524288; _ = initTiles 80; _ = put (local 8) 0; _ = initTable 256; _ = ready Unit; monitor Unit.

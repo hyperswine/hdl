@@ -1,6 +1,6 @@
 # HDL efficiency review · 15 December 2026
 
-Reviewed [`a18ed38`](https://github.com/hyperswine/hdl/commit/a18ed38c9b93e00275fae520686ce046f9c4a359) using the source, existing Tang Nano 20K build reports and the [board verification record](../boards/tangnano20k/rv32imac/README.md). No new synthesis runs or performance benchmarks were conducted for this review.
+Reviewed [`a18ed38`](https://github.com/hyperswine/hdl/commit/a18ed38c9b93e00275fae520686ce046f9c4a359) using the source, existing Tang Nano 20K build reports and the [board verification record](https://github.com/hyperswine/hdl/blob/a18ed38c9b93e00275fae520686ce046f9c4a359/boards/tangnano20k/rv32imac/README.md). No new synthesis runs or performance benchmarks were conducted for this review.
 
 ## Summary
 
@@ -35,11 +35,11 @@ In [`src/sim.fpr`](../src/sim.fpr), `initState` validates the circuit once for `
 
 The linear vector already gives indexed access to intermediate values. The next experiment should resolve names to indices once and reuse the value buffer across cycles. Measure initialization time, steady-state cycles per second and allocation per cycle separately. Compare outputs and register traces against the current simulator before considering event-driven evaluation for low-activity circuits.
 
-This is a source-level assessment. There are no measured host speedups in this review. The [board simulation flow](../boards/tangnano20k/rv32imac/build.sh) uses CXXRTL, so its results do not measure the FP-RISC simulator's throughput.
+This is a source-level assessment. There are no measured host speedups in this review. The [board simulation flow](https://github.com/hyperswine/hdl/blob/a18ed38c9b93e00275fae520686ce046f9c4a359/boards/tangnano20k/rv32imac/build.sh) uses CXXRTL, so its results do not measure the FP-RISC simulator's throughput.
 
 ## Processor throughput
 
-The [board cycle model](../boards/tangnano20k/rv32imac/README.md) describes a non-pipelined core. For aligned instructions at 54 MHz, the ideal rate for a repeated instruction class is 54 divided by its cycle count, in millions of instructions per second.
+The [board cycle model](https://github.com/hyperswine/hdl/blob/a18ed38c9b93e00275fae520686ce046f9c4a359/boards/tangnano20k/rv32imac/README.md) describes a non-pipelined core. For aligned instructions at 54 MHz, the ideal rate for a repeated instruction class is 54 divided by its cycle count, in millions of instructions per second.
 
 | Instruction class | Code location | Cycles | Ideal MIPS |
 |---|---|---:|---:|
@@ -54,10 +54,10 @@ These rates exclude additional stalls such as SDRAM refresh. Application through
 
 | LoRa implementation | Local boot image | Bytes |
 |---|---|---:|
-| [Assembly](../boards/tangnano20k/rv32imac/lora.S) | `build/imac-54-lora-sim/boot.bin` | 428 |
-| [FP-RISC Builtin](../boards/tangnano20k/rv32imac/builtin/demo.fpr) | `build/imac-builtin-lora/boot.bin` | 20,892 |
+| [Assembly](https://github.com/hyperswine/hdl/blob/a18ed38c9b93e00275fae520686ce046f9c4a359/boards/tangnano20k/rv32imac/lora.S) | `build/imac-54-lora-sim/boot.bin` | 428 |
+| [FP-RISC Builtin](https://github.com/hyperswine/hdl/blob/a18ed38c9b93e00275fae520686ce046f9c4a359/boards/tangnano20k/rv32imac/builtin/demo.fpr) | `build/imac-builtin-lora/boot.bin` | 20,892 |
 
-The Builtin image is **48.8 times as large**. It includes a reusable [driver](../boards/tangnano20k/rv32imac/builtin/sx1262.fpr), startup and runtime support. The linked ELF contains allocation routines, arbitrary-precision integer helpers and software 64-bit division and remainder routines. Symbol presence alone cannot establish their execution cost or explain the entire size difference.
+The Builtin image is **48.8 times as large**. It includes a reusable [driver](https://github.com/hyperswine/hdl/blob/a18ed38c9b93e00275fae520686ce046f9c4a359/boards/tangnano20k/rv32imac/builtin/sx1262.fpr), startup and runtime support. The linked ELF contains allocation routines, arbitrary-precision integer helpers and software 64-bit division and remainder routines. Symbol presence alone cannot establish their execution cost or explain the entire size difference.
 
 The assembly example specializes the packet and command sequence. To isolate compiler costs, compare equally specialized implementations and measure linked bytes and cycles per SPI byte. Keep the reusable driver as a separate workload.
 

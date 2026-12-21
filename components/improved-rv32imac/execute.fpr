@@ -1,7 +1,8 @@
 # Decode a canonical 32-bit instruction. State and bus handshakes live in control.
-# SYSTEM instructions with funct3 != 0 are read-only Zicntr reads: CSRRS/CSRRC
+# Without machine mode, only read-only counter accesses are legal via CSRRS/CSRRC
 # with rs1 = x0 and CSRRSI/CSRRCI with uimm = 0, on mcycle/mcycleh/minstret/
-# minstreth and their user aliases. Every other CSR access is illegal.
+# minstreth and their user aliases. In machine mode the CSR file validates
+# addresses and permissions and delivers the previous value at retirement.
 H = use "../../hdl".
 S = use "../rv32imac/signals".
 
@@ -28,7 +29,9 @@ jalCode = 111.
 systemCode = 115.
 
 circuit = circuitFor False.
-circuitFor scene =
+circuitFor = configured False.
+configured machine scene =
+  compact = scene and not machine;
   i = H.input32 "instruction";
   pc = H.input32 "pc";
   short = H.inputBool "short_insn";
@@ -43,7 +46,7 @@ circuitFor scene =
   opimm = is op immCode;
   memLoad = is op loadCode;
   memStore = is op storeCode;
-  atomic = if scene then H.constBool False else is op atomicCode;
+  atomic = if compact then H.constBool False else is op atomicCode;
   lr = both atomic (is amo 2);
   sc = both atomic (is amo 3);
   mext = both opreg (is f7 1);
@@ -66,9 +69,13 @@ circuitFor scene =
     retLo = H.input32 "minstret";
     retHi = H.input32 "minstreth";
     S.decode csrAddr [(2816,cycLo),(3072,cycLo),(2944,cycHi),(3200,cycHi),(2818,retLo),(3074,retLo),(2946,retHi),(3202,retHi)] S.zero;
-  csrValue = zicntr Unit;
-  csrValid = both csrKnown (both csrRead (is csrRs1 0));
-  systemOK = both (S.inv (is f 0)) csrValid;
+  csrValue = if machine then S.zero else zicntr Unit;
+  mret = is i 807403635;
+  wfi = is i 273678451;
+  csrValid = if machine then both (S.anyOf f [1,2,3,5,6,7]) (H.inputBool "csr_valid")
+    else both csrKnown (both csrRead (is csrRs1 0));
+  systemOK = if machine then either csrValid (either mret wfi) else both (S.inv (is f 0)) csrValid;
+  returns = if machine then [(mret,H.input32 "mepc")] else Nil;
   alu = S.decode f [
     (0,mux (both opreg (b 30 i)) (H.sub a rhs) (H.add a rhs)), (1,H.shl a shift),
     (2,H.zext 32 (S.signedLess a rhs)), (3,H.zext 32 (H.ult a rhs)),
@@ -76,7 +83,7 @@ circuitFor scene =
   less = mux (b 1 f) (H.ult a rt) (S.signedLess a rt);
   branch = H.xorGate (b 0 f) (mux (b 2 f) less (H.eq a rt));
   sequential = H.add pc (mux short (H.const32 2) (H.const32 4));
-  target = S.choose ([(is op jalCode,H.add pc ji),(is op jalrCode,H.bitAnd (H.add a ii) (H.const32 4294967294)),
+  target = S.choose (returns + [(is op jalCode,H.add pc ji),(is op jalrCode,H.bitAnd (H.add a ii) (H.const32 4294967294)),
     (both (is op branchCode) branch,H.add pc bi)]) sequential;
   result = S.choose [(is op luiCode,ui),(is op auipcCode,H.add pc ui),(S.anyOf op [jalrCode,jalCode],sequential),
     (is op systemCode,csrValue)] alu;
@@ -86,7 +93,7 @@ circuitFor scene =
                                       (both (is amo 2) (is (s 24 20 i) 0)));
   valid = S.decode op [(luiCode,H.constBool True),(auipcCode,H.constBool True),(jalCode,H.constBool True),
     (jalrCode,is f 0),(branchCode,S.anyOf f [0,1,4,5,6,7]),(immCode,immOK),(regCode,regOK),
-    (loadCode,S.anyOf f [0,1,2,4,5]),(storeCode,S.anyOf f [0,1,2]),(atomicCode,if scene then H.constBool False else atomicOK),(fenceCode,is f 0),(systemCode,systemOK)] (H.constBool False);
+    (loadCode,S.anyOf f [0,1,2,4,5]),(storeCode,S.anyOf f [0,1,2]),(atomicCode,if compact then H.constBool False else atomicOK),(fenceCode,if machine then S.anyOf f [0,1] else is f 0),(systemCode,systemOK)] (H.constBool False);
   address = mux atomic a (H.add a (mux memStore si ii));
   lane = s 1 0 address;
   byteShift = H.zext 32 (H.concat lane (c 3 0));

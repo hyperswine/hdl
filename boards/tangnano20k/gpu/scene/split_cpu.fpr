@@ -1,3 +1,0 @@
-Core = use "../../../../components/improved-rv32imac/core".
-Cpu = use "../cpu".
-main = print (Core.modulesFor True Cpu.emit).

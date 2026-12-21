@@ -1,3 +1,0 @@
-P = use "pipeline".
-Core = use "../../../../components/rv32imac/core".
-main = print (P.generate Core.emit 2 2 False False).

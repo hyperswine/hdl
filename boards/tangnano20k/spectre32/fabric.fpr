@@ -29,13 +29,18 @@ blocks = [("supervisor",["exit","clint"]),("plic",["plic"]),("uart",["uart"]),("
 circuit = circuitFor False.
 # Optional next instruction read during idle clocks for RAM-resident programs.
 # A tag is valid for exactly the next cycle, never after a store.
-circuitFor ahead =
+circuitFor ahead = mapped ahead boot fast devices blocks (fn _ -> H.constBool False).
+# A denied access must still get a fault acknowledgement, without selecting
+# a peripheral (e.g. an atomic read must never claim a PLIC interrupt).
+mapped ahead rom scratch regions responders deny =
   addr = H.input32 "bus_addr";
   valid = H.inputBool "bus_valid";
   wr = H.inputBool "bus_write";
-  isBoot = decodes boot addr;
-  isFast = decodes fast addr;
-  isRam = decodes sdram addr;
+  denied = deny addr;
+  permit = S.inv denied;
+  isBoot = both permit (decodes rom addr);
+  isFast = both permit (decodes scratch addr);
+  isRam = both permit (decodes sdram addr);
   local = either (both isBoot (S.inv wr)) isFast;
   other = S.inv (either local isRam);
   # 0 new request, 1 device selected, 2 answer ready.
@@ -54,12 +59,11 @@ circuitFor ahead =
   start = both (both valid other) (S.is step.current 0);
   selected = S.is step.current 1;
   ready = S.is step.current 2;
-  inRegion = fn name -> case L.find (fn r -> case r of (n,_,_) -> n == name) devices of
+  inRegion = fn name -> case L.find (fn r -> case r of (n,_,_) -> n == name) regions of
       O.Some r -> decodes r heldAddr.current
     | O.None -> error "unknown region {name}";
   chosen = List.map (fn block -> case block of (name,regions) ->
-    (name,both (S.inv heldFetch.current) (L.fold either (H.constBool False) (List.map inRegion regions)))) blocks;
-  any = L.fold either (H.constBool False) (List.map (fn pair -> case pair of (_,hit) -> hit) chosen);
+    (name,both (S.inv heldFetch.current) (L.fold either (H.constBool False) (List.map inRegion regions)))) responders;
   reply = S.choose (List.map (fn pair -> case pair of (name,hit) -> (hit,H.input32 "{name}_rdata")) chosen) S.zero;
   refuse = S.choose (List.map (fn pair -> case pair of (name,hit) -> (hit,H.inputBool "{name}_fault")) chosen) (H.constBool True);
   take = fn r value -> r.bindNext (mux start value r.current);
@@ -76,7 +80,7 @@ circuitFor ahead =
     localAck.bindNext (both valid (both local (S.inv fastAck))),
     fromRam.bindNext isRam,fromBoot.bindNext isBoot,fromFast.bindNext isFast,
     take heldAddr addr,take heldData (H.input32 "bus_wdata"),take heldMask (H.inputBits "bus_mask" 4),take heldWrite wr,
-    take heldFetch (H.inputBool "bus_fetch"),
+    take heldFetch (either denied (H.inputBool "bus_fetch")),
     answer.bindNext reply,fault.bindNext refuse]) ([
     ("ack",either ready (either fastAck (both fromRam.current (H.inputBool "ram_done")))),
     ("fault",both ready fault.current),

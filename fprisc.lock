@@ -1,11 +1,4 @@
-# fprisc.lock -- the fprisc source commit for bare-metal FP-RISC firmware.
-#
-# fpr.toml pins the compiler that runs the HDL and the Sol tools. Firmware built
-# with --profile=builtin (boards/tangnano20k/rv32imac/builtin) also links
-# fprisc's machine/ and runtime/ sources, which releases do not ship, and needs
-# the fpr built from the same commit. tools/fprisc-pin.sh turns this commit into
-# a built worktree at ../fprisc-pin-<first 8 hex digits>.
-#
-# d4ddee8f is fprisc main when the SX1262 firmware was built and checked on the
-# board and with an SDR (boards/tangnano20k/rv32imac/README.md, 2026-12-14).
+# Compiler sources for the Spectre-MPU Builtin boot ROM and scene monitor.
+# fpr.toml independently pins the host HDL compiler. tools/fprisc-pin.sh
+# prepares the firmware compiler at ../fprisc-pin-<first 8 hex digits>.
 commit = d4ddee8fab0dfef207922d2b3cb3db5ad55dac4c

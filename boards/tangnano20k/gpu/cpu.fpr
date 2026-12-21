@@ -1,8 +1,0 @@
-H = use "../../../hdl".
-Core = use "../../../components/rv32imac/core".
-V = use "shader".
-emit name graph = case H.emitGowinRtlil name graph of
-    Ok il -> il
-  | Err ds -> error (strJoin "\n" (List.map H.formatDiag ds)).
-modules emitModule = Core.modulesFor False True emitModule + "\n" + emitModule "shader" V.circuit.
-main = print (modules emit).

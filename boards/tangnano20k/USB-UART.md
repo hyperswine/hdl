@@ -14,13 +14,13 @@ flushing buffers. The specific failure inside the debugger remains unknown.
 * Use one client process for the entire sweep. If possible, open the port
   with TX idle and load the transmitting image while the port stays open.
 * End transmission and let pending output drain before closing. A protocol
-  reset is application-specific. SimpleRisc uses Ctrl-C. The scene monitor
-  treats `Q` as a return to a ROM that periodically prints a banner.
-  Jumping back to that ROM does **not** silence the transmitter.
+  reset is application-specific. Spectre-MPU's ROM replies to
+  `Q` on demand and stays quiet when idle. Older scene images in the
+  experiments archive may return to a ROM with a periodic banner.
 * After an interrupted dump or runaway firmware, use JTAG to load a silent
   SRAM design before closing or reopening the port. This reduces the chance
   of triggering the problem. It cannot reliably recover an already stuck
-  bridge. See the [single-session scene workflow](gpu/scene/README.md#multicycle-cpu-with-a-21-clock-split).
+  bridge. See the [single-session scene workflow](spectre-mpu/README.md#render-the-castle-over-uart).
 * For long sweeps, consider a separate USB-UART adapter on spare pins
   with matching constraints.
 

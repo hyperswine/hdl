@@ -1,0 +1,73 @@
+# Four adjacent pixels share a scan position in each 128 by 60 tile.
+H = use "../../../../hdl".
+S = use "../../../../components/rv32imac/signals".
+L = use "std/list".
+c = S.c.
+is = S.is.
+both = S.both.
+either = S.either.
+inv = S.inv.
+inc x = H.add x (c (H.sigWidth x) 1).
+ids = [0,1,2,3].
+planes = L.range 0 5.
+width k = if k < 3 then 23 else if k == 3 then 16 else 13.
+terms = ["initial","delta","down"].
+fields = L.fold (fn acc k -> acc + List.map (fn t -> ("{t}{k}",width k)) terms) Nil planes.
+descriptors = [("mode",5),("rect",32)] + fields.
+
+walker =
+  clear = H.inputBool "clear";
+  take = H.inputBool "take";
+  start = either clear take;
+  running = H.register "running" 1 0;
+  blank = H.register "blank" 1 0;
+  phase = H.register "write_phase" 1 0;
+  x = H.register "column" 5 0;
+  y = H.register "row" 7 0;
+  rect = H.register "bounds" 32 0;
+  box = H.mux clear (H.const32 998178816) (H.input32 "rect");
+  step = running.current;
+  endX = H.eq x.current (H.slice 22 18 rect.current);
+  endY = H.eq y.current (H.slice 30 24 rect.current);
+  stop = both step (both endX endY);
+  mode = H.register "flags" 5 0;
+  plane = fn k ->
+    w = width k;
+    base = H.register "base{k}" w 0;
+    value = H.register "value{k}" w 0;
+    dx = H.register "dx{k}" w 0;
+    dy = H.register "dy{k}" w 0;
+    initial = H.inputBits "initial{k}" w;
+    row = H.add base.current dy.current;
+    advance = H.concat (H.trunc (w - 2) dx.current) (c 2 0);
+    { regs = [dx.bindNextEn take (H.inputBits "delta{k}" w),dy.bindNextEn take (H.inputBits "down{k}" w),
+       base.bindNextEn (either take (both step endX)) (H.mux take initial row),
+       value.bindNextEn (either take step) (S.choose [(take,initial),(endX,row)] (H.add value.current advance))],
+      outputs = [("origin{k}",value.current),("stride{k}",dx.current)] };
+  ps = List.map plane planes;
+  left = H.slice 6 2;
+  H.elaborateSeq ([
+    running.bindNext (either start (both running.current (inv stop))),
+    blank.bindNextEn start clear,
+    phase.bindNext (both running.current (both (inv blank.current) (inv phase.current))),
+    rect.bindNextEn start box,mode.bindNextEn take (H.inputBits "mode" 5),
+    x.bindNextEn (either start step) (S.choose [(start,left box),(endX,left rect.current)]
+       (H.add x.current (c 5 1))),
+    y.bindNextEn (either start (both step endX)) (H.mux start (H.slice 14 8 box) (inc y.current))]
+    + L.fold (fn acc p -> acc + p.regs) Nil ps)
+    ([("scanning",running.current),("step",step),("blanking",blank.current),
+      ("flags",mode.current),("block",H.concat y.current x.current)]
+      + L.fold (fn acc p -> acc + p.outputs) Nil ps).
+
+# Each lane has its own texture copy and one quarter of the depth/colour
+# buffer. Four interleaved words per lane make a clear 16 pixels wide.
+sample j k =
+    w = width k;
+    base = H.inputBits "origin{k}" w;
+    dx = H.inputBits "stride{k}" w;
+    twice = H.concat (H.trunc (w - 1) dx) (c 1 0);
+    case j of
+      0 -> base
+    | 1 -> H.add base dx
+    | 2 -> H.add base twice
+    | _ -> H.add (H.add base twice) dx.

@@ -1,2 +1,0 @@
-Board = use "../system".
-main = Board.emitVariant 2 15 True.

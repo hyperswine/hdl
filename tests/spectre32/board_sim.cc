@@ -12,7 +12,7 @@
 // exit 0 for 1, else the failing test number is printed.
 // Exits 0 once the output holds --until, 1 at the clock limit.
 #include "system.cc"
-#include "../rv32imac/sdram_model.h"
+#include "sdram_model.h"
 #include <cstdio>
 #include <cstring>
 #include <deque>

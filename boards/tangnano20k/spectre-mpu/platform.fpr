@@ -1,0 +1,31 @@
+# Spectre-MPU. The stream engine retains its internal port names pins,
+# sound and plic for raster, scanout and geometry. The real PLIC is irqctrl.
+Map = use "firmware/gpu_map".
+H = use "../../../hdl".
+T = use "../../../src/structural".
+L = use "std/list".
+Core = use "../../../components/rv32imac/core".
+Fabric = use "../spectre32/fabric".
+Supervisor = use "../spectre32/supervisor".
+Plic = use "../spectre32/plic".
+
+regions = [("exit",1048576,12),("clint",33554432,16),("irqctrl",201326592,22),
+  ("uart",268435456,12),("spi",268439552,12),
+  ("pins",Map.raster,12),("sound",Map.scanout,12),("plic",Map.geometry,12)].
+blocks = Fabric.blocks + [("irqctrl",["irqctrl"])].
+scratch = ("fast",536870912,14).
+# Only private memory supports LR/SC and read-modify-write. The GPU writes
+# descriptors and tiles above the first 512 KiB of SDRAM.
+deny addr = H.andGate (H.inputBool "bus_atomic") (H.notGate
+  (H.orGate (Fabric.decodes scratch addr) (Fabric.decodes ("private",2147483648,19) addr))).
+fabric = Fabric.mapped True ("boot",0,12) scratch regions blocks deny.
+devices = [("sp_supervisor","supervisor",Supervisor.circuit),("sp_plic","irqctrl",Plic.circuit)].
+wires = [("cpu_rst",1),("bus_atomic",1)] + Core.interruptInputs.
+restart = [("rst",T.ref "cpu_rst")].
+devicePins name =
+  if name == "supervisor" then [("btn_s1","1'0")]
+  else if name == "irqctrl" then restart + [("line_pins","1'0"),("line_sound","1'0")]
+  else if name == "uart" or name == "spi" then restart else Nil.
+cpuPins extra =
+  ports = Core.inputsWith True + Core.outputsWith True + [("bus_atomic",1)] + extra;
+  T.pins (L.filter (fn n -> n != "rst") (List.map (fn pair -> case pair of (n,_) -> n) ports)) + restart.

@@ -1,0 +1,4 @@
+# Spectre-MPU combines machine mode with the pipelined scene extension.
+Core = use "../../../components/improved-rv32imac/core".
+Board = use "../../../components/tangnano20k/platform".
+main = print (Core.modulesConfigured True True Board.emit).

@@ -15,7 +15,7 @@
 #                                                      # then load the blank image (LEDs off) unless --keep
 #   fpr sol tools/artys7.sol blank                     # load the blank image into SRAM now
 #
-# `demo` reuses the Tang Nano demo netlists (boards/tangnano20k/demo.fpr, the
+# `demo` reuses the Tang Nano demo netlists (examples/tangnano20k/demo.fpr, the
 # board examples, the framed fir/ram_checksum tops) unchanged, so the same
 # checkers apply. An MMCM turns the 12 MHz oscillator into exactly 27 MHz
 # (x63/28), the clock is held until the MMCM locks, the Tang's active-low
@@ -130,7 +130,7 @@ demoEmitter name =
   up = "../../..";
   if isIn name ledKind then
     circuit = if name == "rippleadder" then "(Example.circuitOf 4)" else "Example.circuit";
-    "Demo = use \"{up}/boards/tangnano20k/demo\".\nExample = use \"{up}/examples/{name}\".\nmain = print (Demo.board \"{name}\" {circuit} 21).\n"
+    "Demo = use \"{up}/examples/tangnano20k/demo\".\nExample = use \"{up}/examples/{name}\".\nmain = print (Demo.board \"{name}\" {circuit} 21).\n"
   else if isIn name framedKind then
     "H = use \"{up}/hdl\".\nExample = use \"{up}/examples/{name}\".\nmain = print (Example.board H.emitRtlil 234).\n"
   else if isIn name boardKind then
@@ -139,7 +139,7 @@ demoEmitter name =
             else if name == "gray_tn20k" then "Trace.demoOf 22 Example.advance Example.gray"
             else "Trace.demoOf 22 Example.advance (fn q -> q)";
     btn = if uartDemo then " + [(\"btn_s2\",\"1'0\")]" else "";
-    "Demo = use \"{up}/boards/tangnano20k/demo\".\nExample = use \"{up}/examples/{name}\".\nTrace = use \"{up}/examples/led_trace\".\nT = use \"{up}/src/structural\".\ngraph = {graph}.\ntop = T.moduleText \"demo\" [(\"clk\",1)] [(\"led\",6),(\"uart_tx\",1)] Nil Nil\n  [Demo.startup \"rst\" \"clk\",T.instanceOf \"system\" \"dut\" Nil (T.pins [\"clk\",\"rst\",\"led\",\"uart_tx\"]{btn})].\nmain = print (top + Demo.emit \"system\" graph).\n"
+    "Demo = use \"{up}/examples/tangnano20k/demo\".\nExample = use \"{up}/examples/{name}\".\nTrace = use \"{up}/examples/led_trace\".\nT = use \"{up}/src/structural\".\ngraph = {graph}.\ntop = T.moduleText \"demo\" [(\"clk\",1)] [(\"led\",6),(\"uart_tx\",1)] Nil Nil\n  [Demo.startup \"rst\" \"clk\",T.instanceOf \"system\" \"dut\" Nil (T.pins [\"clk\",\"rst\",\"led\",\"uart_tx\"]{btn})].\nmain = print (top + Demo.emit \"system\" graph).\n"
   else error "unknown demo '{name}' (one of: {strJoin " " (ledKind + framedKind + boardKind)})".
 
 wrapper hasLeds =
