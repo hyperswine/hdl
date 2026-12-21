@@ -1,0 +1,71 @@
+profile builtin.
+# Only a checked UART upload may transfer control to RAM.
+# Q requests the banner. Stay silent while idle to protect the USB bridge.
+uart n = Addr.add (Addr.null Unit) (268435456 + n).
+tx : unsafe Int -> Unit .
+tx c =
+  s = Mem.read8 (uart 4);
+  if s == 1 or s == 3 or s == 5 or s == 7 then Mem.write8 (uart 0) c else tx c.
+rx : (fuel : Int | measure fuel) -> Int .
+rx fuel =
+  if fuel <= 0 then -1 else
+  s = Mem.read8 (uart 4);
+  if s == 2 or s == 3 or s >= 6 then Mem.read8 (uart 8) else rx (fuel - 1).
+
+digit u =
+  c = rx 100000;
+  if c >= 48 and c <= 57 then c - 48 else
+  if c >= 97 and c <= 102 then c - 87 else -1.
+half : (n : Int | measure n) -> Int -> Int .
+half n x =
+  if n <= 0 then x else
+  d = digit Unit;
+  if d < 0 then -1 else half (n - 1) (x * 16 + d).
+upload : (n : Int | measure n) -> Addr -> Bool .
+upload n p =
+  if n <= 0 then True else
+  b = half 2 0;
+  if b < 0 then False else
+  _ = Mem.write8 p b;
+  upload (n - 1) (Addr.add p 1).
+
+crcBits : (k : Int | measure k) -> I32 -> I32 .
+crcBits k c =
+  if k <= 0 then c else
+  mask = I32.neg (I32.and c (I32.truncN 1));
+  crcBits (k - 1) (I32.xor (I32.shrU c 1) (I32.and mask (I32.truncN -306674912))).
+checksum : (n : Int | measure n) -> Addr -> I32 -> I32 .
+checksum n p c =
+  if n <= 0 then I32.not c else
+  next = crcBits 8 (I32.xor c (I32.truncN (Mem.read8 p)));
+  checksum (n - 1) (Addr.add p 1) next.
+
+valid u =
+  high = half 4 0;
+  n = half 4 0;
+  a = half 4 0;
+  b = half 4 0;
+  if high != 0 or n <= 0 or n > 61440 or a < 0 or b < 0 then 0 else
+  # Up to 12 KiB in scratch RAM. Larger monitors execute from the
+  # 60 KiB reservation above the scene in SDRAM (0x80040000).
+  ram = Addr.add (Addr.null Unit) 536870912;
+  p = if n <= 12288 then ram else
+    Addr.add (Addr.add ram 805306368) 805568512;
+  if upload n p then
+    want = I32.or (I32.shl (I32.truncN a) 16) (I32.truncN b);
+    if checksum n p (I32.truncN -1) == want then n else 0
+  else 0.
+
+listen : unsafe Unit -> Int .
+listen u =
+  c = rx 100000;
+  if c == 81 then
+    _ = tx 83; _ = tx 67; _ = tx 69; _ = tx 78; _ = tx 69;
+    _ = tx 32; _ = tx 82; _ = tx 79; _ = tx 77; _ = tx 10;
+    listen Unit
+  else if c != 85 then listen Unit else
+  n = valid Unit;
+  if n > 0 then n else
+  _ = tx 66; _ = tx 65; _ = tx 68; _ = tx 10;
+  listen Unit.
+main = listen Unit.

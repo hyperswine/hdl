@@ -111,7 +111,7 @@ class Link:
             self.expect(b'SCENE ROM')
             code = Path('scene72.bin' if self.pipe72 else 'scene.bin').read_bytes()
             self.send(f'U{len(code):08x}{zlib.crc32(code):08x}'.encode() + code.hex().encode())
-            self.expect(b'STL READY')
+            self.expect(b'STL READY', 30 if len(code) > 12288 else 8)
         elif op == 'clock':
             self.send(b'K')
             cpu, ticks, mhz = self.expect(b'CLOCK')
@@ -161,12 +161,22 @@ class Link:
                   f'tile writes {(total-raster)/54000:.3f} ms, cached {54e6/total:.2f} renders/s, '
                   f'scan {epoch} RGB {sig:08x}', flush=True)
             self.check_native(view, sig, draws)
-        elif op == 'flips':
-            self.send(b'P')
-            scans, cycles, work, errors, late, *hashes = self.expect(b'FLIPS', 15)
+        elif op in ('flips', 'dynamic'):
+            fresh = op == 'dynamic'
+            self.send(b'Y' if fresh else b'P')
+            scans, cycles, work, errors, late, *hashes = self.expect(
+                b'DYNAMIC' if fresh else b'FLIPS', 30 if fresh else 15)
+            if fresh:
+                if len(hashes) != 10 or hashes[-2] != 54:
+                    raise ValueError('incomplete dynamic benchmark or wrong clock')
+                overlap = hashes.pop()
+                if not overlap or overlap > cycles:
+                    raise ValueError('missing geometry/raster overlap')
             mhz = hashes.pop() if len(hashes) == 9 else 54
             if errors or late or len(hashes) != 8 or not work or not cycles or scans < 64:
                 raise ValueError('flip timing or signature error')
+            if fresh:
+                print(f'Fresh geometry, {overlap/(64*1000*mhz):.3f} ms setup/raster overlap per frame')
             for view, sig in enumerate(hashes):
                 self.check_native(view, sig)
             self.wide = 0, hashes[0]
@@ -243,7 +253,7 @@ class Link:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
-    parser.add_argument('ops', nargs='+', help='boot clock probe write=CID load 0..7 bench play wide=N scalar=N repeat dump pipe=N cpu=N train=N cache=N again serial flips')
+    parser.add_argument('ops', nargs='+', help='boot clock probe write=CID load 0..7 bench play wide=N scalar=N repeat dump dynamic pipe=N cpu=N train=N cache=N again serial flips')
     parser.add_argument('--sram', action='store_true',
                         help='load the FPGA image with the port open, then default to quiet.fs')
     parser.add_argument('--pipe72', action='store_true',

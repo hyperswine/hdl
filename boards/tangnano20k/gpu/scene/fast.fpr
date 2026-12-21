@@ -53,9 +53,15 @@ ramPins wide = if wide then [("ram_req",T.ref "mem_req"),("bus_addr",T.ref "mem_
       ("bus_wdata",T.ref "mem_data"),("bus_mask",T.ref "mem_mask"),("ram_done",T.ref "mem_done")]
     else [("ram_req",T.ref "dma_req"),("bus_addr",T.ref "dma_addr"),("bus_write",T.ref "dma_write")].
 systemFor = systemClocked False.
-systemClocked split video wide piped words =
+systemClocked = systemEngine False.
+# Only stream54 replaces the MMIO dot products with a DMA frontend.
+# The original profiles retain their bus, ROM depth and setup device.
+geometry = [("vertex_req",1),("vertex_addr",32),("vertex_done",1),("bin_req",1),("bin_slot",16),("bin_done",1),("bin_word",32)].
+frontend = T.instanceOf "triangle_stream" "plic" Nil (T.pins (names geometry + ["clk","rst","select_plic","io_addr","io_write","io_wdata","io_mask","plic_rdata","plic_fault","ram_data","tile_col","scanning"])).
+peripherals geo split wide piped = L.filter (fn item -> case item of (kind,_,_) -> not geo or kind != "setup") (devicesOn split wide piped).
+systemEngine geo split video wide piped words =
   busGraph = if split then Fabric.circuit else bus;
-  romBits = if video then 8 else 11;
+  romBits = if geo then 10 else if video then 8 else 11;
 
   blocks = names Fabric.blocks;
   extra = [("ext_valid",1),("ext_retire",1),("a",32),("instruction",32)];
@@ -63,7 +69,7 @@ systemClocked split video wide piped words =
       ("ram_req",1),("ram_data",32),("ram_done",1),("cpu_done",1),("dma_req",1),("dma_addr",32),("dma_write",1),
       ("io_addr",32),("io_wdata",32),("io_mask",4),("io_write",1),("break",1),("line_uart",1),
       ("point",14),("tex_write",1),("tex_in",8),("vx",48),("vy",48),("clear",1),("take",1)]
-    + Gpu.descriptors wide + shared wide + L.fold (fn acc i -> acc + (if piped then Pipe.wires i else laneWires i)) Nil Gpu.ids
+    + (if geo then geometry else Nil) + Gpu.descriptors wide + shared wide + L.fold (fn acc i -> acc + (if piped then Pipe.wires i else laneWires i)) Nil Gpu.ids
     + Core.outputs + extra + List.map (fn n -> ("select_" + n,1)) blocks
     + List.map (fn n -> (n + "_rdata",32)) blocks + List.map (fn n -> (n + "_fault",1)) blocks;
   device = fn d -> case d of (kind,name,graph) ->
@@ -85,18 +91,19 @@ systemClocked split video wide piped words =
     (Base.outputs + Plain.split + (if video then videoPads else Nil)) Nil
     (wires + (if piped then lineBus + pipeWires + transfer else if wide then lineWires else Nil) + (if video then videoWires else Nil)) (
     master + [T.graphInstance "fabric" "bus" busGraph [("bus_fetch","1'0"),("ram_done",T.ref (if piped then "ram_done" else "cpu_done"))],
-     T.graphInstance "sdram" "memory" (memory wide piped) (if piped then Nil else ramPins wide)]
+     T.graphInstance "sdram" "memory" (Ram.geometryController geo 2 wide piped) (if piped then Nil else ramPins wide)]
     + localMemory + [T.graphInstance "scan" "walker" (Gpu.walker wide piped) Nil]
     + L.fold (fn acc j -> acc + (if piped then Pipe.bank j else bank wide j)) Nil Gpu.ids
-    + unused "supervisor" + (if wide then Nil else unused "plic") + (if video then display wide piped else unused "sound") + List.map device (devicesOn split wide piped)).
+    + unused "supervisor" + (if wide then Nil else unused "plic") + (if video then display wide piped else unused "sound") + (if geo then [frontend] else Nil) + List.map device (peripherals geo split wide piped)).
 emitBoard video = emitProfile video False.
 emitProfile video wide = emitVariant video wide False.
 emitVariant = emitClocked False (fn _ -> "").
-emitClocked split wrapper video wide piped = case File.readBytes "boot.bin" of
+emitClocked = emitEngine False.
+emitEngine geo split wrapper video wide piped = case File.readBytes "boot.bin" of
     Err msg -> error msg
-  | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" (if split then Fabric.circuit else bus),Core.emit "sdram" (memory wide piped),
+  | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" (if split then Fabric.circuit else bus),Core.emit "sdram" (Ram.geometryController geo 2 wide piped),
       Core.emit "scan" (Gpu.walker wide piped),Cpu.emit "shader" shader]
       + List.map (fn j -> Core.emit "lane{j}" (if piped then Pipe.lane j else Gpu.laneFor wide j)) Gpu.ids
-      + List.map (fn d -> case d of (kind,_,graph) -> (if kind == "setup" then Cpu.emit kind graph else Core.emit kind graph)) (devicesOn split wide piped)
-      + [systemClocked split video wide piped (List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),if split then wrapper bytes else if video then Base.topWith 2 videoPads ["clk_27m","hdmi_p","hdmi_n"] else Base.topFor 2])).
+      + List.map (fn d -> case d of (kind,_,graph) -> (if kind == "setup" then Cpu.emit kind graph else Core.emit kind graph)) (peripherals geo split wide piped)
+      + [systemEngine geo split video wide piped (List.map (Plain.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),if split then wrapper bytes else if video then Base.topWith 2 videoPads ["clk_27m","hdmi_p","hdmi_n"] else Base.topFor 2])).
 main = emitBoard False.

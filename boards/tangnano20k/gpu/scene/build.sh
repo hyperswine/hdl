@@ -8,8 +8,10 @@ core=$here/../../rv32imac/hardware.fpr
 mhz=27
 flags=
 split=no
+builtin=no
 case "$profile" in
   base) ;;
+  stream54) out=$out-stream54; entry=stream54; core=$here/split_cpu.fpr; mhz=54; builtin=yes; profile=pipe ;;
   pipe96) out=$out-pipe96; entry=split; core=$here/split_cpu.fpr; mhz=48; flags="-DFAST -DWIDE -DPIPE -DSPLIT"; split=yes; profile=pipe ;;
   pipe) out=$out-pipe; entry=pipe; core=$here/fast_cpu.fpr; mhz=54; flags="-DFAST -DWIDE -DPIPE" ;;
   wide) out=$out-wide; entry=wide; core=$here/fast_cpu.fpr; mhz=54; flags="-DFAST -DWIDE" ;;
@@ -47,13 +49,16 @@ case "${1:-build}" in
         nextpnr-himbaechel --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt cst=quiet.cst --freq 27 --json quiet.json --write quiet-routed.json >quiet.log 2>&1
         gowin_pack -d GW2A-18C -o quiet.fs quiet-routed.json
         exit ;;
-    app) compile scene 0x20000000 12288 scene; exit ;;
+    app)
+        if [ "$builtin" = yes ]; then exec sh "$here/builtin/build.sh" scene; fi
+        compile scene 0x20000000 12288 scene
+        exit ;;
     build|sim) ;;
-    *) echo "Usage: $0 [build|app|sim|quiet|repack72] [base|fast|hdmi|wide|pipe|pipe96]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [build|app|sim|quiet|repack72] [base|fast|hdmi|wide|pipe|pipe96|stream54]" >&2; exit 2 ;;
 esac
 rom=8192
 if [ "$profile" = hdmi ] || [ "$profile" = wide ] || [ "$profile" = pipe ]; then rom=1024; fi
-compile loader 0 "$rom" boot
+if [ "$builtin" = yes ]; then sh "$here/builtin/build.sh" boot; else compile loader 0 "$rom" boot; fi
 grep -v 'radio_' "$here/../../rv32imac/pins.cst" >pins.cst
 grep -E '"(sd_clk|sd_cmd|sd_dat0|sd_dat3|uart_rx)"' "$here/../../spectre32/pins.cst" >>pins.cst
 extra=
@@ -68,7 +73,13 @@ if [ "$profile" = hdmi ] || [ "$profile" = wide ] || [ "$profile" = pipe ]; then
         cp "$here/video/wide_scanout.v" .
         extra="read_verilog -sv -DWIDE output.v wide_scanout.v;"
         if [ "$profile" = pipe ]; then extra="read_verilog -sv -DWIDE -DPIPE output.v wide_scanout.v;"; fi
-        checks="$checks; select -assert-count 43 t:MULT18X18"
+        multipliers=43
+        if [ "$builtin" = yes ]; then
+            cp "$here/triangle_stream.v" .
+            extra="read_verilog -sv -DWIDE -DPIPE output.v wide_scanout.v triangle_stream.v;"
+            multipliers=45
+        fi
+        checks="$checks; select -assert-count $multipliers t:MULT18X18"
     elif [ "${1:-}" = sim ]; then
         for test in encode_tb video_tb; do
             iverilog -g2012 -s "$test" -o "$test" output.v scanout.v "$here/video/video_tb.v"
@@ -80,6 +91,12 @@ fi
 fpr run "$here/$entry.fpr" >board.il
 if [ "${1:-}" = sim ]; then
     if [ "$profile" = wide ] || [ "$profile" = pipe ]; then
+        if [ "$builtin" = yes ]; then
+            fpr run "$core" >cpu.il
+            sh "$here/builtin/build.sh" scene
+            sh "$here/builtin/sim.sh"
+            exit
+        fi
         yosys -q -p 'read_rtlil board.il; hierarchy -top setup; write_verilog -noattr setup.v'
         iverilog -g2012 -s setup_tb -o dot setup.v "$here/video/setup_tb.v"
         vvp dot

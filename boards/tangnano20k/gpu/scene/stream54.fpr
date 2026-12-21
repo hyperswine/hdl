@@ -1,0 +1,2 @@
+Fast = use "fast".
+main = Fast.emitEngine True False (fn _ -> "") True True True.

@@ -719,3 +719,7 @@ remains 417, so `--pipe72` sets 86,331 baud after programming. With
 and a quiet UART check. On failure the client still loads `quiet.fs`.
 Use `python3 "$src/client.py" --pipe72 "$serial" cache=1` to return to
 view 1 on a running monitor with prepared views.
+
+## Streaming geometry at 54/54 MHz
+
+See the [stream54 build, Bare-metal Builtin firmware and checks](builtin/README.md) for fresh-frame rendering with the multicycle core.

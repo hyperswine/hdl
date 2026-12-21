@@ -18,7 +18,12 @@ circuit scale = controller scale False.
 controller scale video = controllerFor scale video False.
 # The 54 MHz pipeline reserves one open row per 20-word aligned
 # descriptor or 32-word tile row. Only change owners after precharge.
-controllerFor scale video piped =
+controllerFor = geometryController False.
+# stream54 adds a vertex reader to the single-word port and a descriptor
+# writer to the 32-word port. Latch the chosen owner only on acceptance.
+# Competing requesters hold their requests and addresses through their
+# own completion. Scanout and descriptor fetch retain their priorities.
+geometryController geo scale video piped =
   countWidth = 12 + scale;
   ageWidth = 8 + scale;
   state = H.register "state" 3 powerUp;
@@ -34,7 +39,10 @@ controllerFor scale video piped =
   write = H.register "write_request" 1 0;
   payload = H.register "payload" 32 0;
   result = H.register "read_result" 32 0;
-  addr = H.input32 "bus_addr";
+  vertex = if geo then H.inputBool "vertex_req" else c 1 0;
+  own = H.register "vertex_owner" 1 0;
+  addr = if geo then mux vertex (H.input32 "vertex_addr") (H.input32 "bus_addr") else H.input32 "bus_addr";
+  demand = if geo then S.either vertex (H.inputBool "ram_req") else H.inputBool "ram_req";
   phase = is state.current;
   tick = is count.current;
   at = fn st n -> both (phase st) (tick n);
@@ -50,12 +58,19 @@ controllerFor scale video piped =
   tileAddr = H.inputBits "tile_addr" 14;
   load = both ready cmdReq;
   ordinary = both ready (S.inv cmdReq);
-  save = both (both ordinary (S.inv (H.inputBool "ram_req"))) (H.inputBool "tile_req");
+  bin = if geo then H.inputBool "bin_req" else c 1 0;
+  binSlot = H.inputBits "bin_slot" 16;
+  binOwner = H.register "bin_owner" 1 0;
+  save = both (both ordinary (S.inv demand)) (if geo then S.either bin (H.inputBool "tile_req") else H.inputBool "tile_req");
+  rowWrite = if geo then mux bin (H.slice 13 3 binSlot) (H.slice 13 3 tileAddr) else H.slice 13 3 tileAddr;
+  bankWrite = if geo then mux bin (H.slice 15 14 binSlot) (c 2 3) else c 2 3;
+  slotWrite = if geo then mux binOwner.current (H.trunc 3 binSlot) (H.trunc 3 tileAddr) else H.trunc 3 tileAddr;
+  writeData = if geo then mux binOwner.current (H.input32 "bin_word") (H.input32 "tile_word") else H.input32 "tile_word";
   stream = phase 7;
   store = H.register "tile_write" 1 0;
   streaming = both stream store.current;
   loading = both stream (S.inv store.current);
-  accept = if piped then both ordinary (H.inputBool "ram_req") else if video then both available (both (S.inv line) (H.inputBool "ram_req"))
+  accept = if piped then both ordinary demand else if video then both available (both (S.inv line) (H.inputBool "ram_req"))
            else both (phase idle) (both (S.inv due) (H.inputBool "ram_req"));
   page = if video then phase 6 else c 1 0;
   col = H.sub count.current (c countWidth 1);
@@ -67,7 +82,7 @@ controllerFor scale video piped =
   pop = both loading (H.ult col (c countWidth 20));
   beat = both loading (H.ult sample (c countWidth 20));
   tileDone = both streaming (tick 36);
-  tileCol = S.pack [is col 31,c 2 0,H.trunc 3 tileAddr,H.trunc 5 col];
+  tileCol = S.pack [is col 31,c 2 0,slotWrite,H.trunc 5 col];
   cmdCol = S.pack [is col 19,c 2 0,H.trunc 3 cmdAddr,H.trunc 5 col];
   cas = at access (scale - 1);
   writing = both cas write.current;
@@ -88,27 +103,28 @@ controllerFor scale video piped =
     [(writing,c 3 4),(reading,c 3 5)]) (c 3 7);
   newAddress = S.choose ([(precharge,c 11 1024),(setMode,c 11 32)] +
     (if video then [(fetch,row),(issue,pageAddr)] else Nil)
-    + (if piped then [(load,H.slice 13 3 cmdAddr),(save,H.slice 13 3 tileAddr),(push,tileCol),(pop,cmdCol)] else Nil)
+    + (if piped then [(load,H.slice 13 3 cmdAddr),(save,rowWrite),(push,tileCol),(pop,cmdCol)] else Nil)
     + [(accept,H.slice 20 10 addr),(cas,H.concat (c 3 4) column.current)]) address.current;
   tileData = H.register "tile_data" 32 0;
-  H.elaborateSeq ((if piped then [store.bindNextEn (S.either save load) save,
-      tileData.bindNext (H.input32 "tile_word")] else Nil) + [
+  H.elaborateSeq ((if geo then [own.bindNextEn accept vertex,binOwner.bindNextEn save bin] else Nil) + (if piped then [store.bindNextEn (S.either save load) save,
+      tileData.bindNext writeData] else Nil) + [
     state.bindNext nextState,
     count.bindNext (mux (H.eq state.current nextState) (H.add count.current (c countWidth 1)) (c countWidth 0)),
     age.bindNext (mux refresh (c ageWidth 0) (mux due age.current (H.add age.current (c ageWidth 1)))),
     command.bindNext cmd,address.bindNext newAddress,
     bank.bindNext (S.choose ((if video then [(fetch,c 2 3)] else Nil)
-      + (if piped then [(save,c 2 3),(load,H.slice 15 14 cmdAddr)] else Nil) + [(accept,H.slice 22 21 addr)]) bank.current),
+      + (if piped then [(save,bankWrite),(load,H.slice 15 14 cmdAddr)] else Nil) + [(accept,H.slice 22 21 addr)]) bank.current),
     column.bindNext (mux accept (H.slice 9 2 addr) column.current),
-    write.bindNext (mux accept (H.inputBool "bus_write") write.current),
+    write.bindNext (mux accept (if geo then both (S.inv vertex) (H.inputBool "bus_write") else H.inputBool "bus_write") write.current),
     payload.bindNext (mux accept (H.input32 "bus_wdata") payload.current),
     savedMask.bindNext (mux accept (H.inputBits "bus_mask" 4) savedMask.current),
     mask.bindNext (mux writing (H.bitNot savedMask.current) (c 4 0)),drive.bindNext driveNow,
     result.bindNext (mux capture (H.input32 "dq_in") result.current)])
-    ((if piped then [("cmd_valid",beat),("cmd_index",H.trunc 5 sample),
-       ("tile_col",H.trunc 5 count.current),("tile_done",tileDone)] else Nil)
+    ((if geo then [("vertex_done",both (phase complete) own.current),("bin_done",both tileDone binOwner.current)] else Nil)
+     + (if piped then [("cmd_valid",beat),("cmd_index",H.trunc 5 sample),
+       ("tile_col",H.trunc 5 count.current),("tile_done",if geo then both tileDone (S.inv binOwner.current) else tileDone)] else Nil)
      + (if video then [("line_ack",fetch),("line_valid",strobe),("line_col",H.trunc 8 sample)] else Nil)
-     + [("ram_done",phase complete),("ram_data",result.current),("dq_drive",drive.current),
+     + [("ram_done",if geo then both (phase complete) (S.inv own.current) else phase complete),("ram_data",result.current),("dq_drive",drive.current),
      ("dq_out",if piped then mux streaming tileData.current payload.current else payload.current),("O_sdram_dqm",mask.current),("O_sdram_addr",address.current),
      ("O_sdram_ba",bank.current),("O_sdram_ras_n",H.bit 2 command.current),
      ("O_sdram_cas_n",H.bit 1 command.current),("O_sdram_wen_n",H.bit 0 command.current)]).
