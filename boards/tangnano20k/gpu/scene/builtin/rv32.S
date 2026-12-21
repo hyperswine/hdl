@@ -192,3 +192,16 @@ fpr_prim_fn__x24mem_x2ewrite8at:
     add a0, a0, a1
     mv a1, a2
     j fpr_g_Mem_x2ewrite8_call2
+.globl fpr_prim_fn__x24mem_x2eread32at
+fpr_prim_fn__x24mem_x2eread32at:
+    srai a1, a1, 1
+    add a0, a0, a1
+    lw a0, 0(a0)
+    ret
+.globl fpr_prim_fn__x24mem_x2ewrite32at
+fpr_prim_fn__x24mem_x2ewrite32at:
+    srai a1, a1, 1
+    add a0, a0, a1
+    sw a2, 0(a0)
+    li a0, 2
+    ret

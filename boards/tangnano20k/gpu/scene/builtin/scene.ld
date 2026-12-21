@@ -5,7 +5,9 @@ SECTIONS {
   . = 0x80040000;
   .text : { KEEP(*(.text.entry)) *(.text .rodata .rodata.* .srodata*) }
   _load = ALIGN(., 4);
-  .hot 0x20000800 : AT(_load) {
+  /* 0x20000000..0x20000c00 is the monitor's scratch: tables below 0x800,
+   * tile records and frame constants above. */
+  .hot 0x20000c00 : AT(_load) {
     _begin = .;
     *(.hot .text.*)
     . = ALIGN(4);

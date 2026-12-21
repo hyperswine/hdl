@@ -257,8 +257,10 @@ waitSetup : unsafe Unit -> Bool .
 waitSetup u =
   s = Mem.read8 (engine 0);
   if s == 1 then waitSetup Unit else s == 0.
-drain : unsafe Addr -> Unit .
-drain p = if I32.and (Mem.read32 p) (I32.truncN 1) == I32.truncN 0 then Unit else drain p.
+# Poll a busy bit. The caller passes the address and both constants so
+# one poll is a read, a mask and a compare.
+settle : unsafe Addr -> I32 -> I32 -> Unit .
+settle p one zero = if I32.and (Mem.read32 p) one == zero then Unit else settle p one zero.
 # The CPU owns the bin layout. Only read the live 9-bit count from
 # hardware. Build deterministic byte offsets once per boot in scratch.
 directory tile = local (256 + tile * 4).
@@ -268,25 +270,98 @@ initBins n offset =
   tile = 80 - n;
   _ = put (directory tile) offset;
   initBins (n - 1) (offset + (if tile >= 24 and tile < 40 then 49152 else 32768)).
+bin tile bank = engine (1024 + bank * 512 + tile * 4).
+empty tile bank = I32.and (Mem.read32 (bin tile bank)) (I32.truncN 511) == I32.truncN 0.
 draw tile bank buf =
-  item = Mem.read32 (engine (1024 + bank * 512 + tile * 4));
+  item = Mem.read32 (bin tile bank);
   address = Mem.read32 (directory tile) + I32.truncN (bank * 2883584);
   _ = Mem.write32 (gpu 4) address;
   Mem.write32 (gpu 0) (I32.or (I32.and item (I32.truncN 511)) (I32.truncN (buf * 65536))).
-tiles : unsafe Int -> Int -> Int -> Int -> Int -> Int -> Unit .
-tiles tile col row buf bank dest =
-  if tile >= 80 then drain (video 0) else
-  _ = drain (gpu 0);
-  _ = drain (video 0);
-  _ = put (video 4) (buf * 16384 + dest * 8192 + row + col);
-  _ = if tile == 79 then Unit else draw (tile + 1) bank (1 - buf);
-  if col == 7 then tiles (tile + 1) 0 (row + 480) (1 - buf) bank dest else
-    tiles (tile + 1) (col + 1) row (1 - buf) bank dest.
+# A tile without commands rasterizes to plain background. Remember, per
+# scanout page, which tiles already hold that, and leave them alone:
+# no clear and no transfer. Unknown after boot, so the first two frames
+# write every tile.
+#
+# Checked Int arithmetic is the expensive part of this monitor, so the
+# tile loop does none. Each tile has a 12-byte record: its bin address
+# in directory 0, its row and column in the form the transfer register
+# takes, then one flag byte per scanout page. The loop steps a pointer.
+record tile = local (2048 + tile * 12).
+initTiles : (n : Int | measure n) -> Unit .
+initTiles n =
+  if n <= 0 then Unit else
+  tile = n - 1;
+  row = tile / 8;
+  r = record tile;
+  _ = Mem.write32 r (Mem.read32 (directory tile));
+  _ = put (Addr.add r 4) (row * 480 + (tile - row * 8));
+  _ = Mem.write8 (Addr.add r 8) 0;
+  _ = Mem.write8 (Addr.add r 9) 0;
+  initTiles (n - 1).
+# What depends on the tile buffer, set once per frame: the buffer bit of
+# a draw command, the buffer and page bits of a transfer, and the offset
+# of this frame's directory.
+side buf = local (3008 + buf * 12).
+aim buf bank dest =
+  s = side buf;
+  _ = put s (buf * 65536);
+  _ = put (Addr.add s 4) (buf * 16384 + dest * 8192);
+  put (Addr.add s 8) (bank * 2883584).
+# The first tile at or after `tile` that needs work, or 80.
+seek : unsafe Int -> Addr -> Addr -> Int -> Int .
+seek tile rec cnt where =
+  if tile >= 80 then 80 else
+  if Mem.read8 (Addr.add rec where) == 1 and I32.and (Mem.read32 cnt) (I32.truncN 511) == I32.truncN 0
+  then seek (tile + 1) (Addr.add rec 12) (Addr.add cnt 4) where else tile.
+finish : unsafe I32 -> Unit .
+finish place =
+  copy = video 0;
+  one = I32.truncN 1; zero = I32.truncN 0;
+  _ = settle (gpu 0) one zero;
+  _ = settle copy one zero;
+  _ = Mem.write32 (Addr.add copy 4) place;
+  settle copy one zero.
+# One tile is rasterizing and `place` is its transfer word. The
+# rasterizer and the transfer are the only things worth waiting for, so
+# `tile`, `rec` and `cnt` walk ahead to the next tile that needs work
+# and every register value is ready before this one finishes. Then three
+# writes start the next tile and the transfer of this one. `this` is the
+# side the next tile draws into.
+tiles : unsafe Int -> Addr -> Addr -> I32 -> Addr -> Addr -> Int -> Unit .
+tiles tile rec cnt place this that where =
+  if tile >= 80 then finish place else
+  count = I32.and (Mem.read32 cnt) (I32.truncN 511);
+  flag = Addr.add rec where;
+  none = count == I32.truncN 0;
+  if none and Mem.read8 flag == 1 then
+    tiles (tile + 1) (Addr.add rec 12) (Addr.add cnt 4) place this that where
+  else
+  _ = Mem.write8 flag (if none then 1 else 0);
+  address = Mem.read32 rec + Mem.read32 (Addr.add this 8);
+  command = I32.or count (Mem.read32 this);
+  after = Mem.read32 (Addr.add rec 4) + Mem.read32 (Addr.add this 4);
+  raster = gpu 0; copy = video 0;
+  list = Addr.add raster 4; target = Addr.add copy 4;
+  one = I32.truncN 1; zero = I32.truncN 0;
+  _ = settle raster one zero;
+  _ = settle copy one zero;
+  _ = Mem.write32 list address;
+  _ = Mem.write32 raster command;
+  _ = Mem.write32 target place;
+  tiles (tile + 1) (Addr.add rec 12) (Addr.add cnt 4) after that this where.
 frame : unsafe Int -> Int -> Int -> Unit .
 frame bank dest next =
-  _ = draw 0 bank 0;
+  where = 8 + dest;
+  _ = aim 0 bank dest;
+  _ = aim 1 bank dest;
+  first = seek 0 (record 0) (bin 0 bank) where;
+  if first >= 80 then (if next < 0 then Unit else camera next (1 - bank)) else
+  rec = record first;
+  _ = Mem.write8 (Addr.add rec where) (if empty first bank then 1 else 0);
+  _ = draw first bank 0;
   _ = if next < 0 then Unit else camera next (1 - bank);
-  tiles 0 0 0 0 bank dest.
+  place = Mem.read32 (Addr.add rec 4) + Mem.read32 (Addr.add (side 0) 4);
+  tiles (first + 1) (Addr.add rec 12) (bin (first + 1) bank) place (side 1) (side 0) where.
 page u = byte (I32.and (I32.shrU (Mem.read32 (video 0)) 3) (I32.truncN 1)).
 waitPage : (n : Int | measure n) -> Int -> Int -> Bool .
 waitPage n dest mask =
@@ -453,4 +528,4 @@ monitor u =
   else if c == 68 then dump Unit
   else fail 255;
   monitor Unit.
-main = _ = turns 33 16384 0; _ = initBins 80 524288; _ = put (local 8) 0; _ = initTable 256; _ = ready Unit; monitor Unit.
+main = _ = turns 33 16384 0; _ = initBins 80 524288; _ = initTiles 80; _ = put (local 8) 0; _ = initTable 256; _ = ready Unit; monitor Unit.
