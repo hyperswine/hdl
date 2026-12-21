@@ -17,19 +17,35 @@ case "${1:-build}" in
         nextpnr-himbaechel --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt cst=quiet.cst --freq 27 --json quiet.json --write quiet-routed.json >quiet.log 2>&1
         gowin_pack -d GW2A-18C -o quiet.fs quiet-routed.json
         exit ;;
+    sd)
+        # Use the QOS-built, read-only ROM in a separate output directory.
+        rom=${SPECTRE_SD_ROM:?Set SPECTRE_SD_ROM to the absolute path of rom.bin}
+        test -s "$rom" && test "$(wc -c <"$rom")" -le 4096 || exit 1
+        mkdir -p "$out/sd"
+        cd "$out/sd"
+        cp "$rom" boot.bin ;;
+    qos) mkdir -p qos; cd qos ;;
     build|sim) ;;
-    *) echo "Usage: $0 [build|app|sim|quiet]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [build|app|sim|sd|qos|quiet]" >&2; exit 2 ;;
 esac
-sh "$here/firmware/build.sh" boot
+if [ "${1:-}" != sd ]; then sh "$here/firmware/build.sh" boot; fi
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$tools" python3 -c 'from verify import palette; print("\n".join(c.hex() for c in palette()))' >palette.hex
-cp "$here/gpu/output.v" "$here/gpu/wide_scanout.v" "$here/gpu/triangle_stream.v" .
+cp "$here/gpu/output.v" "$here/gpu/wide_scanout.v" .
+cp "$here/gpu/scene_mul.v" .
+dsp=45
+if [ "${1:-}" = qos ]; then
+    cp "$here/gpu/qos_stream.v" triangle_stream.v
+    dsp=13
+else
+    cp "$here/gpu/triangle_stream.v" .
+fi
 "${FPR:-fpr}" run "$here/system.fpr" >board.il
 "${FPR:-fpr}" run "$here/core.fpr" >cpu.il
 if [ "${1:-}" = sim ]; then
     sh "$here/firmware/build.sh" scene
     exec sh "$root/tests/spectre-mpu/sim.sh"
 fi
-yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv output.v wide_scanout.v triangle_stream.v; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count 45 t:MULT18X18' >/dev/null
+yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv scene_mul.v output.v wide_scanout.v triangle_stream.v; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count '"$dsp"' t:MULT18X18' >/dev/null
 if grep -Eq "implicitly declared|used but has no driver" synth.log; then echo "Unconnected net in synth.log" >&2; exit 1; fi
 nextpnr-himbaechel --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3 \
     --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt "cst=$here/pins.cst" \

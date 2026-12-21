@@ -15,7 +15,7 @@ for word, in struct.iter_unpack("<I", data.ljust(4096, b"\0")):
     print(f"{word:08x}")
 PY
 yosys -q -p 'read_rtlil cpu.il board.il; delete system/c:phy; hierarchy -top system; write_verilog -noattr mpu.v'
-iverilog -g2012 -s mpu_tb -o mpu_test mpu.v triangle_stream.v wide_scanout.v \
+iverilog -g2012 -s mpu_tb -o mpu_test mpu.v scene_mul.v triangle_stream.v wide_scanout.v \
     "$here/mult18x18.v" "$here/mpu_tb.v"
 vvp mpu_test
 
@@ -30,7 +30,7 @@ vvp arbiter
 python3 "$tools/castle.py"
 cc -O2 -Wall -Werror "$here/golden.c" -o golden
 ./golden
-iverilog -g2012 -s stream_tb -o stream "$here/mult18x18.v" triangle_stream.v "$here/stream_tb.v"
+iverilog -g2012 -s stream_tb -o stream "$here/mult18x18.v" scene_mul.v triangle_stream.v "$here/stream_tb.v"
 vvp stream
 
 # Full frames take millions of clocks. Verilator runs them in seconds.
@@ -38,7 +38,7 @@ if command -v verilator >/dev/null; then
     yosys -q -p 'read_rtlil board.il; delete system/c:cpu system/c:vertex system/c:bus system/c:phy; hierarchy -top system; write_verilog -noattr gpu.v'
     python3 -c 'from pathlib import Path; print("\n".join(f"{x:02x}" for x in Path("castle.pack").read_bytes()[512:8704]))' >atlas.hex
     verilator --binary --timing -j 2 -Wno-PINMISSING -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
-        --top-module frame_tb gpu.v triangle_stream.v wide_scanout.v \
+        --top-module frame_tb gpu.v scene_mul.v triangle_stream.v wide_scanout.v \
         "$here/mult18x18.v" "$here/frame_tb.v"
     ./obj_dir/Vframe_tb
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$tools" python3 - <<'PY'

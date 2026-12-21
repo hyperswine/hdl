@@ -2,3 +2,16 @@
 raster = 268451840.    # 0x10004000
 scanout = 268455936.   # 0x10005000
 geometry = 268460032.  # 0x10006000
+
+# Spectre-MPU address decode. The generated header for SD boot and QOS
+# shares these values with the fabric. Device addresses are byte addresses.
+exitPort = 1048576.
+clint = 33554432.
+plic = 201326592.
+uart = 268435456.
+spi = 268439552.
+scratch = 536870912.
+scratchBits = 14.
+sdram = 2147483648.
+systemBytes = 7340032.
+scanBase = sdram + systemBytes.

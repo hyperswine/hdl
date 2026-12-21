@@ -21,6 +21,8 @@ control =
   running = H.inputBool "scanning";
   owns = inv (is left.current 0);
   busy = either owns (either full.current running);
+  active = H.register "active_cycles" 32 0;
+  waiting = H.register "fetch_wait" 32 0;
   idleWrite = fn offset -> both (inv busy) (io.write offset);
   start = idleWrite 0;
   next = both full.current (inv running);
@@ -46,6 +48,8 @@ control =
   H.elaborateSeq ([
     beat.bindNext (H.inputBool "cmd_valid"),word.bindNext (H.input32 "dq_in"),
     slot.bindNext (H.inputBits "cmd_index" 5),
+    active.bindNextEn busy (Gpu.inc active.current),
+    waiting.bindNextEn (both owns (both (inv full.current) (inv valid))) (Gpu.inc waiting.current),
     ticks.bindNext (Gpu.inc ticks.current),
     point.bindNextEn (idleWrite 8) (H.trunc 14 io.data),
     address.bindNextEn (either (idleWrite 4) last) (H.mux last (Gpu.inc address.current) (H.slice 22 7 io.data)),
@@ -54,7 +58,7 @@ control =
     left.bindNextEn (either start last) (H.mux start (H.trunc 13 io.data) (H.sub left.current (c 13 1))),
     full.bindNext (either last (both full.current (inv next)))]
     + List.map (fn pair -> case pair of (r,_) -> r) regs)
-    (io.answer ([(0,busy),(8,read),(16,ticks.current)] + List.map vector [0,1,2]) [0,4,8,12]
+    (io.answer ([(0,busy),(8,read),(16,ticks.current),(32,active.current),(36,waiting.current)] + List.map vector [0,1,2]) [0,4,8,12]
      + [("cmd_req",both owns (inv full.current)),("cmd_addr",address.current),
         ("paint",H.bit 0 options.current),("identify",H.bit 1 options.current),("owner",tag.current),
         ("clear",start),("take",next),("point",point.current),

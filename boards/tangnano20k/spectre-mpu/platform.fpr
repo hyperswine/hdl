@@ -9,15 +9,15 @@ Fabric = use "../spectre32/fabric".
 Supervisor = use "../spectre32/supervisor".
 Plic = use "../spectre32/plic".
 
-regions = [("exit",1048576,12),("clint",33554432,16),("irqctrl",201326592,22),
-  ("uart",268435456,12),("spi",268439552,12),
+regions = [("exit",Map.exitPort,12),("clint",Map.clint,16),("irqctrl",Map.plic,22),
+  ("uart",Map.uart,12),("spi",Map.spi,12),
   ("pins",Map.raster,12),("sound",Map.scanout,12),("plic",Map.geometry,12)].
 blocks = Fabric.blocks + [("irqctrl",["irqctrl"])].
-scratch = ("fast",536870912,14).
+scratch = ("fast",Map.scratch,Map.scratchBits).
 # Only private memory supports LR/SC and read-modify-write. The GPU writes
 # descriptors and tiles above the first 512 KiB of SDRAM.
 deny addr = H.andGate (H.inputBool "bus_atomic") (H.notGate
-  (H.orGate (Fabric.decodes scratch addr) (Fabric.decodes ("private",2147483648,19) addr))).
+  (H.orGate (Fabric.decodes scratch addr) (Fabric.decodes ("private",Map.sdram,19) addr))).
 fabric = Fabric.mapped True ("boot",0,12) scratch regions blocks deny.
 devices = [("sp_supervisor","supervisor",Supervisor.circuit),("sp_plic","irqctrl",Plic.circuit)].
 wires = [("cpu_rst",1),("bus_atomic",1)] + Core.interruptInputs.
