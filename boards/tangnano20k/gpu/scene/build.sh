@@ -21,12 +21,24 @@ mkdir -p "$out"
 cd "$out"
 cross=${CROSS:-riscv64-unknown-elf-}
 compile() {
+    elf=${5:-$1}.elf
     "${cross}gcc" $flags -march=rv32im -mabi=ilp32 -Os -Wall -Wextra -Werror -ffreestanding -nostdlib -msmall-data-limit=0 \
-       -Wl,--defsym=ORIGIN_ADDR="$2",--defsym=LIMIT="$3" -T "$here/link.ld" "$here/start.S" "$here/$1.c" -lgcc -o "$1.elf"
-    "${cross}objcopy" -O binary -j .text "$1.elf" "$4.bin"
+       -Wl,--defsym=ORIGIN_ADDR="$2",--defsym=LIMIT="$3" -T "$here/link.ld" "$here/start.S" "$here/$1.c" -lgcc -o "$elf"
+    "${cross}objcopy" -O binary -j .text "$elf" "$4.bin"
     wc -c "$4.bin"
 }
 case "${1:-build}" in
+    repack72)
+        if [ "$split" != yes ] || [ ! -s routed.json ]; then
+            echo "Build pipe96 before running repack72 pipe96" >&2
+            exit 2
+        fi
+        # Keep the same placement, routing, video PLL and UART divider.
+        flags="$flags -DPIPE72"
+        compile scene 0x20000000 12288 scene72 scene72
+        python3 "$here/pipe72.py"
+        gowin_pack -d GW2A-18C -o scene72.fs routed72.json
+        exit ;;
     quiet)
         grep '"led\[' "$here/../../../../constraints/tangnano20k.cst" >quiet.cst
         grep '"uart_tx"' "$here/../../rv32imac/pins.cst" >>quiet.cst
@@ -37,7 +49,7 @@ case "${1:-build}" in
         exit ;;
     app) compile scene 0x20000000 12288 scene; exit ;;
     build|sim) ;;
-    *) echo "Usage: $0 [build|app|sim|quiet] [base|fast|hdmi|wide|pipe|pipe96]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [build|app|sim|quiet|repack72] [base|fast|hdmi|wide|pipe|pipe96]" >&2; exit 2 ;;
 esac
 rom=8192
 if [ "$profile" = hdmi ] || [ "$profile" = wide ] || [ "$profile" = pipe ]; then rom=1024; fi

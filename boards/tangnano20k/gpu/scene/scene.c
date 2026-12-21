@@ -2,7 +2,9 @@
 #include "console.h"
 #define GPU ((volatile uint32_t *)0x10002000u)
 #define TICKS GPU[4]
-#ifdef SPLIT
+#ifdef PIPE72
+#define DEVICE_MHZ 36
+#elif defined(SPLIT)
 #define DEVICE_MHZ 48
 #else
 #define DEVICE_MHZ 54

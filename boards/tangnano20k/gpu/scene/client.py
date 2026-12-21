@@ -4,6 +4,7 @@ import os
 import select
 import struct
 import subprocess
+import sys
 import termios
 import time
 import zlib
@@ -23,7 +24,8 @@ def checked_pack(path):
 
 class Link:
 
-    def __init__(self, serial):
+    def __init__(self, serial, pipe72=False):
+        self.pipe72 = pipe72
         if not serial.isdigit(): raise ValueError('expected numeric FTDI serial')
         self.fd = os.open('/dev/cu.usbserial-' + serial + '1',
                           os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -107,13 +109,13 @@ class Link:
         if op == 'boot':
             self.send(b'Q')
             self.expect(b'SCENE ROM')
-            code = Path('scene.bin').read_bytes()
+            code = Path('scene72.bin' if self.pipe72 else 'scene.bin').read_bytes()
             self.send(f'U{len(code):08x}{zlib.crc32(code):08x}'.encode() + code.hex().encode())
             self.expect(b'STL READY')
         elif op == 'clock':
             self.send(b'K')
             cpu, ticks, mhz = self.expect(b'CLOCK')
-            if not ticks or abs(cpu - 2*ticks) > 100:
+            if mhz != (36 if self.pipe72 else 48) or not ticks or abs(cpu - 2*ticks) > 100:
                 raise ValueError('unexpected CPU/device clock ratio')
             print(f'CPU/device {cpu/ticks:.6f}, CPU {cpu*mhz/ticks:.3f} MHz assuming {mhz} MHz devices')
         elif op == 'probe':
@@ -243,8 +245,17 @@ if __name__ == '__main__':
     parser.add_argument('serial')
     parser.add_argument('ops', nargs='+', help='boot clock probe write=CID load 0..7 bench play wide=N scalar=N repeat dump pipe=N cpu=N train=N cache=N again serial flips')
     parser.add_argument('--sram', action='store_true',
-                        help='load scene.fs with the port open, then silence the board with quiet.fs')
+                        help='load the FPGA image with the port open, then default to quiet.fs')
+    parser.add_argument('--pipe72', action='store_true',
+                        help='use the 72/36 MHz repack and its macOS UART rate')
+    parser.add_argument('--keep-display', action='store_true',
+                        help='keep a successful HDMI frame on screen after --sram')
     args = parser.parse_args()
+    if args.pipe72 and sys.platform != 'darwin':
+        parser.error('--pipe72 requires macOS IOSSIOSPEED')
+    if args.keep_display and not args.sram:
+        parser.error('--keep-display requires --sram')
+    image = 'scene72.fs' if args.pipe72 else 'scene.fs'
     if not args.serial.isdigit():
         parser.error('expected numeric FTDI serial')
 
@@ -253,19 +264,32 @@ if __name__ == '__main__':
                         args.serial, '-m', path], check=True)
 
     if args.sram:
-        if not (Path('quiet.fs').is_file() and Path('scene.fs').is_file()):
+        if not (Path('quiet.fs').is_file() and Path(image).is_file()):
             parser.error('build quiet and scene images first')
         load_sram('quiet.fs')
-    link = Link(args.serial)
+    link = Link(args.serial, args.pipe72)
+    keep = False
     try:
         if args.sram:
-            load_sram('scene.fs')
+            load_sram(image)
+        if args.pipe72:
+            # Loading over JTAG can reset the baud rate. Set it afterwards,
+            # without closing the port while the ROM is transmitting.
+            import fcntl
+            time.sleep(.15)
+            fcntl.ioctl(link.fd, 0x80045402, struct.pack('I', round(36e6 / 417)))  # IOSSIOSPEED
+            time.sleep(.12)
+            termios.tcflush(link.fd, termios.TCIFLUSH)
         for op in args.ops:
             link.run(op)
+        if args.keep_display and link.wide is not None:
+            if link.buf or select.select([link.fd], [], [], .5)[0]:
+                raise IOError('unexpected UART data after display command')
+            keep = True
     finally:
         try:
             # Stop the periodic ROM banner or an interrupted dump before close.
-            if args.sram:
+            if args.sram and not keep:
                 load_sram('quiet.fs')
         finally:
             os.close(link.fd)

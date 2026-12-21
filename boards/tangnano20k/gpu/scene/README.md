@@ -648,7 +648,7 @@ that sample). DSP setup took 124.53 ms plus 36.92 ms to render. A repeat
 with active scanout took 36.91 ms (27.10 renders/s). These observations
 cover one angle and the FPGA-side scan signature only. The eight-angle
 mean, full pixel comparison, synchronized flips and external HDMI display
-remain unverified for split clocks.
+were unverified in that first trial.
 
 The final `pipe96` profile adds the registered operands and execution
 results described above. With seed 3 its timing report estimated 113.61 MHz
@@ -657,5 +657,65 @@ domain. It used 9,801 LUT4s, 5,007 DFFs, 37 BSRAMs, 43 MULT18X18s and two
 PLLs. The router warned about dedicated routing to the SDRAM clock buffer.
 External memory setup and hold still require validation. The 96/48 image
 loaded into SRAM, but the USB-UART bridge was already silent, including
-with the 27 MHz control design. No physical FPS result is available for
-this profile. The earlier 72/36 result should not be attributed to it.
+with the 27 MHz control design. That attempt produced no physical FPS result. The earlier 72/36 result should not be attributed to it.
+
+#### Verified 72/36 MHz HDMI replay after reconnect
+
+On 2026-12-21 the [USB reconnect](../../USB-UART.md) restored serial
+communication. The 27 MHz greeter returned five greetings in five seconds.
+The following tests used the final registered multicycle CPU, one routed
+design and the original 79,872-byte castle pack (CRC e8db93f3). Only the
+system PLL feedback divider, host baud and firmware timer conversion
+changed between the clock trials. The video timing stayed at 1024×600
+with a 48.6 MHz pixel clock.
+
+| CPU / devices | Physical outcome after reconnect |
+| --- | --- |
+| 96 / 48 MHz | The ROM answered. The firmware upload timed out waiting for STL READY. |
+| 84 / 42 MHz | SDRAM probe and pack CRC passed. View 0 returned 1,239 faces instead of 1,187 and failed verification. |
+| 72 / 36 MHz | The measured cycle ratio was 2.000007. All eight scan signatures matched and the board owner confirmed the castle was visible on the HDMI display. |
+
+The display briefly woke up during the unsuccessful loads. The transmitter
+starts before firmware renders a frame. The visible castle, matching scan
+signatures and pixel readback provide separate checks. View 1 returned
+614,400 matching palette indices over UART and scan signature 8dc049fb.
+These tests do not qualify the full SDRAM operating envelope.
+
+| Eight-view mean with active scanout | Setup | Render with transfers | Throughput before display sync |
+| --- | ---: | ---: | ---: |
+| Fresh, CPU dot products | 148.23 ms | 38.03 ms | 5.37 FPS |
+| Fresh, DSP dot products | 155.65 ms | 38.06 ms | 5.16 FPS |
+| Ordinary list replay | — | 38.01 ms | 26.31 FPS |
+| Compact replay including selection | 0.17 ms | 10.34 ms | 95.18 FPS |
+
+Each of three 64-flip runs took exactly 64 refreshes at **59.363 FPS**
+with no late lines or signature errors. Frame work averaged 10.44 ms.
+This requires eight prepared views. Visibility preparation alone added
+772.95 ms per view. For fresh geometry the earlier 54 MHz single-clock
+profile was faster at 7.20 FPS. The comparison also changes the CPU,
+prefetch, bridge and memory speed.
+
+To reproduce on macOS, run the `pipe96` build, quiet image and castle
+generation steps above. From the repository root with the same card, run
+
+```sh
+src="$PWD/boards/tangnano20k/gpu/scene"
+sh "$src/build.sh" repack72 pipe96
+cd build/gpu-scene-pipe96
+serial=2025030317
+openFPGALoader -b tangnano20k --ftdi-serial "$serial" --detect
+set -- boot clock probe load cpu=0
+for n in 0 1 2 3 4 5 6 7; do
+    set -- "$@" "cpu=$n" "pipe=$n" again "train=$n" "cache=$n"
+done
+python3 "$src/client.py" --pipe72 --sram --keep-display "$serial" "$@" flips flips flips cache=1 dump
+```
+
+The repack keeps `scene.fs` and `scene.bin` intact. It produces
+`scene72.fs` and `scene72.bin` from the same route and the 36 MHz timer
+setting. Both matched the tested files byte for byte. The UART divider
+remains 417, so `--pipe72` sets 86,331 baud after programming. With
+`--keep-display`, the last frame stays on HDMI after successful completion
+and a quiet UART check. On failure the client still loads `quiet.fs`.
+Use `python3 "$src/client.py" --pipe72 "$serial" cache=1` to return to
+view 1 on a running monitor with prepared views.
