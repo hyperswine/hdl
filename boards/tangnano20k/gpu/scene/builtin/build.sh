@@ -14,7 +14,7 @@ input="$1.s"
 if [ "$1" = scene ]; then
     # Assign sections only. Keep the compiler's actual RV32 instructions.
     awk '/^# fn / {
-        if ($3 ~ /^(camera|sine|frame|tiles|draw|drain|waitSetup|waitPage|gpu|engine|video|put|ticks|checksum|table|byte|words|waitSpi|spiReg|local|ram|tx|rx|uart|runLength|pixels)$/)
+        if ($3 ~ /^(camera|sine|frame|tiles|draw|drain|waitSetup|waitPage|gpu|engine|video|put|ticks|checksum|table|byte|words|waitSpi|spiReg|local|ram|tx|rx|receive|uart|runLength|pixels)$/)
             print ".section .hot,\"ax\""
         else print ".text"
     } {print}' scene.s >placed.s

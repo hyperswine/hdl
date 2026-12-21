@@ -185,18 +185,33 @@ atlas n =
   _ = put (gpu 12) c;
   atlas (n - 1).
 
-load : unsafe Unit -> Int .
-load u =
+# A requests the same pack over UART in 512-byte blocks. Issue a
+# ready byte per block so no input arrives while checking the header.
+receive : unsafe Int -> Addr -> Unit .
+receive n p =
+  if n <= 0 then Unit else
+  _ = Mem.write8 p (rx Unit);
+  receive (n - 1) (Addr.add p 1).
+blocks : unsafe Int -> Int -> Unit .
+blocks n i =
+  if i >= n then Unit else
+  _ = tx 62;
+  _ = receive 512 (ram (i * 512));
+  blocks n (i + 1).
+load : unsafe Bool -> Int .
+load serial =
   _ = put (local 8) 0;
   start = ticks Unit;
-  err = initialize Unit;
-  _ = release Unit;
+  err = if serial then 0 else initialize Unit;
+  _ = if serial then Unit else release Unit;
   if err != 0 then err else
-  if not (sector 0) then 7 else
+  first = if serial then (_ = blocks 1 0; True) else sector 0;
+  if not first then 7 else
   n = size Unit;
   if Mem.read32 (ram 0) != I32.truncN 827085907 or Mem.read8 (ram 7) != 0 then 8 else
   if n < 8704 or n > 262144 or n / 512 * 512 != n then 9 else
-  if not (sectors (n / 512) 1) then 10 else
+  rest = if serial then (_ = blocks (n / 512) 1; True) else sectors (n / 512) 1;
+  if not rest then 10 else
   read = ticks Unit;
   crc = checksum (n - 12) (ram 12) (I32.truncN -1);
   if crc != Mem.read32 (ram 8) then 11 else
@@ -347,8 +362,11 @@ ready u =
 monitor : unsafe Unit -> Unit .
 monitor u =
   c = rx Unit;
-  _ = if c == 76 then
-    err = load Unit;
+  _ = if c == 76 or c == 65 then
+    # UART control bit 2 delivers binary 0x03 as data instead of reset.
+    _ = if c == 65 then put (uart 12) 4 else Unit;
+    err = load (c == 65);
+    _ = if c == 65 then put (uart 12) 0 else Unit;
     if err == 0 then Unit else fail err
   else if Mem.read16 (local 8) == 0 then fail 18
   else if c == 78 then show (rx Unit - 48)

@@ -723,3 +723,5 @@ view 1 on a running monitor with prepared views.
 ## Streaming geometry at 54/54 MHz
 
 See the [stream54 build, Bare-metal Builtin firmware and checks](builtin/README.md) for fresh-frame rendering with the multicycle core.
+
+[Generate and run the forest, village and mountain](builtin/README.md#forest-village-and-mountain) over UART without changing the SD card.

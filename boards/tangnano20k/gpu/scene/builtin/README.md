@@ -1,4 +1,4 @@
-# Tang Nano 20K streaming castle at 54 MHz
+# Tang Nano 20K streaming scenes at 54 MHz
 
 The `stream54` profile targets fresh 1024×600 frames. It keeps `pipe` and
 `pipe96` available as comparisons. The improved multicycle RV32IM core,
@@ -36,7 +36,7 @@ python3 "$src/client.py" --sram --keep-display "$serial" boot load \
   pipe=0 pipe=1 pipe=2 pipe=3 pipe=4 pipe=5 pipe=6 pipe=7 dynamic pipe=1 dump
 ```
 
-The monitor supports `load`, `pipe=0` through `pipe=7`, `dynamic` and
+The monitor supports `load`, `upload`, `pipe=0` through `pipe=7`, `dynamic` and
 `dump`. Use the older profiles for SD installation or replay of trained
 lists. The `dynamic` benchmark rebuilds the next camera from the packed
 world-space triangles during rasterization. It repeats the eight poses,
@@ -45,6 +45,69 @@ only after the timed interval. The first flip primes the pipeline. Work time
 excludes waiting for presentation. Presented FPS includes that wait.
 The overlap counter counts clocks where the geometry engine is busy and
 the raster walker is scanning, including stalls inside the front end.
+
+## Forest, village and mountain
+
+The [landscape generator](../landscapes.py) builds eight textured STL
+meshes per scene using the same pack format as the castle. The forest
+has a creek, footbridge and campsite. Six cottages surround a fountain
+and windmill in the village. A waterfall runs from the mountain peaks
+into a lake beside a cabin.
+
+Use the same FPGA image with the updated 45,980-byte monitor. After
+building as above, run from `build/gpu-scene-stream54` with `src` and
+`serial` set. This keeps the castle pack and each scene's readback in
+separate directories. The board stays on the last view.
+
+```sh
+set -e
+python3 "$src/client.py" --sram --keep-display "$serial" boot load pipe=1
+for scene in forest village mountain; do
+    mkdir -p "$scene"
+    (
+        cd "$scene"
+        python3 "$src/landscapes.py" "$scene"
+        python3 "$src/client.py" "$serial" upload \
+            pipe=0 pipe=1 pipe=2 pipe=3 pipe=4 pipe=5 pipe=6 pipe=7 \
+            dynamic dynamic dynamic pipe=0 dump
+    )
+done
+```
+
+The first command uses the SD castle for comparison. To run without
+a card, skip it and include `--sram --keep-display` before the serial
+number and `boot` before `upload` in the first scene directory, with
+`scene.bin`, `scene.fs` and `quiet.fs` linked from its parent.
+
+`upload` reads the local `castle.pack` and sends it directly into the
+256 KiB SDRAM scene region. The monitor requests each 512-byte block
+with `>` and temporarily allows binary 0x03 through the UART. The SD
+and UART paths share the size, CRC, STL and texture checks. An interrupted
+upload can leave the receiver waiting for data. Reload SRAM and boot
+again in that case. Neither path writes flash or SD.
+
+### Tang Nano 20K results, 21 December 2026
+
+Each row covers three 64-frame runs with the same 54 MHz clock,
+1024×600 scanout and eight camera poses. The monitor rebuilds geometry
+on every frame. Work time excludes waiting for presentation. Scene
+transfer, texture upload and serial readback are outside the benchmark.
+
+| Scene | Pack CRC | Facets | Mean work | Refreshes per 64 frames | Presented FPS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Forest | `4662620e` | 1,029 | 16.37 ms | 96 | 39.58 |
+| Village | `5c89d723` | 1,216 | 17.68 ms | 96 | 39.58 |
+| Mountain | `acb6f1eb` | 898 | 16.72 ms | 96 | 39.58 |
+
+All three average more than 30 FPS. At 59.363 Hz the mix of one and
+two refreshes per frame produces uneven pacing. The first mountain mesh
+(872 facets) needed 18.01 ms and presented 29.68 FPS. Ending the lake
+at the shore and the meadow inside the central peak reduced the area
+processed by the rasterizer even with 26 more facets.
+
+All 24 scan signatures matched the software reference. The runs reported
+zero late lines and signature errors. Each view 0 UART readback matched
+all 614,400 palette indices. These are digital checks before the panel.
 
 ## What runs on the board
 
@@ -119,11 +182,11 @@ overlapped geometry, bin DMA, rasterization and video. Their palette indices
 are compared byte-for-byte to [verify.py](../verify.py). These frame tests
 drive MMIO directly. The board run exercises the actual Builtin monitor.
 
-## Physical board results, 21 December 2026
+## Castle board results, 21 December 2026
 
 The Tang Nano 20K ran the 54/54 MHz profile in volatile SRAM with the
 1024×600 HDMI output active. The 3,832-byte Builtin ROM accepted the
-44,772-byte Builtin monitor. It read the 79,872-byte castle from SD
+original 44,772-byte Builtin monitor. It read the 79,872-byte castle from SD
 (CRC `e8db93f3`) in 384 ms. Total startup including validation, decoding,
 packing 1,407 facets and loading textures was 3.43 s.
 

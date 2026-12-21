@@ -130,17 +130,25 @@ class Link:
                 self.send(pack[i:i + 512].hex().encode())
                 if self.read(1) != b'+': raise IOError('upload')
             self.expect(b'WRITTEN', 20)
-        elif op == 'load':
+        elif op in ('load', 'upload'):
             self.signatures.clear()
             self.wide = None
-            self.send(b'L')
+            pack = Path('castle.pack')
+            if op == 'upload':
+                blob = checked_pack(pack)
+                self.send(b'A')
+                for i in range(0, len(blob), 512):
+                    if self.read(1) != b'>':
+                        raise IOError('expected scene block request')
+                    self.send(blob[i:i+512])
+            else:
+                self.send(b'L')
             size, crc, read, total, *clock = self.expect(b'LOADED', 20)
             mhz = clock[0] if clock else 27
-            pack = Path('castle.pack')
             if pack.exists():
                 blob = checked_pack(pack)
                 if size != len(blob) or crc != zlib.crc32(blob[12:]):
-                    raise IOError('unexpected SD scene')
+                    raise IOError('unexpected scene')
             print(
                 f'{size} bytes, CRC {crc:08x}, read {read/(1000*mhz):.2f} ms, total {total/(1000*mhz):.2f} ms'
             )
@@ -253,7 +261,7 @@ class Link:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
-    parser.add_argument('ops', nargs='+', help='boot clock probe write=CID load 0..7 bench play wide=N scalar=N repeat dump dynamic pipe=N cpu=N train=N cache=N again serial flips')
+    parser.add_argument('ops', nargs='+', help='boot clock probe write=CID load upload 0..7 bench play wide=N scalar=N repeat dump dynamic pipe=N cpu=N train=N cache=N again serial flips')
     parser.add_argument('--sram', action='store_true',
                         help='load the FPGA image with the port open, then default to quiet.fs')
     parser.add_argument('--pipe72', action='store_true',

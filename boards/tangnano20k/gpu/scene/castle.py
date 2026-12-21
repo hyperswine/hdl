@@ -7,7 +7,7 @@ import zlib
 NAMES = ['stone', 'roof', 'grass', 'wood', 'forest', 'water', 'gold', 'rock']
 
 
-def castle():
+def write_meshes(build):
     meshes = {name: [] for name in NAMES}
 
     def face(mat, *points):
@@ -41,6 +41,13 @@ def castle():
 
         solid(mat, layer(z, r), layer(z + h, s))
 
+    build(face, box, ring)
+    for mat, faces in meshes.items():
+        Path(mat + '.stl').write_bytes(mat.encode().ljust(80, b'\0') +
+                                       struct.pack('<I', len(faces)) + b''.join(faces))
+
+
+def fortress(face, box, ring):
     ring('water', 0, 0, -6, 54, 54, 2, 24)
     ring('rock', 0, 0, -4, 44, 40, 6, 16)
     ring('grass', 0, 0, 2, 40, 40, 2, 16)
@@ -74,9 +81,10 @@ def castle():
         box('wood', x - 1, y - 1, 4, 2, 2, 6)
         ring('forest', x, y, 7, 6, 0, h, 6)
         ring('forest', x, y, 12, 5, 0, h, 6)
-    for mat, faces in meshes.items():
-        Path(mat + '.stl').write_bytes(mat.encode().ljust(80, b'\0') +
-                                       struct.pack('<I', len(faces)) + b''.join(faces))
+
+
+def castle():
+    write_meshes(fortress)
 
 
 def textures():
