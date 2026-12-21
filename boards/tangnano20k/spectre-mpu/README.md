@@ -120,3 +120,67 @@ documents the board pins. [Apicula DVI](https://github.com/YosysHQ/apicula/tree/
 and [TangNanoGPU](https://github.com/pschatzmann/TangNanoGPU) illustrate the
 serializer wiring. The [1024×600 modeline](https://forums.raspberrypi.com/viewtopic.php?t=372834)
 supplies the porch and sync positions.
+
+### QOS Native
+
+The QOS board build generates mpu.h from [the register map](firmware/gpu_map.fpr).
+Use its rom.bin to select SD boot. The default build keeps the scene UART ROM.
+From the HDL root, with OUT naming the QOS board build directory, run
+
+```sh
+SPECTRE_SD_ROM="$OUT/rom.bin" sh boards/tangnano20k/spectre-mpu/build.sh sd
+```
+
+This produces build/spectre-mpu/sd/scene.fs without programming the board.
+The SD build needs the separately provisioned QOS development card.
+
+For a bench test with the **UART ROM** on macOS, set SERIAL to the FTDI
+serial number. The following commands each replace the running FPGA image
+in volatile SRAM. The probe leaves the SD card untouched. The second
+command starts System, which uses the configured QLog volume.
+
+```sh
+python3 tools/spectre-mpu/qualify.py "$SERIAL" "$OUT/probe.bin" --sram build/spectre-mpu/scene.fs
+python3 tools/spectre-mpu/ram.py "$SERIAL" "$OUT/ram.bin" "$OUT/system/fs.bin" --sram build/spectre-mpu/scene.fs
+```
+
+Attach QOS qhost after the memory report to use the QLink launcher.
+
+### QOS screen-space profile
+
+Run `sh boards/tangnano20k/spectre-mpu/build.sh qos` in HDL to produce
+`build/spectre-mpu/qos/scene.fs` with the UART ROM. Pair it with the
+QOS game kernel and its volatile G volume. The normal build still
+implements the world-space camera. Only one front end is synthesized.
+The rasterizer, texture atlas, HDMI scanout and SDRAM arbiter are shared.
+
+QGS1 accepts ordered, preprojected faces and rectangles. It tests each
+group against the requested tile, clips individual primitives, aligns
+the four-lane start, computes edge equations with six DSP multipliers
+and emits the rasterizer's 20-word commands in 128-byte slots. Depth is
+the emission sequence from 1 through 255. A further hit aborts the tile.
+
+Offsets below are bytes relative to MPU_GEOMETRY. Writes are aligned
+full words while idle. Invalid launch ranges set overflow without DMA.
+
+| Offset | Read | Write |
+|---|---|---|
+| 0 | busy bit 0, overflow bit 1, draws in bits 9..2 | launch with group count in high half, tile in low half |
+| 4 | source | 16-byte aligned, 0x80796000 through 0x8079a000 |
+| 8 | destination | 0x807a0000 or 0x807a8000 |
+| 12, 16, 20 | busy cycles, unacknowledged read/write cycles, busy cycles overlapping raster scan | reserved |
+| 28 | 0x51475331 | reserved |
+| 2048..4092 | reserved | 512 on-chip group headers |
+
+A header packs triangle flag [31], first record [30:20], length [19:14],
+last and first tile row [13:10,9:6], last and first column [5:3,2:0].
+The source holds up to 1,536 records of four words each. Each of the
+first three words has signed x in the low half and signed y in the high
+half. A rectangle uses two inclusive corners. Word four packs scale
+bit 15 (half-rate sampling), V [14:10], U [9:5] and raster flags [4:0].
+The driver provides already culled front faces and validated coordinates.
+
+MPU_RASTER offsets 32 and 36 count busy cycles and cycles requesting
+the next descriptor without a valid beat. Counters are unsigned modulo
+2^32. Wait counts include normal transfer latency. They can overlap
+useful work. MPU_SCANOUT offset 12 counts copy cycles overlapping scan.

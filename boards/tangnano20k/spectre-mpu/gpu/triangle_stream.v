@@ -2,14 +2,6 @@
 // including both bin directories is synchronous to the 54 MHz system clock.
 // Register every DSP result before its adder, including both projection
 // products at diagonal camera angles. Keep the divider at one bit per tick.
-module scene_mul(input clk,input signed [17:0] a,b,output reg signed [35:0] p);
-    wire signed [35:0] product;
-    always @(posedge clk) p<=product;
-    MULT18X18 m(.A(a),.B(b),.DOUT(product),.ASIGN(1'b1),.BSIGN(1'b1),
-        .ASEL(1'b0),.BSEL(1'b0),.CLK(1'b0),.CE(1'b0),.RESET(1'b0),
-        .SIA(18'b0),.SIB(18'b0));
-endmodule
-
 // Exact signed (numerator * 256) / positive area, truncated toward zero.
 // The rasterizer consumes the low 16 bits for Z, 13 for UV.
 module scene_div(input clk,start,step,input signed [31:0] numerator,
