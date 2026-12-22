@@ -50,8 +50,8 @@ foldNodes nodes consts acc = case nodes of
                     foldNodes rest (addConst id bv consts) (cn :: acc)))
     | _ -> foldNodes rest consts (n :: acc).
 
-foldConstants : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
-foldConstants c = { nodes = foldNodes c.nodes (M.empty Ord.int) Nil, regs = c.regs, outputs = c.outputs }.
+foldConstants : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } .
+foldConstants c = { nodes = foldNodes c.nodes (M.empty Ord.int) Nil, regs = c.regs, outputs = c.outputs, mems = c.mems, instances = c.instances, pads = c.pads }.
 
 # The list this replaces was searched newest first, so a later binding of an id
 # shadowed an earlier one: insert overwrites, which keeps that.
@@ -92,14 +92,14 @@ pruneRev revNodes live acc = case revNodes of
           then pruneRev rest (addAll args live) (n :: acc)
           else pruneRev rest live acc.
 
-pruneDead : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+pruneDead : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } .
 pruneDead c =
   live0 = seedLive c.regs c.outputs;
   kept = pruneRev (L.reverse c.nodes) live0 Nil;
-  { nodes = kept, regs = c.regs, outputs = c.outputs }.
+  { nodes = kept, regs = c.regs, outputs = c.outputs, mems = c.mems, instances = c.instances, pads = c.pads }.
 
 # Combined semantics-preserving optimisation pipeline.
-optimise : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+optimise : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } .
 optimise c = pruneDead (foldConstants c).
 
 # ---- 3. Circuit resource & combinational depth analysis --------------------------------
@@ -127,7 +127,7 @@ statsGo nodes depths nIn nCon nComb maxD = case nodes of
         md2 = if d > maxD then d else maxD;
         statsGo rest (M.insert id d depths) nIn nCon (nComb + 1) md2.
 
-stats : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> { inputs : Int, consts : Int, comb : Int, regs : Int, outputs : Int, maxDepth : Int } .
+stats : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> { inputs : Int, consts : Int, comb : Int, regs : Int, outputs : Int, maxDepth : Int } .
 stats c =
   (nIn, nCon, nComb, maxD) = statsGo c.nodes (M.empty Ord.int) 0 0 0 0;
   { inputs = nIn, consts = nCon, comb = nComb, regs = List.len c.regs, outputs = List.len c.outputs, maxDepth = maxD }.

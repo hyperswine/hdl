@@ -104,3 +104,19 @@ emitRtlil = Il.emitRtlil.
 emitGowinRtlil = Il.emitGowinRtlil.
 emitVcd = Vc.emitVcd.
 formatDiag = Ir.formatDiag.
+
+# ---- Typed structural boundaries -------------------------------------------------------
+dirIn = Ir.DirIn.
+dirOut = Ir.DirOut.
+dirInout = Ir.DirInout.
+portBind = Ir.PortBind.
+memRom = Ir.MemRom.
+memSyncRam = Ir.MemSyncRam.
+memWordRam = Ir.MemWordRam.
+memDualPort = Ir.MemDualPort.
+memSpec = Ir.MemSpec.
+instSpec = Ir.InstSpec.
+padSpec = Ir.PadSpec.
+emitMemSpec = Il.emitMemSpec.
+emitInstSpec = Il.emitInstSpec.
+emitPadSpec = Il.emitPadSpec.

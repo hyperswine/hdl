@@ -176,7 +176,7 @@ nextRegs ticks asserted st vals regs acc = case regs of
 
 # ---- Public combinational API ----------------------------------------------------------
 
-evalCircuit : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
+evalCircuit : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits)) String .
 evalCircuit c inputs =
   case Vl.validate c of
       Err ds -> Err (strJoin "; " (List.map Ir.formatDiag ds))
@@ -193,13 +193,13 @@ getOutput name outs = findNamed outs name.
 
 # ---- Public sequential cycle-based API -------------------------------------------------
 
-initState : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result (List (String, Bt.Bits)) String .
+initState : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Result (List (String, Bt.Bits)) String .
 initState c =
   case Vl.validate c of
       Err ds -> Err (strJoin "; " (List.map Ir.formatDiag ds))
     | Ok vc -> Ok (initRegs vc.regs).
 
-advance : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
+advance : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
 advance c ticks asserted inputs st =
   regMap = nameMap st;
   # All three passes run; after a failure the later ones only find missing
@@ -218,26 +218,26 @@ advance c ticks asserted inputs st =
 
 # Advance one cycle of EVERY clock at once. rst asserts every reset. Returns
 # (nextRegState, cycleOutputs). For a circuit with one clock this is the cycle.
-step : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Bool -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
+step : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Bool -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
 step c rst inputs st = advance c (fn r -> True) (fn r -> rst) inputs st.
 
 # Advance one active edge of the clock named `clock` (both its rising and
 # falling domains tick only on their own edge: name the domain's clock key,
 # Ir.clockKey). `resets` names the resets asserted during this step. Registers
 # of other clocks hold; an asserted asynchronous reset acts on any clock's step.
-stepClock : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> String -> List String -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
+stepClock : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> String -> List String -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
 stepClock c clock resets inputs st =
   advance c (fn r -> Ir.clockKey (Ir.regDomain r) == clock)
             (fn r -> Ir.hasText resets (Ir.resetName (Ir.domainReset (Ir.regDomain r)))) inputs st.
 
 # Run a multi-cycle stimulus list [(rst, inputs), ...] and return per-cycle outputs.
-runCycles : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (Bool, List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .
+runCycles : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> List (Bool, List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .
 runCycles c stim =
   case initState c of
       Err e -> Err e
     | Ok st0 -> runCyclesGo c st0 stim Nil.
 
-runCyclesGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List (List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .
+runCyclesGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List (List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .
 runCyclesGo c st stim acc = case stim of
     Nil -> Ok (L.reverse acc)
   | (rst, ins) :: rest ->
@@ -246,13 +246,13 @@ runCyclesGo c st stim acc = case stim of
         | Ok (st2, outs) -> runCyclesGo c st2 rest (outs :: acc).
 
 # Run a multi-cycle stimulus list and capture full cycle snapshots (for VCD export).
-runTrace : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> List (Bool, List (String, Bt.Bits)) -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
+runTrace : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> List (Bool, List (String, Bt.Bits)) -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
 runTrace c stim =
   case initState c of
       Err e -> Err e
     | Ok st0 -> runTraceGo c 0 st0 stim Nil.
 
-runTraceGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Int -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) } -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
+runTraceGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Int -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) } -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
 runTraceGo c cyc st stim acc = case stim of
     Nil -> Ok (L.reverse acc)
   | (rst, ins) :: rest ->

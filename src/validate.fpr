@@ -325,7 +325,116 @@ checkOutputs all outs seen errs = case outs of
           else e1;
       checkOutputs all rest (M.insert name True seen) e2.
 
-validate : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } (List Ir.Diagnostic) .
+# ---- structural boundaries (memories, instances, bidirectional pads) -------------------
+
+checkMems : (mems : List Ir.MemSpec | measure mems) -> M.SortedMap String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkMems mems seen errs = case mems of
+    Nil -> errs
+  | Ir.MemSpec name kind aw width laneW rDom wDom rAddr wAddr wData wEn rData initWords :: rest ->
+      e1 = if strlen name == 0
+        then Ir.Diagnostic "mem" "memory name cannot be empty" :: errs
+        else if M.member name seen
+          then Ir.Diagnostic "mem {name}" "duplicate memory name" :: errs
+          else errs;
+      e2 = if aw < 1 or aw > 24
+        then Ir.Diagnostic "mem {name}" "address width {aw} out of range (1..24)" :: e1
+        else e1;
+      e3 = if not (validWidth width)
+        then Ir.Diagnostic "mem {name}" "word width {width} out of range (1..60)" :: e2
+        else e2;
+      e4 = if strlen (Ir.domainClock rDom) == 0
+        then Ir.Diagnostic "mem {name}" "read clock name cannot be empty" :: e3
+        else e3;
+      e5 = if strlen rAddr == 0 or strlen rData == 0
+        then Ir.Diagnostic "mem {name}" "read address and read data signals must be non-empty" :: e4
+        else e4;
+      e6 = case kind of
+          Ir.MemRom ->
+            size = if aw >= 1 and aw <= 24 then BITSHIFTL 1 aw else 0;
+            if aw >= 1 and aw <= 24 and List.len initWords > size
+              then Ir.Diagnostic "mem {name}" "ROM image has {List.len initWords} words, exceeds depth {size}" :: e5
+              else if validWidth width and not (L.all (Bt.fits width) initWords)
+                then Ir.Diagnostic "mem {name}" "ROM init word does not fit in {width} bits" :: e5
+                else e5
+        | Ir.MemSyncRam ->
+            eLane = if width < 8 or width % 8 != 0 or laneW != 8
+              then Ir.Diagnostic "mem {name}" "byte-write RAM requires word width multiple of 8 and lane width 8 (got {width}, {laneW})" :: e5
+              else e5;
+            checkRamWrite name rDom wDom wAddr wData wEn eLane
+        | Ir.MemWordRam ->
+            eLane = if laneW != width
+              then Ir.Diagnostic "mem {name}" "word-write RAM lane width {laneW} != word width {width}" :: e5
+              else e5;
+            checkRamWrite name rDom wDom wAddr wData wEn eLane
+        | Ir.MemDualPort ->
+            eLane = if laneW != width
+              then Ir.Diagnostic "mem {name}" "dual-port RAM lane width {laneW} != word width {width}" :: e5
+              else e5;
+            checkRamWrite name rDom wDom wAddr wData wEn eLane;
+      checkMems rest (M.insert name True seen) e6.
+
+checkRamWrite : String -> Ir.Domain -> Ir.Domain -> String -> String -> String -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkRamWrite name rDom wDom wAddr wData wEn errs =
+  e1 = if strlen (Ir.domainClock wDom) == 0
+    then Ir.Diagnostic "mem {name}" "write clock name cannot be empty" :: errs
+    else errs;
+  e2 = if strlen wAddr == 0 or strlen wData == 0 or strlen wEn == 0
+    then Ir.Diagnostic "mem {name}" "write address, data, and enable signals must be non-empty" :: e1
+    else e1;
+  if Ir.clockKey rDom != Ir.clockKey wDom
+    then Ir.Diagnostic "mem {name}" "read clock {Ir.clockKey rDom} differs from write clock {Ir.clockKey wDom}: cross domains explicitly" :: e2
+    else e2.
+
+checkBinds : String -> (binds : List Ir.PortBind | measure binds) -> M.SortedMap String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkBinds instName binds seen errs = case binds of
+    Nil -> errs
+  | Ir.PortBind pname _ pw target :: rest ->
+      e1 = if strlen pname == 0
+        then Ir.Diagnostic "inst {instName}" "port binding name cannot be empty" :: errs
+        else if M.member pname seen
+          then Ir.Diagnostic "inst {instName}" "duplicate port binding {pname}" :: errs
+          else errs;
+      e2 = if pw < 1
+        then Ir.Diagnostic "inst {instName}" "port {pname} width {pw} must be positive" :: e1
+        else e1;
+      e3 = if strlen target == 0
+        then Ir.Diagnostic "inst {instName}" "port {pname} target signal cannot be empty" :: e2
+        else e2;
+      checkBinds instName rest (M.insert pname True seen) e3.
+
+checkInstances : (insts : List Ir.InstSpec | measure insts) -> M.SortedMap String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkInstances insts seen errs = case insts of
+    Nil -> errs
+  | Ir.InstSpec kind name _ binds :: rest ->
+      e1 = if strlen kind == 0
+        then Ir.Diagnostic "inst {name}" "instance cell kind cannot be empty" :: errs
+        else errs;
+      e2 = if strlen name == 0
+        then Ir.Diagnostic "inst" "instance name cannot be empty" :: e1
+        else if M.member name seen
+          then Ir.Diagnostic "inst {name}" "duplicate instance name" :: e1
+          else e1;
+      e3 = checkBinds name binds noNames e2;
+      checkInstances rest (M.insert name True seen) e3.
+
+checkPads : (pads : List Ir.PadSpec | measure pads) -> M.SortedMap String Bool -> List Ir.Diagnostic -> List Ir.Diagnostic .
+checkPads pads seen errs = case pads of
+    Nil -> errs
+  | Ir.PadSpec name w pad drive enable sense :: rest ->
+      e1 = if strlen name == 0
+        then Ir.Diagnostic "pad" "pad name cannot be empty" :: errs
+        else if M.member name seen
+          then Ir.Diagnostic "pad {name}" "duplicate pad name" :: errs
+          else errs;
+      e2 = if not (validWidth w)
+        then Ir.Diagnostic "pad {name}" "width {w} out of range (1..60)" :: e1
+        else e1;
+      e3 = if strlen pad == 0 or strlen drive == 0 or strlen enable == 0 or strlen sense == 0
+        then Ir.Diagnostic "pad {name}" "pad, drive, enable, and sense signals must be non-empty" :: e2
+        else e2;
+      checkPads rest (M.insert name True seen) e3.
+
+validate : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Result { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } (List Ir.Diagnostic) .
 validate c =
   widths = widthMap c.nodes;
   (e1, seenInputs) = checkNodes widths (regMap c.regs) c.nodes noIds noNames Nil;
@@ -336,6 +445,9 @@ validate c =
   e4 = if List.len c.outputs == 0
     then Ir.Diagnostic "circuit" "circuit must declare at least one output" :: e3
     else e3;
-  case e4 of
+  e5 = checkMems c.mems noNames e4;
+  e6 = checkInstances c.instances noNames e5;
+  e7 = checkPads c.pads noNames e6;
+  case e7 of
       Nil -> Ok c
-    | _ -> Err (L.reverse e4).
+    | _ -> Err (L.reverse e7).

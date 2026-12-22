@@ -163,7 +163,7 @@ emitAssigns all outs = case outs of
   | Ir.OutputPort name nid _ :: rest ->
       "    assign {name} = {exprOf all nid};" :: emitAssigns all rest.
 
-emitVerilog : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result String (List Ir.Diagnostic) .
+emitVerilog : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Result String (List Ir.Diagnostic) .
 emitVerilog modName c =
   case Vl.validate c of
       Err ds -> Err ds

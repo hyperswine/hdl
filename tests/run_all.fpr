@@ -312,6 +312,46 @@ checkRv32Cpu =
   nOk = Res.isOk (H.emitNetlist "rv32_cpu" RV.circuit);
   simOk and vOk and nOk.
 
+# ---- Structural boundaries (MemSpec, InstSpec, PadSpec) --------------------------------
+
+checkStructuralValid =
+  d = Ir.defaultDomain;
+  base = FA.circuit;
+  rom = Ir.MemSpec "boot_rom" Ir.MemRom 2 8 0 d d "addr" "" "" "" "rdata" [1, 2, 3, 4];
+  ram = Ir.MemSpec "sram" Ir.MemSyncRam 4 16 8 d d "addr" "addr" "wdata" "we" "rdata" Nil;
+  inst = Ir.InstSpec "MULT18X18" "dsp0" [("MODE", "0")] [Ir.PortBind "A" Ir.DirIn 18 "a", Ir.PortBind "DOUT" Ir.DirOut 36 "p"];
+  pad = Ir.PadSpec "dq0" 8 "IO_dq" "dq_out" "dq_en" "dq_in";
+  c = { nodes = base.nodes, regs = base.regs, outputs = base.outputs, mems = [rom, ram], instances = [inst], pads = [pad] };
+  case H.emitRtlil "struct_ok" c of
+      Err _ -> False
+    | Ok il ->
+        Str.contains "cell $mem_v2" il
+          and Str.contains "boot_rom" il
+          and Str.contains "sram_1" il
+          and Str.contains "sram_0" il
+          and Str.contains "MULT18X18" il
+          and Str.contains "cell $tribuf" il.
+
+checkStructuralInvalid =
+  d = Ir.defaultDomain;
+  slow = Ir.Domain "clk_slow" Ir.Rising Ir.NoReset;
+  base = FA.circuit;
+  withMem m = { nodes = base.nodes, regs = base.regs, outputs = base.outputs, mems = [m], instances = Nil, pads = Nil };
+  withInst i = { nodes = base.nodes, regs = base.regs, outputs = base.outputs, mems = Nil, instances = [i], pads = Nil };
+  withPad p = { nodes = base.nodes, regs = base.regs, outputs = base.outputs, mems = Nil, instances = Nil, pads = [p] };
+  badLane = Ir.MemSpec "bad_lane" Ir.MemSyncRam 4 12 8 d d "a" "a" "wd" "we" "rd" Nil;
+  badCdc = Ir.MemSpec "bad_cdc" Ir.MemWordRam 4 16 16 d slow "a" "a" "wd" "we" "rd" Nil;
+  badRomImg = Ir.MemSpec "bad_rom" Ir.MemRom 1 4 0 d d "a" "" "" "" "rd" [0, 1, 2];
+  badBind = Ir.InstSpec "SUB" "u0" Nil [Ir.PortBind "A" Ir.DirIn 8 "x", Ir.PortBind "A" Ir.DirOut 8 "y"];
+  badEmptyBind = Ir.InstSpec "SUB" "u1" Nil [Ir.PortBind "A" Ir.DirIn 8 ""];
+  badPad = Ir.PadSpec "dq" 0 "IO_dq" "o" "en" "i";
+  Res.isErr (H.validate (withMem badLane))
+    and Res.isErr (H.validate (withMem badCdc))
+    and Res.isErr (H.validate (withMem badRomImg))
+    and Res.isErr (H.validate (withInst badBind))
+    and Res.isErr (H.validate (withInst badEmptyBind))
+    and Res.isErr (H.validate (withPad badPad)).
+
 main =
   # Milestone 1 checks
   bMask = H.bitsValue (H.bits 4 29) == 13;
@@ -323,7 +363,7 @@ main =
 
   badWidth = H.elaborate [("out", H.add (H.inputBits "x" 4) (H.inputBits "y" 8))];
   badSlice = H.elaborate [("out", H.slice 9 4 (H.inputBits "x" 8))];
-  badRef = { nodes = [Ir.NComb 0 Ir.OpNot [99] 1], regs = Nil, outputs = [Ir.OutputPort "o" 0 1] };
+  badRef = { nodes = [Ir.NComb 0 Ir.OpNot [99] 1], regs = Nil, outputs = [Ir.OutputPort "o" 0 1], mems = Nil, instances = Nil, pads = Nil };
 
   badRegW = H.elaborateSeq [H.regDef "r" 4 0 (H.constBits 8 1)] [("o", H.regState "r" 4 0)];
   badRegInit = H.elaborateSeq [H.regDef "r" 4 99 (H.constBits 4 0)] [("o", H.regState "r" 4 99)];
@@ -391,5 +431,7 @@ main =
     Test.that "verilog: valid alu_8 emission" (Res.isOk vAlu),
     Test.that "verilog: valid pwm_4 emission" (Res.isOk vPwm),
     Test.that "verilog: valid uart_tx emission" (Res.isOk vUart),
-    Test.that "vcd: exports valid IEEE 1364 waveform trace" checkVcd
+    Test.that "vcd: exports valid IEEE 1364 waveform trace" checkVcd,
+    Test.that "structural: validates valid MemSpec, InstSpec, PadSpec and emits RTLIL" checkStructuralValid,
+    Test.that "structural: rejects bad byte-enable lanes, duplicate binds, pad width, and RAM CDC" checkStructuralInvalid
   ].

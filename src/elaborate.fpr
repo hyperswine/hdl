@@ -106,12 +106,12 @@ elabOutputs st outs acc = case outs of
       elabOutputs st1 rest (Ir.OutputPort name id w :: acc).
 
 # Elaborate a sequential circuit with explicit registers and named outputs.
-elaborateSeq : List Sg.RegDef -> List (String, Sg.Signal) -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+elaborateSeq : List Sg.RegDef -> List (String, Sg.Signal) -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } .
 elaborateSeq regs outs =
   (st1, regSpecs) = elabRegs start regs Nil;
   (st2, outPorts) = elabOutputs st1 outs Nil;
-  { nodes = L.reverse st2.nodes, regs = regSpecs, outputs = outPorts }.
+  { nodes = L.reverse st2.nodes, regs = regSpecs, outputs = outPorts, mems = Nil, instances = Nil, pads = Nil }.
 
 # Elaborate a pure combinational circuit (no registers).
-elaborate : List (String, Sg.Signal) -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } .
+elaborate : List (String, Sg.Signal) -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } .
 elaborate outs = elaborateSeq Nil outs.

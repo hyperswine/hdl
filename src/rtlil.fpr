@@ -141,6 +141,66 @@ gowinDriver nodes n = case n of
       else genericDriver nodes n
   | _ -> genericDriver nodes n.
 
+# ---- Typed structural emitters (reusing publicName/validName/literalDigits) ----------
+
+escapedMemId name = S.replace "\"" "\\\"" (S.replace (chr 92) ((chr 92) + (chr 92)) name).
+
+memLines prefix pairs = List.map (fn pair -> case pair of (n, v) -> "    {prefix} {publicName n} {v}") pairs.
+
+emitMemWord width name aw size rClk wClk readAddr writeAddr writeData enable readData =
+  wrEn = (chr 123) + " " + strJoin " " (List.map (fn bit -> enable) (L.range 0 (width - 1))) + " " + (chr 125);
+  dims = [("MEMID","\"${escapedMemId name}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
+    ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","{width}'x"),("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),
+    ("INIT","{size * width}'x")];
+  set = ["RD_CLK_ENABLE","RD_CLK_POLARITY","WR_CLK_ENABLE","WR_CLK_POLARITY"];
+  clear = ["RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
+  ports = [("RD_ADDR",readAddr),("WR_ADDR",writeAddr),("RD_DATA",readData),("WR_DATA",writeData),
+    ("RD_CLK",publicName rClk),("WR_CLK",publicName wClk),("RD_EN","1'1"),("WR_EN",wrEn),("RD_ARST","1'0"),("RD_SRST","1'0")];
+  strJoin "\n" (["  cell $mem_v2 {publicName name}"] + memLines "parameter" dims
+    + memLines "parameter" (List.map (fn p -> (p,"1'1")) set) + memLines "parameter" (List.map (fn p -> (p,"1'0")) clear)
+    + memLines "connect" ports + ["  end"]).
+
+emitMemSpec (Ir.MemSpec name kind aw width _ rDom wDom rAddr wAddr wData wEn rData initWords) =
+  size = BITSHIFTL 1 aw;
+  rClk = Ir.domainClock rDom;
+  wClk = Ir.domainClock wDom;
+  case kind of
+      Ir.MemRom ->
+        padded = initWords + List.map (fn i -> 0) (L.range (List.len initWords) (size - 1));
+        init = "{size * width}'" + strJoin "" (List.map (literalDigits width) (L.reverse padded));
+        empty = (chr 123) + " " + (chr 125);
+        params = [("MEMID","\"${escapedMemId name}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
+          ("RD_PORTS","1"),("RD_CLK_ENABLE","1'1"),("RD_CLK_POLARITY","1'1"),("RD_INIT_VALUE","{width}'x"),
+          ("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),("INIT",init),("WR_PORTS","0")];
+        zeros = ["RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST",
+                 "WR_CLK_ENABLE","WR_CLK_POLARITY","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
+        cs = [("RD_ADDR",rAddr),("RD_DATA",publicName rData),("RD_CLK",publicName rClk),("RD_EN","1'1"),("RD_ARST","1'0"),("RD_SRST","1'0")];
+        strJoin "\n" (["  cell $mem_v2 {publicName name}"] + memLines "parameter" params
+          + memLines "parameter" (List.map (fn n -> (n,"1'0")) zeros) + memLines "connect" cs
+          + memLines "connect" (List.map (fn n -> (n,empty)) ["WR_CLK","WR_DATA","WR_EN","WR_ADDR"]) + ["  end"])
+    | Ir.MemSyncRam ->
+        lanes = L.reverse (L.range 0 (width / 8 - 1));
+        strJoin "\n" (List.map (fn lane ->
+          emitMemWord 8 (name + "_" + str lane) aw size rClk wClk
+            (publicName rAddr) (publicName wAddr)
+            "{publicName wData} [{lane * 8 + 7}:{lane * 8}]"
+            "{publicName wEn} [{lane}:{lane}]"
+            "{publicName rData} [{lane * 8 + 7}:{lane * 8}]") lanes)
+    | Ir.MemWordRam ->
+        emitMemWord width name aw size rClk wClk (publicName rAddr) (publicName wAddr) wData wEn rData
+    | Ir.MemDualPort ->
+        emitMemWord width name aw size rClk wClk rAddr wAddr wData wEn rData.
+
+emitInstSpec (Ir.InstSpec kind name params binds) =
+  conns = List.map (fn b -> case b of Ir.PortBind pn _ _ target -> (pn, target)) binds;
+  strJoin "\n" (["  cell {publicName kind} {publicName name}"]
+    + memLines "parameter" params + memLines "connect" conns + ["  end"]).
+
+emitPadSpec (Ir.PadSpec name width pad drive enable sense) =
+  cell "tribuf" (publicName name) [param "WIDTH" (str width)]
+    [pin "A" (publicName drive), pin "EN" (publicName enable), pin "Y" (publicName pad)]
+  + "\n" + connect (publicName sense) (publicName pad).
+
 emitUsing driver modName c =
   case Vl.validate c of
       Err ds -> Err ds
@@ -156,8 +216,10 @@ emitUsing driver modName c =
           decls = List.map (fn n -> wire (Ir.nodeWidth n) (node (Ir.nodeId n))) vc.nodes
                 + List.map stateWire vc.regs;
           outputs = List.map (fn o -> connect (publicName (Ir.outName o)) (node (Ir.outNodeId o))) vc.outputs;
+          structural = List.map emitMemSpec vc.mems + List.map emitInstSpec vc.instances + List.map emitPadSpec vc.pads;
           Ok (strJoin "\n" (["module {publicName modName}"] + portDecls ports 1 + decls
-              + List.map (driver (Ir.nodeIndex vc.nodes)) vc.nodes + List.map registerCell vc.regs + outputs + ["end",""])).
+              + List.map (driver (Ir.nodeIndex vc.nodes)) vc.nodes + List.map registerCell vc.regs
+              + structural + outputs + ["end",""])).
 
 emitRtlil = emitUsing genericDriver.
 emitGowinRtlil = emitUsing gowinDriver.

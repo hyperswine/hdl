@@ -7,7 +7,7 @@ L = use "std/list".
 S = use "std/string".
 d = Ir.defaultDomain.
 fast = Ir.Domain "clk_fast" Ir.Rising (Ir.AsyncReset "rst_fast" False).
-c nodes regs outs = { nodes = nodes, regs = regs, outputs = outs }.
+c nodes regs outs = { nodes = nodes, regs = regs, outputs = outs, mems = Nil, instances = Nil, pads = Nil }.
 inp id n w = Ir.NInput id n w.
 cases = [
   ("ok", c [inp 0 "a" 4, inp 1 "b" 4, Ir.NComb 2 Ir.OpAdd [0,1] 4] Nil [Ir.OutputPort "y" 2 4]),

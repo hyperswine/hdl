@@ -58,7 +58,43 @@ RegSpec = Type (RegSpec name width initVal nextNodeId domain enable sync).
 # OutputPort: names an output wire and points to its driving node id + width.
 OutputPort = Type (OutputPort name nodeId width).
 
-# Circuit = { nodes : List Node, regs : List RegSpec, outputs : List OutputPort }
+# Structural boundary primitives lifted into the canonical IR so validation and
+# backends check widths, byte lanes, port bindings, and clock domains once.
+PortDir = Type (DirIn | DirOut | DirInout).
+
+# Named port binding on an instantiated submodule or primitive cell.
+PortBind = Type (PortBind name dir width target).
+
+# Synchronous memory macro kind.
+MemKind = Type (MemRom | MemSyncRam | MemWordRam | MemDualPort).
+
+# Synchronous memory specification (ROM, byte-write RAM, word-write RAM, or
+# simple dual-port RAM).
+MemSpec = Type (
+  MemSpec
+    name
+    kind
+    addrBits
+    wordWidth
+    writeLaneWidth
+    readDomain
+    writeDomain
+    readAddr
+    writeAddr
+    writeData
+    writeEn
+    readData
+    initWords
+).
+
+# Submodule graph or hard-macro cell instance (e.g. MULT18X18, OSER10, TLVDS_OBUF).
+InstSpec = Type (InstSpec kind name params binds).
+
+# Bidirectional I/O pad boundary (tribuf).
+PadSpec = Type (PadSpec name width pad drive enable sense).
+
+# Circuit = { nodes : List Node, regs : List RegSpec, outputs : List OutputPort,
+#             mems : List MemSpec, instances : List InstSpec, pads : List PadSpec }
 # Diagnostic: structured validation / export error.
 Diagnostic = Type (Diagnostic where msg).
 

@@ -70,7 +70,7 @@ outJson (Ir.OutputPort name nid w) =
   "    {lb}{q "name"}: {q name}, {q "node"}: {nid}, {q "width"}: {w}{rb}".
 
 # Public entry point: validate and emit a versioned JSON RTL netlist.
-emitNetlist : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort } -> Result String (List Ir.Diagnostic) .
+emitNetlist : String -> { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Result String (List Ir.Diagnostic) .
 emitNetlist modName c =
   case Vl.validate c of
       Err ds -> Err ds
