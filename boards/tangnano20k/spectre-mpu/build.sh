@@ -47,7 +47,13 @@ if [ "${1:-}" = sim ]; then
 fi
 yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv scene_mul.v output.v wide_scanout.v triangle_stream.v; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count '"$dsp"' t:MULT18X18' >/dev/null
 if grep -Eq "implicitly declared|used but has no driver" synth.log; then echo "Unconnected net in synth.log" >&2; exit 1; fi
+pnr_json=mapped.json
+if [ "${CUSTOM_PLACER:-0}" = "1" ]; then
+    python3 "$root/tools/pnr/placer.py" --json mapped.json --cst "$here/pins.cst" \
+        --out placed.json --report place_report.json
+    pnr_json=placed.json
+fi
 nextpnr-himbaechel --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3 \
     --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt "cst=$here/pins.cst" \
-    --freq 54 --json mapped.json --write routed.json --report timing.json >route.log 2>&1
+    --freq 54 --json "$pnr_json" --write routed.json --report timing.json >route.log 2>&1
 gowin_pack -d GW2A-18C -o scene.fs routed.json

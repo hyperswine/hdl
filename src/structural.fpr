@@ -21,6 +21,7 @@ moduleText name inputs outputs inouts wires body =
   if List.len names != List.len (L.unique names) or not (L.all (fn pair -> case pair of (n,w) -> I.validName n and w > 0) entries)
     then error "duplicate or invalid wire in module {name}"
     else strJoin "\n" (["module {ref name}"] + I.portDecls io 1 + List.map net wires + body + ["end",""]).
+lines prefix pairs = List.map (fn pair -> case pair of (n,v) -> "    {prefix} {ref n} {v}") pairs.
 
 noNames = M.empty Ord.string.
 assertOk errs = case errs of
