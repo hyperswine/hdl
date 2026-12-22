@@ -1,0 +1,123 @@
+// Random reads, fetches, byte stores and restarts through the real fabric,
+// cache and SDRAM controller. The scanout and two GPU readers compete for
+// the chip. Every answer must match a reference copy of memory.
+`timescale 1ns/1ps
+module cache_tb;
+    reg clk=0,rst=1;
+    always #1 clk=!clk;
+    wire [2:0] cmd; wire [1:0] bank; wire [10:0] ma; wire [3:0] dqm; wire [31:0] dout; wire drive;
+    reg [31:0] dq=0,stage=0;
+    system dut(.clk(clk),.rst(rst),.uart_rx(1'b1),.sd_dat0(1'b1),.clk_27m(1'b0),
+        .O_sdram_ras_n(cmd[2]),.O_sdram_cas_n(cmd[1]),.O_sdram_wen_n(cmd[0]),
+        .O_sdram_ba(bank),.O_sdram_addr(ma),.O_sdram_dqm(dqm),.dq_out(dout),.dq_drive(drive),.dq_in(dq));
+
+    // The chip: one open row a bank, CAS latency two, precharge with A10.
+    reg [31:0] chip [0:2097151]; reg [31:0] model [0:2097151];
+    reg [10:0] row [0:3]; reg [3:0] open=0; integer since [0:3];
+    integer i,closed [0:3];
+    wire [20:0] place={bank,row[bank],ma[7:0]};
+    always @(posedge clk) begin
+        for(i=0;i<4;i=i+1) begin since[i]<=since[i]+1; closed[i]<=closed[i]+1; end
+        dq<=stage; stage<=32'hdeadbeef;
+        if(!rst) case(cmd)
+          3: begin
+            if(open[bank]) $fatal(1,"activate on an open bank");
+            if(closed[bank]<1) $fatal(1,"precharge time");
+            row[bank]<=ma; open[bank]<=1; since[bank]<=0;
+          end
+          4: begin
+            if(!open[bank] || !drive) $fatal(1,"write without a row or drive");
+            for(i=0;i<4;i=i+1) if(!dqm[i]) chip[place][8*i+:8]<=dout[8*i+:8];
+            if(ma[10]) begin open[bank]<=0; closed[bank]<=0; end
+          end
+          5: begin
+            if(!open[bank] || since[bank]<0) $fatal(1,"read without a row");
+            stage<=chip[place];
+            if(ma[10]) begin open[bank]<=0; closed[bank]<=0; end
+          end
+          2: open<=0;
+          1: if(open!=0) $fatal(1,"refresh with an open row");
+          default: ;
+        endcase
+    end
+
+    // The processor's side of the bus. It holds a request until the answer
+    // and always leaves the bus idle for the clock before a fetch.
+    reg valid=0,write=0,fetch=0; reg [31:0] addr=0,wdata=0,ahead=0; reg [3:0] mask=0;
+    reg vertex=0,cmdreq=0;
+    integer n=0,hits=0,quick=0,waited=0,launches=0,seed=1,gap=0,restarts=0,slow=0;
+    reg [31:0] pc=32'h80001000; reg [31:0] hot;
+    integer kind;
+    // Settled in the middle of the clock, used just after its end.
+    reg done=0,bad=0; reg [31:0] answer; integer up=0;
+    initial begin
+        for(i=0;i<2097152;i=i+1) begin chip[i]=i*32'h9e3779b1; model[i]=i*32'h9e3779b1; end
+        for(i=0;i<4;i=i+1) begin since[i]=0; closed[i]=9; end
+        force dut.pix=clk; force dut.video_reset=rst;
+        force dut.bus_valid=valid; force dut.bus_write=write; force dut.bus_addr=addr;
+        force dut.bus_wdata=wdata; force dut.bus_mask=mask; force dut.bus_fetch=fetch;
+        force dut.bus_atomic=1'b0; force dut.pc=ahead; force dut.fetch_pc=ahead; force dut.cpu_rst=rst;
+        force dut.vertex_req=vertex; force dut.vertex_addr=32'h80123450; force dut.cmd_req=cmdreq; force dut.cmd_addr=16'h4321;
+        repeat(4) @(negedge clk); rst=0;
+        repeat(6000000) @(negedge clk);
+        $fatal(1,"timeout after %d",n);
+    end
+    task choose; begin
+        kind=$random(seed)&15;
+        hot=32'h80001000+(($random(seed)&3)*32'h2000)+(($random(seed)&1023)<<2);
+        write=0; fetch=0; mask=15; wdata=$random(seed);
+        if(kind<8) begin
+            fetch=1; pc=(kind<6) ? pc+4 : hot; addr=pc;
+        end else if(kind<11) addr=hot;
+        else if(kind<13) begin addr=hot; write=1; mask=$random(seed); end
+        else if(kind==13) begin
+            // Uncached commands, the first cached byte of the page tail and the last uncached.
+            case($random(seed)&3)
+              0: addr=32'h806b0000; 1: addr=32'h806afff0; 2: addr=32'h806ff000; default: addr=32'h807a8000;
+            endcase
+            addr=addr+(($random(seed)&3)<<2); write=$random(seed);
+        end
+        else if(kind==14) begin addr=32'h20000000+(($random(seed)&63)<<2); write=1; end
+        else begin addr=32'h10004004; write=1; launches=launches+1; end
+    end endtask
+    always @(negedge clk) begin
+        done=dut.ack; answer=dut.rdata; bad=dut.fault;
+        up=up+1;
+      if(!rst && up>12000) begin
+        vertex=vertex ? !dut.vertex_done : ($random(seed)&63)==0;
+        cmdreq=cmdreq ? !(dut.cmd_valid && dut.cmd_index==19) : ($random(seed)&127)==0;
+      end
+    end
+    // Drive just after the rising edge, as the registers of the CPU would.
+    always @(posedge clk) begin #0.2; if(!rst) begin
+        if(valid && done) begin
+            if(bad) $fatal(1,"fault at %h",addr);
+            if(addr[31]) begin
+                if(write) begin
+                    for(i=0;i<4;i=i+1) if(mask[i]) model[addr[22:2]][8*i+:8]=wdata[8*i+:8];
+                end else if(answer!==model[addr[22:2]])
+                    $fatal(1,"%d: %h read %h, expected %h",n,addr,answer,model[addr[22:2]]);
+                if(waited==0) quick=quick+1; else if(waited==1) hits=hits+1; else slow=slow+waited+1;
+            end else if(addr[28] && !addr[29] && dut.mem_req && dut.mem_write) $fatal(1,"device passed a buffered store");
+            valid=0; n=n+1; waited=0; gap=$random(seed)&3;
+            choose; ahead=fetch ? addr : $random(seed);
+            if(n==60000) gap=400;
+        end else if(valid) begin
+            waited=waited+1;
+            if(waited>3000) $fatal(1,"%d: no answer at %h",n,addr);
+            // A restart drops the request. Its late answer must go nowhere.
+            if(waited==4 && ($random(seed)&255)==0) begin
+                valid=0; waited=0; restarts=restarts+1; gap=$random(seed)&3; if(!write || !addr[31]) choose; else begin write=0; end
+                ahead=addr;
+            end
+        end else if(gap!=0) begin
+            gap=gap-1;
+            if(gap==0 && n>=60000) begin
+                for(i=0;i<2097152;i=i+1) if(chip[i]!==model[i]) $fatal(1,"memory differs at %h",i);
+                $display("PASS cache: %0d requests, %0d one-clock, %0d two-clock, %0d device launches, %0d restarts",n,quick,hits,launches,restarts);
+                $display("other requests took %0d clocks each",slow/(n-quick-hits+1));
+                $finish;
+            end
+        end else if(up>12000) valid=1;
+    end end
+endmodule

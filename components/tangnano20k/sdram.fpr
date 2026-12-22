@@ -23,10 +23,15 @@ controllerFor = geometryController False.
 # writer to the 32-word port. Latch the chosen owner only on acceptance.
 # Competing requesters hold their requests and addresses through their
 # own completion. Scanout and descriptor fetch retain their priorities.
-geometryController geo scale video piped =
+geometryController geo = cachedController geo False.
+# A cache fill reads the eight-word line around fill_addr in one row, from
+# that word and wrapping. fill_ack accepts it. fill_col counts the words.
+cachedController geo fills scale video piped =
+  stateWidth = if fills then 4 else 3;
   countWidth = 12 + scale;
   ageWidth = 8 + scale;
-  state = H.register "state" 3 powerUp;
+  state = H.register "state" stateWidth powerUp;
+  to = c stateWidth;
   count = H.register "count" countWidth 0;
   age = H.register "refresh_age" ageWidth 0;
   command = H.register "command" 3 7;
@@ -61,7 +66,11 @@ geometryController geo scale video piped =
   bin = if geo then H.inputBool "bin_req" else c 1 0;
   binSlot = H.inputBits "bin_slot" 16;
   binOwner = H.register "bin_owner" 1 0;
-  save = both (both ordinary (S.inv demand)) (if geo then S.either bin (H.inputBool "tile_req") else H.inputBool "tile_req");
+  filling = if fills then phase 8 else c 1 0;
+  fillReq = if fills then H.inputBool "fill_req" else c 1 0;
+  fillAddr = H.input32 "fill_addr";
+  fill = both (both ordinary (S.inv demand)) fillReq;
+  save = both (both ordinary (S.inv (S.either demand fillReq))) (if geo then S.either bin (H.inputBool "tile_req") else H.inputBool "tile_req");
   rowWrite = if geo then mux bin (H.slice 13 3 binSlot) (H.slice 13 3 tileAddr) else H.slice 13 3 tileAddr;
   bankWrite = if geo then mux bin (H.slice 15 14 binSlot) (c 2 3) else c 2 3;
   slotWrite = if geo then mux binOwner.current (H.trunc 3 binSlot) (H.trunc 3 tileAddr) else H.trunc 3 tileAddr;
@@ -81,6 +90,9 @@ geometryController geo scale video piped =
   push = both streaming (H.ult col (c countWidth 32));
   pop = both loading (H.ult col (c countWidth 20));
   beat = both loading (H.ult sample (c countWidth 20));
+  fillPop = both filling (H.ult col (c countWidth 8));
+  fillBeat = both filling (H.ult sample (c countWidth 8));
+  fillCol = S.pack [is col 7,c 2 0,H.slice 9 5 fillAddr,H.add (H.slice 4 2 fillAddr) (H.trunc 3 col)];
   tileDone = both streaming (tick 36);
   tileCol = S.pack [is col 31,c 2 0,slotWrite,H.trunc 5 col];
   cmdCol = S.pack [is col 19,c 2 0,H.trunc 3 cmdAddr,H.trunc 5 col];
@@ -89,21 +101,24 @@ geometryController geo scale video piped =
   reading = both cas (S.inv write.current);
   capture = both (at access (scale + 2)) (S.inv write.current);
   driveNow = if piped then S.either writing push else writing;
-  nextState = S.choose ([(at powerUp (5400 * scale),c 3 configure),(at configure (12 * scale),c 3 idle),
-    (refresh,c 3 refreshing)] + (if video then [(fetch,c 3 6),(both page (tick 261),c 3 idle)] else Nil)
-    + (if piped then [(S.either load save,c 3 7),(tileDone,c 3 idle),(both loading (tick 25),c 3 idle)] else Nil)
-    + [(accept,c 3 access),(at refreshing (4 * scale),c 3 idle),
-    (at access (scale + 3),c 3 complete),(phase complete,c 3 idle)]) state.current;
+  nextState = S.choose ([(at powerUp (5400 * scale),to configure),(at configure (12 * scale),to idle),
+    (refresh,to refreshing)] + (if video then [(fetch,to 6),(both page (tick 261),to idle)] else Nil)
+    + (if piped then [(S.either load save,to 7),(tileDone,to idle),(both loading (tick 25),to idle)] else Nil)
+    + (if fills then [(fill,to 8),(both filling (tick 13),to idle)] else Nil)
+    + [(accept,to access),(at refreshing (4 * scale),to idle),
+    (at access (scale + 3),to complete),(phase complete,to idle)]) state.current;
   precharge = at configure 0;
   setMode = at configure (9 * scale);
   issueRefresh = S.either refresh (S.either (at configure scale) (at configure (5 * scale)));
   cmd = S.choose ([(precharge,c 3 2),(issueRefresh,c 3 1),(setMode,c 3 0)] +
     (if video then [(S.either accept fetch,c 3 3),(issue,c 3 5)] else [(accept,c 3 3)]) +
     (if piped then [(S.either load save,c 3 3),(push,c 3 4),(pop,c 3 5)] else Nil) +
+    (if fills then [(fill,c 3 3),(fillPop,c 3 5)] else Nil) +
     [(writing,c 3 4),(reading,c 3 5)]) (c 3 7);
   newAddress = S.choose ([(precharge,c 11 1024),(setMode,c 11 32)] +
     (if video then [(fetch,row),(issue,pageAddr)] else Nil)
     + (if piped then [(load,H.slice 13 3 cmdAddr),(save,rowWrite),(push,tileCol),(pop,cmdCol)] else Nil)
+    + (if fills then [(fill,H.slice 20 10 fillAddr),(fillPop,fillCol)] else Nil)
     + [(accept,H.slice 20 10 addr),(cas,H.concat (c 3 4) column.current)]) address.current;
   tileData = H.register "tile_data" 32 0;
   H.elaborateSeq ((if geo then [own.bindNextEn accept vertex,binOwner.bindNextEn save bin] else Nil) + (if piped then [store.bindNextEn (S.either save load) save,
@@ -113,14 +128,16 @@ geometryController geo scale video piped =
     age.bindNext (mux refresh (c ageWidth 0) (mux due age.current (H.add age.current (c ageWidth 1)))),
     command.bindNext cmd,address.bindNext newAddress,
     bank.bindNext (S.choose ((if video then [(fetch,c 2 3)] else Nil)
-      + (if piped then [(save,bankWrite),(load,H.slice 15 14 cmdAddr)] else Nil) + [(accept,H.slice 22 21 addr)]) bank.current),
+      + (if piped then [(save,bankWrite),(load,H.slice 15 14 cmdAddr)] else Nil)
+      + (if fills then [(fill,H.slice 22 21 fillAddr)] else Nil) + [(accept,H.slice 22 21 addr)]) bank.current),
     column.bindNext (mux accept (H.slice 9 2 addr) column.current),
     write.bindNext (mux accept (if geo then both (S.inv vertex) (H.inputBool "bus_write") else H.inputBool "bus_write") write.current),
     payload.bindNext (mux accept (H.input32 "bus_wdata") payload.current),
     savedMask.bindNext (mux accept (H.inputBits "bus_mask" 4) savedMask.current),
     mask.bindNext (mux writing (H.bitNot savedMask.current) (c 4 0)),drive.bindNext driveNow,
     result.bindNext (mux capture (H.input32 "dq_in") result.current)])
-    ((if geo then [("vertex_done",both (phase complete) own.current),("bin_done",both tileDone binOwner.current)] else Nil)
+    ((if fills then [("fill_ack",fill),("fill_valid",fillBeat),("fill_col",H.trunc 3 sample)] else Nil)
+     + (if geo then [("vertex_done",both (phase complete) own.current),("bin_done",both tileDone binOwner.current)] else Nil)
      + (if piped then [("cmd_valid",beat),("cmd_index",H.trunc 5 sample),
        ("tile_col",H.trunc 5 count.current),("tile_done",if geo then both tileDone (S.inv binOwner.current) else tileDone)] else Nil)
      + (if video then [("line_ack",fetch),("line_valid",strobe),("line_col",H.trunc 8 sample)] else Nil)

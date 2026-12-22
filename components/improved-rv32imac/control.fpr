@@ -156,4 +156,4 @@ configured machine scene =
     ("instruction",insn.current),("halfword",H.trunc 16 raw.current),("short_insn",short),
     ("pc",pc.current),("memory_word",old.current),("div_start",both exec divOp),
     ("rf_write",both retire (H.inputBool "write_rd")),("wb",wb),("halted",if machine then H.constBool False else halted),("trap_cause",cause.current)]
-    + (if machine then trapPorts else counterPorts) + (if scene then [("ext_retire",retire)] else Nil)).
+    + (if machine then trapPorts else counterPorts) + (if scene then [("ext_retire",retire)] + (if machine then [("fetch_pc",target.current)] else Nil) else Nil)).
