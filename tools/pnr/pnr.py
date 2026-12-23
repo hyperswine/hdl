@@ -29,7 +29,7 @@ if str(_THIS_DIR) not in sys.path:
 if str(_THIS_DIR.parent) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR.parent))
 
-from pnr import packer, placer  # noqa: E402
+from pnr import gw2a18c, packer, placer  # noqa: E402
 from pnr.rrg import GW2A18CRRG, ensure_apycula_importable  # noqa: E402
 from pnr.router import route_netlist  # noqa: E402
 from pnr.sta import load_nextpnr_timing  # noqa: E402
@@ -214,13 +214,14 @@ def run_hybrid(
 
         with json_path.open() as f:
             raw_netlist = json.load(f)
-        placed_nl, report = placer.place_macros(raw_netlist, cst_path)
+        # place_netlist writes the BEL attributes into raw_netlist itself.
+        report = placer.place_netlist(raw_netlist, gw2a18c.parse_cst(cst_path), mode="macros")
         with placed_macros.open("w") as f:
-            json.dump(placed_nl, f)
+            json.dump(raw_netlist, f)
         print(
-            f"Custom macro placer: DSP={len(report.dsp_placements)}, "
-            f"BSRAM={len(report.bsram_placements)}, "
-            f"HPWL {report.hpwl_initial:.1f} -> {report.hpwl_final:.1f}"
+            f"Custom macro placer: DSP={report.dsp_count}, "
+            f"BSRAM={report.bsram_count}, "
+            f"HPWL {report.macro_hpwl_initial:.1f} -> {report.macro_hpwl_final:.1f}"
         )
 
         _run_nextpnr(placed_macros, cst_path, nextpnr_routed, freq=freq, seed=seed, timing_report=timing_json)

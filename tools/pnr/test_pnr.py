@@ -11,7 +11,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-sys.path.insert(0, str(ROOT / "tools" / "pnr"))
 
 from pnr import gw2a18c, packer, pnr as pnr_cli  # noqa: E402
 from pnr.rrg import ensure_apycula_importable  # noqa: E402

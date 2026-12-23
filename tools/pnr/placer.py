@@ -363,6 +363,23 @@ def _refine_macro_swaps(
     return assignment
 
 
+def _dff_control_key(cell: dict) -> Tuple:
+    """What the two flip-flops of a slice pair must agree on: they share one
+    clock, one enable and one set/reset wire."""
+    conns = cell.get("connections", {})
+    ctype = cell.get("type", "")
+
+    def bit(*names: str):
+        for n in names:
+            b = conns.get(n)
+            if b:
+                return b[0]
+        return None
+
+    kind = ctype[:-1] if ctype.endswith("E") else ctype
+    return (kind, bit("CLK"), bit("CE"), bit("RESET", "SET", "PRESET", "CLEAR"))
+
+
 def _legalize_standalone_logic(
     cells: Dict[str, dict],
     pos: Dict[str, Tuple[float, float]],
@@ -373,43 +390,119 @@ def _legalize_standalone_logic(
 
     Leaves cells directly attached to ALU carry chains or MUX2_LUT5..8 F-muxes
     unconstrained so nextpnr-himbaechel keeps hardwired intra-CLB macros legal.
+
+    A slice is LUT i with flip-flop i (i < 6; LUT 6 and 7 have none), and the
+    flip-flop's D comes only from that LUT's output.  So:
+      - a flip-flop fed by one of these LUTs goes in that LUT's slice;
+      - any other flip-flop takes a whole slice, its LUT left free to pass D
+        through;
+      - a LUT alone takes a slice whose flip-flop then stays empty;
+      - flip-flops 0/1, 2/3 and 4/5 share clock, enable and set/reset.
+
+    A LUT that feeds a flip-flop's D is pinned only together with one of those
+    flip-flops.  Pinned without one, nextpnr-himbaechel (0.9-99-g4ace8952)
+    accepts the constraint and then dies in its placer with an uncaught
+    std::out_of_range from dict::at(); such a LUT is left for nextpnr to place.
     """
     protected_nets: Set[int] = set()
     for cname, cell in cells.items():
         if cell.get("type", "") in PROTECTED_CHAIN_TYPES:
             protected_nets.update(cell_nets.get(cname, set()))
 
-    clbs = gw2a18c.clb_tiles()
-    lut_used: Dict[Tuple[int, int], int] = defaultdict(int)
-    dff_used: Dict[Tuple[int, int], int] = defaultdict(int)
-    placed: Dict[str, gw2a18c.BelSite] = {}
+    def bits_of(cell: dict) -> Set[int]:
+        return {
+            b for bl in cell.get("connections", {}).values() for b in bl if isinstance(b, int)
+        }
 
     candidates = [
         cname
         for cname, cell in sorted(cells.items())
         if cell.get("type", "") in (LUT_TYPES | DFF_TYPES)
-        and not (cell_nets.get(cname, set()) & protected_nets)
+        and not (bits_of(cell) & protected_nets)
     ]
+
+    # Pair each flip-flop with the candidate LUT that drives its D, one flip-flop per LUT.
+    lut_by_out: Dict[int, str] = {}
+    for cname in candidates:
+        if cells[cname]["type"] in LUT_TYPES:
+            fb = cells[cname].get("connections", {}).get("F", [])
+            if fb and isinstance(fb[0], int):
+                lut_by_out[fb[0]] = cname
+    dff_of_lut: Dict[str, str] = {}
+    paired_dffs: Set[str] = set()
+    for cname in candidates:
+        if cells[cname]["type"] in DFF_TYPES:
+            db = cells[cname].get("connections", {}).get("D", [])
+            lut = lut_by_out.get(db[0]) if db and isinstance(db[0], int) else None
+            if lut is not None and lut not in dff_of_lut:
+                dff_of_lut[lut] = cname
+                paired_dffs.add(cname)
+
+    # LUTs that feed some flip-flop's D but have no flip-flop to be pinned with.
+    d_bits: Set[int] = set()
+    for cell in cells.values():
+        if cell.get("type", "") in DFF_TYPES:
+            db = cell.get("connections", {}).get("D", [])
+            if db and isinstance(db[0], int):
+                d_bits.add(db[0])
+    unpinned = {lut for bit, lut in lut_by_out.items() if bit in d_bits and lut not in dff_of_lut}
+    candidates = [c for c in candidates if c not in unpinned]
+
+    clbs = gw2a18c.clb_tiles()
+    n_dff = len(gw2a18c.DFF_SUBS)
+    n_lut = len(gw2a18c.LUT_SUBS)
+    slice_used: Dict[Tuple[int, int], Set[int]] = defaultdict(set)
+    pair_key: Dict[Tuple[int, int, int], Tuple] = {}
+    placed: Dict[str, gw2a18c.BelSite] = {}
+
+    def free_slot(tile: Tuple[int, int], key: Optional[Tuple]) -> Optional[int]:
+        used = slice_used[tile]
+        if key is None:
+            # A LUT alone: the slices without a flip-flop first.
+            for i in list(range(n_dff, n_lut)) + list(range(n_dff)):
+                if i not in used:
+                    return i
+            return None
+        for i in range(n_dff):
+            if i not in used and pair_key.get((tile[0], tile[1], i // 2), key) == key:
+                return i
+        return None
+
+    def take(cname: str, key: Optional[Tuple]) -> Tuple[Tuple[int, int], int]:
+        tx, ty = pos[cname]
+        best = None
+        for t in clbs:
+            if len(slice_used[t]) >= n_lut:
+                continue
+            d = (abs(t[0] - tx) + abs(t[1] - ty), len(slice_used[t]), t[0], t[1])
+            if best is not None and d >= best[0]:
+                continue
+            i = free_slot(t, key)
+            if i is not None:
+                best = (d, t, i)
+        if best is None:
+            raise ValueError(f"No free logic slice left for {cname}")
+        _, tile, i = best
+        slice_used[tile].add(i)
+        if key is not None:
+            pair_key[(tile[0], tile[1], i // 2)] = key
+        return tile, i
+
+    def put(cname: str, tile: Tuple[int, int], bel: str) -> None:
+        placed[cname] = gw2a18c.BelSite(x=tile[0], y=tile[1], bel=bel)
+        pos[cname] = (float(tile[0]), float(tile[1]))
 
     for cname in candidates:
         ctype = cells[cname]["type"]
-        tx, ty = pos[cname]
         if ctype in LUT_TYPES:
-            tile = min(
-                (t for t in clbs if lut_used[t] < len(gw2a18c.LUT_SUBS)),
-                key=lambda t: (abs(t[0] - tx) + abs(t[1] - ty), lut_used[t], t[0], t[1]),
-            )
-            slot = gw2a18c.LUT_SUBS[lut_used[tile]]
-            lut_used[tile] += 1
-        else:
-            tile = min(
-                (t for t in clbs if dff_used[t] < len(gw2a18c.DFF_SUBS)),
-                key=lambda t: (abs(t[0] - tx) + abs(t[1] - ty), dff_used[t], t[0], t[1]),
-            )
-            slot = gw2a18c.DFF_SUBS[dff_used[tile]]
-            dff_used[tile] += 1
-        placed[cname] = gw2a18c.BelSite(x=tile[0], y=tile[1], bel=slot)
-        pos[cname] = (float(tile[0]), float(tile[1]))
+            dff = dff_of_lut.get(cname)
+            tile, i = take(cname, _dff_control_key(cells[dff]) if dff else None)
+            put(cname, tile, gw2a18c.LUT_SUBS[i])
+            if dff:
+                put(dff, tile, gw2a18c.DFF_SUBS[i])
+        elif cname not in paired_dffs:
+            tile, i = take(cname, _dff_control_key(cells[cname]))
+            put(cname, tile, gw2a18c.DFF_SUBS[i])
 
     return placed
 

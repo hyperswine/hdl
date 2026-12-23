@@ -127,6 +127,53 @@ class TestDomainPlacer(unittest.TestCase):
         self.assertIn("/LUT", res.bel_map["soc.cpu.lut0"])
         self.assertIn("/DFF", res.bel_map["soc.cpu.dff0"])
 
+    def test_all_mode_keeps_slices_legal(self) -> None:
+        """A flip-flop sits with the LUT that feeds it, or alone in its slice,
+        and the two flip-flops of a pair share clock, enable and reset."""
+        cells = {
+            "clk_ibuf": {"type": "IBUF", "connections": {"I": [2], "O": [10]}},
+            "out_obuf": {"type": "OBUF", "connections": {"I": [3], "O": [4]}},
+        }
+        bit = 100
+        for i in range(40):
+            f, q = bit, bit + 1
+            bit += 2
+            cells[f"l{i}"] = {"type": "LUT2", "connections": {"I0": [q], "I1": [3], "F": [f]}}
+            # Every third flip-flop is fed from elsewhere; resets alternate.
+            d = f if i % 3 else 3
+            cells[f"d{i}"] = {
+                "type": "DFFRE",
+                "connections": {"D": [d], "CLK": [10], "CE": [50 + i % 2], "RESET": [60 + i % 4 // 2], "Q": [q]},
+            }
+        nl = {"modules": {"top": {"ports": {"clk": {"direction": "input", "bits": [2]}}, "cells": cells}}}
+        # A LUT feeding a flip-flop that cannot be pinned (it sits on a carry
+        # chain's net) is left alone: nextpnr crashes on such a LUT pinned by itself.
+        cells["carry"] = {"type": "ALU", "connections": {"I0": [901], "SUM": [902]}}
+        cells["lone_lut"] = {"type": "LUT2", "connections": {"I0": [3], "I1": [3], "F": [900]}}
+        cells["chain_dff"] = {
+            "type": "DFFRE",
+            "connections": {"D": [900], "CLK": [10], "CE": [50], "RESET": [60], "Q": [901]},
+        }
+        res = placer.place_netlist(nl, {"clk": (0, 6)}, mode="all")
+        self.assertEqual(res.logic_count, 80)
+        self.assertNotIn("lone_lut", res.bel_map)
+        self.assertNotIn("chain_dff", res.bel_map)
+        self.assertEqual(len(set(res.bel_map.values())), len(res.bel_map))
+
+        at = {bel: c for c, bel in res.bel_map.items()}
+        pairs = {}
+        for c, bel in res.bel_map.items():
+            tile, sub = bel.split("/")
+            if not sub.startswith("DFF"):
+                continue
+            i = int(sub[3:])
+            conns = cells[c]["connections"]
+            lut = at.get(f"{tile}/LUT{i}")
+            if lut is not None:
+                self.assertEqual(cells[lut]["connections"]["F"], conns["D"], msg=f"{c} shares a slice with {lut}")
+            key = (conns["CLK"], conns["CE"], conns["RESET"])
+            self.assertEqual(pairs.setdefault((tile, i // 2), key), key, msg=f"{c} at {bel}")
+
 
 if __name__ == "__main__":
     unittest.main()
