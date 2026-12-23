@@ -209,6 +209,17 @@ class TestRouterUnit(unittest.TestCase):
     def test_e2e_rtlil_uart_hello_route_and_pack(self) -> None:
         self._run_e2e_pack("build/rtlil_uart_hello_pnr.json", min_routed_nets=130)
 
+    def test_python_fallback_blinky(self) -> None:
+        in_path = os.path.join(REPO_ROOT, "build/blinky_tn20k_pnr.json")
+        if not os.path.exists(in_path):
+            self.skipTest("build/blinky_tn20k_pnr.json not built yet")
+        with open(in_path) as f:
+            nl = json.load(f)
+        _routed, stats, sta = route_netlist(nl, rrg=self._rrg, max_iters=15, engine="python")
+        self.assertEqual(stats.overflow, 0)
+        self.assertEqual(stats.failed_sinks, 0)
+        self.assertTrue(sta.domains)
+
 
 if __name__ == "__main__":
     ensure_apycula_importable()

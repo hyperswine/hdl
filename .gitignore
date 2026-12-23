@@ -6,3 +6,5 @@ build/
 *.json
 .DS_Store
 __pycache__/
+tools/pnr/_astar_core.dylib
+tools/pnr/_astar_core.so

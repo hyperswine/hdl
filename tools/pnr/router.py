@@ -435,10 +435,12 @@ class PathFinderRouter:
         )
 
 
-def _extract_nets_and_occupied(
+def _extract_raw_nets_and_occupied(
     netlist: dict, rrg: GW2A18CRRG
-) -> Tuple[List[NetSpec], Set[Tuple[int, int, int]], Dict[int, str]]:
-    """Extract routable NetSpecs, occupied LUT slots, and bit->netname mapping."""
+) -> Tuple[List["NativeNetSpec"], Set[Tuple[int, int, int]], Dict[int, str]]:
+    """Extract routable nets as raw (row, col, wire) tuples, occupied LUTs, and bit->netname."""
+    from native_router import NativeNetSpec
+
     top = next(iter(netlist["modules"].values()))
     cells = top.get("cells", {})
     netnames = top.get("netnames", {})
@@ -451,7 +453,7 @@ def _extract_nets_and_occupied(
 
     occupied_luts: Set[Tuple[int, int, int]] = set()
     bufg_bel_by_name: Dict[str, str] = {}
-    drivers: Dict[int, Tuple[str, str, str]] = {}  # bit -> (cell_name, cell_type, port)
+    drivers: Dict[int, Tuple[str, str, str]] = {}
     sinks: Dict[int, List[Tuple[str, str, str]]] = defaultdict(list)
 
     for cname, cdata in cells.items():
@@ -486,17 +488,15 @@ def _extract_nets_and_occupied(
                 else:
                     sinks[b].append((cname, ctype, port))
 
-    # Match BUFG cells to clock nets by naming convention (nextpnr creates `<clk>_BUFG`)
-    # or by explicit BUFG.I connection.
     bufg_for_bit: Dict[int, str] = {}
-    for b, (drv_c, drv_t, drv_p) in drivers.items():
+    for b in drivers:
         nname = bit_to_name.get(b, "")
         for bc, bbel in bufg_bel_by_name.items():
             if nname and (bc == f"{nname}_BUFG" or bc.startswith(f"{nname}_BUFG")):
                 bufg_for_bit[b] = bbel
                 break
 
-    specs: List[NetSpec] = []
+    specs: List[NativeNetSpec] = []
     all_bits = sorted(set(drivers.keys()) | set(sinks.keys()))
     for b in all_bits:
         nname = bit_to_name.get(b, f"net_{b}")
@@ -508,48 +508,39 @@ def _extract_nets_and_occupied(
         drv_c, drv_t, drv_p = drv
         drv_bel = cells[drv_c].get("attributes", {}).get("NEXTPNR_BEL") or cells[drv_c].get("attributes", {}).get("BEL", "")
 
-        # Constant power nets
         if drv_t in ("GOWIN_VCC", "GOWIN_GND"):
             const_w = "VCC" if drv_t == "GOWIN_VCC" else "VSS"
-            sink_nids: List[int] = []
+            sink_tws = []
             for sc, st, sp in snk_list:
                 sbel = cells[sc].get("attributes", {}).get("NEXTPNR_BEL") or cells[sc].get("attributes", {}).get("BEL", "")
                 tw = rrg.cell_pin_wire(st, sbel, sp)
                 if tw is not None:
-                    sink_nids.append(rrg.node_id(*tw))
-            if sink_nids:
+                    sink_tws.append(tw)
+            if sink_tws:
                 specs.append(
-                    NetSpec(
-                        net_id=b,
-                        name=nname,
-                        src_node=None,
-                        sink_nodes=sorted(set(sink_nids)),
-                        const_wire=const_w,
+                    NativeNetSpec(
+                        net_id=b, name=nname, src_tw=None,
+                        sink_tws=sorted(set(sink_tws)), const_wire=const_w,
                     )
                 )
             continue
 
         src_tw = rrg.cell_pin_wire(drv_t, drv_bel, drv_p)
         if src_tw is None:
-            # Hardwired carry-chain COUT or external pad
             if drv_t == "ALU" and drv_p == "COUT":
                 parsed = parse_bel(drv_bel)
                 if parsed is not None:
                     r, c, bel = parsed
                     idx = bel[3:] if bel.startswith("ALU") else "0"
                     specs.append(
-                        NetSpec(
-                            net_id=b,
-                            name=nname,
-                            src_node=None,
-                            sink_nodes=[],
+                        NativeNetSpec(
+                            net_id=b, name=nname, src_tw=None, sink_tws=[],
                             hardwired_root=format_wire(r, c, f"COUT{idx}"),
                         )
                     )
             continue
 
-        src_nid = rrg.node_id(*src_tw)
-        sink_nids = []
+        sink_tws = []
         is_clock = False
         for sc, st, sp in snk_list:
             if sp in ("CLK", "CLKA", "CLKB"):
@@ -557,35 +548,26 @@ def _extract_nets_and_occupied(
             sbel = cells[sc].get("attributes", {}).get("NEXTPNR_BEL") or cells[sc].get("attributes", {}).get("BEL", "")
             tw = rrg.cell_pin_wire(st, sbel, sp)
             if tw is not None:
-                sink_nids.append(rrg.node_id(*tw))
+                sink_tws.append(tw)
 
-        bufg_in_nid: Optional[int] = None
+        bufg_in_tw = None
         if is_clock and b in bufg_for_bit:
-            btw = rrg.cell_pin_wire("BUFG", bufg_for_bit[b], "I")
-            if btw is not None:
-                bufg_in_nid = rrg.node_id(*btw)
+            bufg_in_tw = rrg.cell_pin_wire("BUFG", bufg_for_bit[b], "I")
 
-        if not sink_nids:
-            # Hardwired-only sink (e.g. LUT.F -> MUX2_LUT5.I0/I1)
+        if not sink_tws:
             specs.append(
-                NetSpec(
-                    net_id=b,
-                    name=nname,
-                    src_node=None,
-                    sink_nodes=[],
+                NativeNetSpec(
+                    net_id=b, name=nname, src_tw=None, sink_tws=[],
                     hardwired_root=format_wire(*src_tw),
                 )
             )
             continue
 
         specs.append(
-            NetSpec(
-                net_id=b,
-                name=nname,
-                src_node=src_nid,
-                sink_nodes=sorted(set(sink_nids)),
-                is_clock=is_clock,
-                bufg_in_node=bufg_in_nid,
+            NativeNetSpec(
+                net_id=b, name=nname, src_tw=src_tw,
+                sink_tws=sorted(set(sink_tws)),
+                is_clock=is_clock, bufg_in_tw=bufg_in_tw,
             )
         )
 
@@ -608,10 +590,27 @@ def _serialize_routing(spec: NetSpec, route: Optional[NetRoute], rrg: GW2A18CRRG
     return ";".join(triples)
 
 
+def _serialize_native_routing(spec, route, nrouter) -> str:
+    if spec.hardwired_root is not None:
+        return f"{spec.hardwired_root};;1"
+    if route is None:
+        return ""
+
+    triples: List[str] = []
+    strength = "5" if spec.is_clock else "1"
+    if spec.const_wire is None:
+        for rn in sorted(route.root_nodes):
+            triples.append(f"{nrouter.node_root_wire_str(rn)};;{strength}")
+    for _dst, eid in route.edge_ids.items():
+        triples.append(nrouter.format_edge_triple(eid, strength))
+    return ";".join(triples)
+
+
 def route_netlist(
     netlist: dict,
     rrg: Optional[GW2A18CRRG] = None,
     max_iters: int = 30,
+    engine: str = "auto",
 ) -> Tuple[dict, RouteStats, STAReport]:
     """Strip existing ROUTING, route all nets with PathFinder, emit routed JSON, and run STA."""
     if rrg is None:
@@ -625,34 +624,102 @@ def route_netlist(
         attrs = ndata.setdefault("attributes", {})
         attrs["ROUTING"] = ""
 
-    specs, occupied_luts, _bit_to_name = _extract_nets_and_occupied(out, rrg)
-    routable = [s for s in specs if s.hardwired_root is None]
-    spec_by_bit = {s.net_id: s for s in specs}
+    use_native = engine in ("auto", "native")
+    nlib = None
+    if use_native:
+        from native_router import NativeGW2A18CRouter, load_native_lib
+        nlib = load_native_lib()
+        if nlib is None and engine == "native":
+            raise RuntimeError("Native C99 router requested but clang/gcc is unavailable")
 
-    pf = PathFinderRouter(rrg, occupied_luts=occupied_luts, max_iters=max_iters)
-    stats = pf.route_all(routable)
+    raw_specs, occupied_luts, _bit_to_name = _extract_raw_nets_and_occupied(out, rrg)
 
-    # Write ROUTING strings back onto netnames (avoiding duplicate emission for aliases)
-    emitted_bits: Set[int] = set()
-    for nname, ndata in top.get("netnames", {}).items():
-        bits = ndata.get("bits", [])
-        if len(bits) == 1 and isinstance(bits[0], int):
-            b = bits[0]
-            if b in spec_by_bit and b not in emitted_bits:
-                spec = spec_by_bit[b]
-                ndata["attributes"]["ROUTING"] = _serialize_routing(spec, pf.routes.get(b), rrg)
-                emitted_bits.add(b)
-        else:
-            # Multi-bit bus: emit any unemitted single-bit routes concatenated
-            chunks: List[str] = []
-            for b in bits:
-                if isinstance(b, int) and b in spec_by_bit and b not in emitted_bits:
-                    rstr = _serialize_routing(spec_by_bit[b], pf.routes.get(b), rrg)
-                    if rstr:
-                        chunks.append(rstr)
+    if nlib is not None and use_native:
+        nrouter = NativeGW2A18CRouter(rrg, occupied_luts=occupied_luts, max_iters=max_iters)
+        try:
+            iters, overflow, routed_nets, failed_sinks, total_pips, elapsed_s = nrouter.route_all(raw_specs)
+            stats = RouteStats(
+                iterations=iters,
+                overflow=overflow,
+                routed_nets=routed_nets,
+                failed_sinks=failed_sinks,
+                total_pips=total_pips,
+                elapsed_s=elapsed_s,
+            )
+            spec_by_bit = {s.net_id: s for s in raw_specs}
+            emitted_bits: Set[int] = set()
+            for nname, ndata in top.get("netnames", {}).items():
+                bits = ndata.get("bits", [])
+                if len(bits) == 1 and isinstance(bits[0], int):
+                    b = bits[0]
+                    if b in spec_by_bit and b not in emitted_bits:
+                        spec = spec_by_bit[b]
+                        ndata["attributes"]["ROUTING"] = _serialize_native_routing(
+                            spec, nrouter.routes.get(b), nrouter
+                        )
+                        emitted_bits.add(b)
+                else:
+                    chunks: List[str] = []
+                    for b in bits:
+                        if isinstance(b, int) and b in spec_by_bit and b not in emitted_bits:
+                            rstr = _serialize_native_routing(spec_by_bit[b], nrouter.routes.get(b), nrouter)
+                            if rstr:
+                                chunks.append(rstr)
+                            emitted_bits.add(b)
+                    if chunks:
+                        ndata["attributes"]["ROUTING"] = ";".join(chunks)
+        finally:
+            nrouter.close()
+    else:
+        # Pure-Python PathFinder fallback
+        py_specs: List[NetSpec] = []
+        for s in raw_specs:
+            if s.hardwired_root is not None:
+                py_specs.append(NetSpec(net_id=s.net_id, name=s.name, src_node=None, sink_nodes=[], hardwired_root=s.hardwired_root))
+            elif s.const_wire is not None:
+                py_specs.append(
+                    NetSpec(
+                        net_id=s.net_id, name=s.name, src_node=None,
+                        sink_nodes=sorted({rrg.node_id(*tw) for tw in s.sink_tws}),
+                        const_wire=s.const_wire,
+                    )
+                )
+            elif s.src_tw is not None:
+                py_specs.append(
+                    NetSpec(
+                        net_id=s.net_id, name=s.name,
+                        src_node=rrg.node_id(*s.src_tw),
+                        sink_nodes=sorted({rrg.node_id(*tw) for tw in s.sink_tws}),
+                        is_clock=s.is_clock,
+                        bufg_in_node=rrg.node_id(*s.bufg_in_tw) if s.bufg_in_tw is not None else None,
+                    )
+                )
+
+        routable = [s for s in py_specs if s.hardwired_root is None]
+        spec_by_bit = {s.net_id: s for s in py_specs}
+
+        pf = PathFinderRouter(rrg, occupied_luts=occupied_luts, max_iters=max_iters)
+        stats = pf.route_all(routable)
+
+        emitted_bits = set()
+        for nname, ndata in top.get("netnames", {}).items():
+            bits = ndata.get("bits", [])
+            if len(bits) == 1 and isinstance(bits[0], int):
+                b = bits[0]
+                if b in spec_by_bit and b not in emitted_bits:
+                    spec = spec_by_bit[b]
+                    ndata["attributes"]["ROUTING"] = _serialize_routing(spec, pf.routes.get(b), rrg)
                     emitted_bits.add(b)
-            if chunks:
-                ndata["attributes"]["ROUTING"] = ";".join(chunks)
+            else:
+                chunks = []
+                for b in bits:
+                    if isinstance(b, int) and b in spec_by_bit and b not in emitted_bits:
+                        rstr = _serialize_routing(spec_by_bit[b], pf.routes.get(b), rrg)
+                        if rstr:
+                            chunks.append(rstr)
+                        emitted_bits.add(b)
+                if chunks:
+                    ndata["attributes"]["ROUTING"] = ";".join(chunks)
 
     sta_report = analyze_timing(out, rrg=rrg)
     return out, stats, sta_report
@@ -665,6 +732,7 @@ def main() -> int:
     ap.add_argument("input_json", help="Placed Yosys/nextpnr JSON netlist")
     ap.add_argument("-o", "--output", required=True, help="Output routed JSON path (for gowin_pack)")
     ap.add_argument("--max-iters", type=int, default=30, help="Max PathFinder iterations (default: 30)")
+    ap.add_argument("--engine", choices=("auto", "native", "python"), default="auto", help="Routing engine (default: auto)")
     ap.add_argument("--compare-timing", help="Optional nextpnr timing.json for Fmax comparison")
     args = ap.parse_args()
 
@@ -672,13 +740,13 @@ def main() -> int:
         netlist = json.load(f)
 
     rrg = GW2A18CRRG()
-    routed, stats, sta = route_netlist(netlist, rrg=rrg, max_iters=args.max_iters)
+    routed, stats, sta = route_netlist(netlist, rrg=rrg, max_iters=args.max_iters, engine=args.engine)
 
     with open(args.output, "w") as f:
         json.dump(routed, f)
 
     print(
-        f"PathFinder routed {stats.routed_nets} nets ({stats.total_pips} PIPs) "
+        f"PathFinder ({args.engine}) routed {stats.routed_nets} nets ({stats.total_pips} PIPs) "
         f"in {stats.iterations} iter(s), overflow={stats.overflow}, "
         f"failed_sinks={stats.failed_sinks}, time={stats.elapsed_s:.2f}s"
     )

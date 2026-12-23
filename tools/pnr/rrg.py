@@ -205,6 +205,11 @@ class GW2A18CRRG:
             for dst_w, srcs in tile.clock_pips.items():
                 for src_w in srcs.keys():
                     out.setdefault(src_w, []).append(dst_w)
+            hclk_tile = self.db.hclk_pips.get((r, c))
+            if hclk_tile:
+                for dst_w, srcs in hclk_tile.items():
+                    for src_w in srcs.keys():
+                        out.setdefault(src_w, []).append(dst_w)
         self._tile_out[key] = out
         return out
 
@@ -356,14 +361,21 @@ class GW2A18CRRG:
             return None
         if cell_type == "OBUF" and port == "O":
             return None
-        if cell_type in ("TBUF", "IOBUF") and port in ("O", "IO"):
+        if cell_type == "IOBUF" and port == "IO":
+            return None
+        if cell_type == "TBUF" and port == "O":
             return None
 
-        # Dedicated hardwired carry chain & MUX2 inputs
+        # Dedicated hardwired carry chain, MUX2 inputs, and IOLOGIC serial output
         if cell_type == "ALU" and port in ("CIN", "COUT"):
             return None
         if cell_type.startswith("MUX2_LUT") and port in ("I0", "I1"):
             return None
+        if cell_type in ("OSER10", "OSER8", "OSER4") and port == "Q":
+            return None
+        if cell_type in ("OSER10", "OSER8", "OSER4") and port == "FCLK":
+            suffix = "B" if "IOLOGICB" in bel else "A"
+            return (r, c, f"FCLK{suffix}")
 
         # Constants
         if cell_type == "GOWIN_VCC":
@@ -387,6 +399,14 @@ class GW2A18CRRG:
                 return (r, c, f"SEL{idx}")
             return None
 
+        # IOBUF / TBUF: OEN -> OE in chipdb portmap
+        if cell_type in ("IOBUF", "TBUF") and port == "OEN":
+            port = "OE"
+
+        # MULT18X18: RESET/CLK/CE map to RESET0/CLK0/CE0 in chipdb portmap
+        if cell_type == "MULT18X18" and port in ("RESET", "CLK", "CE"):
+            port = f"{port}0"
+
         # DFF* placed at DFF<n>: handle D -> XD<n>; map RESET/SET/CLEAR/PRESET -> LSR
         # and delegate CLK/LSR/CE/Q to chipdb BEL portmap (DFF0/1->0, DFF2/3->1, DFF4/5->2).
         if cell_type.startswith(_DFF_PREFIXES) and bel.startswith("DFF"):
@@ -403,10 +423,17 @@ class GW2A18CRRG:
             if port in alu_map:
                 return (r, c, alu_map[port])
 
-        # Lookup directly in chipdb BEL portmap
+        # Lookup directly in chipdb BEL portmap (with alias resolution for PLL & IOLOGIC)
         if 0 <= r < self.rows and 0 <= c < self.cols:
             tile = self.db[r, c]
             bel_obj = tile.bels.get(bel)
+            if bel_obj is None and bel == "PLL":
+                for k, v in tile.bels.items():
+                    if k.startswith("RPLL"):
+                        bel_obj = v
+                        break
+            if bel_obj is None and bel.startswith("IOLOGIC") and len(bel) > 8:
+                bel_obj = tile.bels.get(bel[:-1])
             if bel_obj is not None:
                 pm = bel_obj.portmap
                 if isinstance(pm, dict):

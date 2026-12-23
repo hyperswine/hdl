@@ -56,4 +56,12 @@ fi
 nextpnr-himbaechel --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3 \
     --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt "cst=$here/pins.cst" \
     --freq 54 --json "$pnr_json" --write routed.json --report timing.json >route.log 2>&1
-gowin_pack -d GW2A-18C -o scene.fs routed.json
+pack_json=routed.json
+if [ "${CUSTOM_ROUTER:-0}" = "1" ]; then
+    apy_py="${OSS_CAD_SUITE:-/Users/jasonqin/Documents/Libs/oss-cad-suite}/libexec/python3.11"
+    if [ ! -x "$apy_py" ]; then apy_py=python3; fi
+    "$apy_py" "$root/tools/pnr/router.py" --engine auto --compare-timing timing.json \
+        routed.json -o custom_routed.json
+    pack_json=custom_routed.json
+fi
+gowin_pack -d GW2A-18C -o scene.fs "$pack_json"
