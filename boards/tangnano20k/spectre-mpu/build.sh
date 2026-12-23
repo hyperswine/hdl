@@ -47,21 +47,48 @@ if [ "${1:-}" = sim ]; then
 fi
 yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv scene_mul.v output.v wide_scanout.v triangle_stream.v; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count '"$dsp"' t:MULT18X18' >/dev/null
 if grep -Eq "implicitly declared|used but has no driver" synth.log; then echo "Unconnected net in synth.log" >&2; exit 1; fi
-pnr_json=mapped.json
-if [ "${CUSTOM_PLACER:-0}" = "1" ]; then
-    python3 "$root/tools/pnr/placer.py" --json mapped.json --cst "$here/pins.cst" \
-        --out placed.json --report place_report.json
-    pnr_json=placed.json
+apy_py="${OSS_CAD_SUITE:-/Users/jasonqin/Documents/Libs/oss-cad-suite}/libexec/python3.11"
+if [ ! -x "$apy_py" ]; then apy_py=python3; fi
+pnr_flow="${PNR_FLOW:-}"
+if [ -z "$pnr_flow" ]; then
+    if [ "${CUSTOM_PLACER:-0}" = "1" ] && [ "${CUSTOM_ROUTER:-0}" = "1" ]; then
+        pnr_flow=hybrid
+    else
+        pnr_flow=nextpnr
+    fi
 fi
-nextpnr-himbaechel --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3 \
-    --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt "cst=$here/pins.cst" \
-    --freq 54 --json "$pnr_json" --write routed.json --report timing.json >route.log 2>&1
-pack_json=routed.json
-if [ "${CUSTOM_ROUTER:-0}" = "1" ]; then
-    apy_py="${OSS_CAD_SUITE:-/Users/jasonqin/Documents/Libs/oss-cad-suite}/libexec/python3.11"
-    if [ ! -x "$apy_py" ]; then apy_py=python3; fi
-    "$apy_py" "$root/tools/pnr/router.py" --engine auto --compare-timing timing.json \
-        routed.json -o custom_routed.json
-    pack_json=custom_routed.json
-fi
-gowin_pack -d GW2A-18C -o scene.fs "$pack_json"
+case "$pnr_flow" in
+    standalone)
+        "$apy_py" "$root/tools/pnr/pnr.py" --flow standalone \
+            --json mapped.json --cst "$here/pins.cst" \
+            -o custom_routed.json --pack scene.fs
+        ;;
+    hybrid)
+        "$apy_py" "$root/tools/pnr/pnr.py" --flow hybrid \
+            --json mapped.json --cst "$here/pins.cst" \
+            --freq 54 --seed 3 \
+            -o custom_routed.json --pack scene.fs
+        ;;
+    nextpnr)
+        pnr_json=mapped.json
+        if [ "${CUSTOM_PLACER:-0}" = "1" ]; then
+            python3 "$root/tools/pnr/placer.py" --json mapped.json --cst "$here/pins.cst" \
+                --out placed.json --report place_report.json
+            pnr_json=placed.json
+        fi
+        nextpnr-himbaechel --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3 \
+            --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt "cst=$here/pins.cst" \
+            --freq 54 --json "$pnr_json" --write routed.json --report timing.json >route.log 2>&1
+        pack_json=routed.json
+        if [ "${CUSTOM_ROUTER:-0}" = "1" ]; then
+            "$apy_py" "$root/tools/pnr/router.py" --engine auto --compare-timing timing.json \
+                routed.json -o custom_routed.json
+            pack_json=custom_routed.json
+        fi
+        gowin_pack -d GW2A-18C -o scene.fs "$pack_json"
+        ;;
+    *)
+        echo "Unknown PNR_FLOW='$pnr_flow' (expected standalone, hybrid, or nextpnr)" >&2
+        exit 2
+        ;;
+esac

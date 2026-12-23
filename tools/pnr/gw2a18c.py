@@ -61,6 +61,8 @@ QFN88_PINS: Dict[str, str] = {
 
 _IO_SITE_RE = re.compile(r"^IO([LRTB])(\d+)([AB])$")
 _IO_LOC_RE = re.compile(r'IO_LOC\s+"([^"]+)"\s+([A-Za-z0-9_]+)\s*;')
+_IO_PORT_RE = re.compile(r'IO_PORT\s+"([^"]+)"\s+([^;]+);')
+_KV_RE = re.compile(r"([A-Za-z0-9_]+)\s*=\s*([A-Za-z0-9_.+-]+)")
 
 
 @dataclass(frozen=True)
@@ -106,38 +108,64 @@ def clb_tiles() -> List[Tuple[int, int]]:
     return tiles
 
 
-def site_to_xy(site_or_pin: str) -> Optional[Tuple[int, int]]:
-    """Resolve a QFN88 pin number or Gowin I/O site (e.g. IOL7A, IOB30A) to (x, y)."""
+def site_to_xys(site_or_pin: str) -> Optional[Tuple[int, int, str]]:
+    """Resolve a QFN88 pin number or Gowin I/O site (e.g. IOL7A, IOB30A) to (x, y, 'A'|'B')."""
     site = QFN88_PINS.get(site_or_pin, site_or_pin)
     m = _IO_SITE_RE.match(site)
     if not m:
         return None
-    edge, idx_s, _ = m.groups()
+    edge, idx_s, side = m.groups()
     idx = int(idx_s) - 1
     if edge == "L":
-        return (0, idx)
+        return (0, idx, side)
     if edge == "R":
-        return (COLS - 1, idx)
+        return (COLS - 1, idx, side)
     if edge == "T":
-        return (idx, 0)
+        return (idx, 0, side)
     if edge == "B":
-        return (idx, ROWS - 1)
+        return (idx, ROWS - 1, side)
     return None
 
 
-def parse_cst(cst_path: Path) -> Dict[str, Tuple[int, int]]:
-    """Parse Gowin .cst IO_LOC statements into a port_name -> (x, y) map."""
-    anchors: Dict[str, Tuple[int, int]] = {}
+def site_to_xy(site_or_pin: str) -> Optional[Tuple[int, int]]:
+    """Resolve a QFN88 pin number or Gowin I/O site (e.g. IOL7A, IOB30A) to (x, y)."""
+    xys = site_to_xys(site_or_pin)
+    return (xys[0], xys[1]) if xys is not None else None
+
+
+def parse_cst_full(
+    cst_path: Path,
+) -> Tuple[Dict[str, Tuple[int, int, str]], Dict[str, Dict[str, str]]]:
+    """Parse Gowin .cst IO_LOC and IO_PORT statements.
+
+    Returns:
+      - locs: port_name -> (x, y, 'A'|'B')
+      - port_attrs: port_name -> {attr_name: attr_val}
+    """
+    locs: Dict[str, Tuple[int, int, str]] = {}
+    port_attrs: Dict[str, Dict[str, str]] = {}
     text = cst_path.read_text(encoding="utf-8")
     for line in text.splitlines():
         line = line.split("//", 1)[0].strip()
         if not line:
             continue
-        m = _IO_LOC_RE.search(line)
-        if not m:
+        m_loc = _IO_LOC_RE.search(line)
+        if m_loc:
+            port, loc = m_loc.groups()
+            xys = site_to_xys(loc)
+            if xys is not None:
+                locs[port] = xys
             continue
-        port, loc = m.groups()
-        xy = site_to_xy(loc)
-        if xy is not None:
-            anchors[port] = xy
-    return anchors
+        m_port = _IO_PORT_RE.search(line)
+        if m_port:
+            port, rest = m_port.groups()
+            attrs = port_attrs.setdefault(port, {})
+            for k, v in _KV_RE.findall(rest):
+                attrs[k.upper()] = v.upper()
+    return locs, port_attrs
+
+
+def parse_cst(cst_path: Path) -> Dict[str, Tuple[int, int]]:
+    """Parse Gowin .cst IO_LOC statements into a port_name -> (x, y) map."""
+    locs, _ = parse_cst_full(cst_path)
+    return {p: (x, y) for p, (x, y, _s) in locs.items()}

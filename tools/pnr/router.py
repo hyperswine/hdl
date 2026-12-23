@@ -263,14 +263,14 @@ class PathFinderRouter:
                         seeds.append(self.rrg.node_id(rr, cc, const_w))
 
             bbox = (max(0, sr - 3), min(rows - 1, sr + 3), max(0, sc - 3), min(cols - 1, sc + 3))
-            path = self._astar_to_sink(seeds, sink, p_fac=p_fac, h_weight=1.0, bbox=bbox, allow_xd_passthrough=False)
+            path = self._astar_to_sink(seeds, sink, p_fac=p_fac, h_weight=1.0, bbox=bbox, allow_xd_passthrough=True)
             if path is None:
                 for dr in (-2, -1, 0, 1, 2):
                     for dc in (-2, -1, 0, 1, 2):
                         rr, cc = sr + dr, sc + dc
                         if 0 <= rr < rows and 0 <= cc < cols:
                             seeds.append(self.rrg.node_id(rr, cc, const_w))
-                path = self._astar_to_sink(seeds, sink, p_fac=p_fac, h_weight=0.6, bbox=None, allow_xd_passthrough=False)
+                path = self._astar_to_sink(seeds, sink, p_fac=p_fac, h_weight=0.6, bbox=None, allow_xd_passthrough=True)
 
             if path is None:
                 failed += 1

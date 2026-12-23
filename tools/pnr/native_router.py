@@ -465,7 +465,7 @@ class NativeGW2A18CRouter:
                         if nid >= 0:
                             seeds.append(nid)
             bbox = (max(0, sr - 3), min(self.rows - 1, sr + 3), max(0, sc - 3), min(self.cols - 1, sc + 3))
-            res = self._astar(seeds, sink, p_fac, 1.0, bbox, allow_xd=False)
+            res = self._astar(seeds, sink, p_fac, 1.0, bbox, allow_xd=True)
             if res is None:
                 for dr in (-2, -1, 0, 1, 2):
                     for dc in (-2, -1, 0, 1, 2):
@@ -474,7 +474,7 @@ class NativeGW2A18CRouter:
                             nid = self.lookup_node(rr, cc, const_w)
                             if nid >= 0:
                                 seeds.append(nid)
-                res = self._astar(seeds, sink, p_fac, 0.7, None, allow_xd=False)
+                res = self._astar(seeds, sink, p_fac, 0.7, None, allow_xd=True)
             if res is None:
                 failed += 1
                 continue
@@ -509,24 +509,29 @@ class NativeGW2A18CRouter:
         route.tree_delay[src_nid] = 0.0
         failed = 0
 
-        # Clock net with BUFG: route src -> BUFG input, then single-pass clock Dijkstra
-        if is_clock and bufg_in_nid is not None and bufg_in_nid >= 0:
-            if bufg_in_nid not in route.tree_nodes:
-                res = self._astar([src_nid], bufg_in_nid, p_fac, 1.0, None, allow_xd=False)
-                if res is not None:
-                    s0, edges = res
-                    cur_d = route.tree_delay.get(s0, 0.0)
-                    for eid in edges:
-                        dn, edly = self.edge_dst_delay(eid)
-                        cur_d += edly
-                        route.tree_nodes.add(dn)
-                        route.edge_ids.setdefault(dn, eid)
-                        route.tree_delay.setdefault(dn, cur_d)
-            if bufg_in_nid in route.tree_nodes and sink_nids:
+        # Clock net: route via single-pass global clock Dijkstra (through BUFG if present,
+        # or directly from rPLL/CLKDIV source onto the global clock spine).
+        if is_clock:
+            clk_root = src_nid
+            if bufg_in_nid is not None and bufg_in_nid >= 0:
+                if bufg_in_nid not in route.tree_nodes:
+                    res = self._astar([src_nid], bufg_in_nid, p_fac, 1.0, None, allow_xd=False)
+                    if res is not None:
+                        s0, edges = res
+                        cur_d = route.tree_delay.get(s0, 0.0)
+                        for eid in edges:
+                            dn, edly = self.edge_dst_delay(eid)
+                            cur_d += edly
+                            route.tree_nodes.add(dn)
+                            route.edge_ids.setdefault(dn, eid)
+                            route.tree_delay.setdefault(dn, cur_d)
+                if bufg_in_nid in route.tree_nodes:
+                    clk_root = bufg_in_nid
+            if clk_root in route.tree_nodes and sink_nids:
                 s_arr = (ctypes.c_int32 * len(sink_nids))(*sink_nids)
                 n_clk = int(
                     self.lib.pf_dijkstra_clock(
-                        self.ctx, bufg_in_nid, s_arr, len(sink_nids),
+                        self.ctx, clk_root, s_arr, len(sink_nids),
                         ctypes.c_float(p_fac), 60000,
                         self._out_buf, self._out_buf_cap,
                     )
@@ -705,20 +710,34 @@ class NativeGW2A18CRouter:
                     ]
                     to_route.sort(key=_net_sort_key)
 
+            # Decay criticality weight after iteration 6 (standard VPR PathFinder schedule)
+            # so residual congestion resolves rapidly instead of fighting critical nets.
+            crit_scale = 1.0 if (it <= 6 or polish_done > 0) else max(0.0, 1.0 - 0.12 * (it - 6))
             for net_id, src_nid, sink_nids, is_clock, const_w, bufg_nid in to_route:
                 old = self.routes.get(net_id)
                 if old is not None:
                     self._sub_occ(old.tree_nodes)
+                nc_val = net_crit.get(net_id, 0.0) * crit_scale
+                sc_map = sink_crit_by_net.get(net_id)
+                if sc_map and crit_scale < 1.0:
+                    sc_map = {k: v * crit_scale for k, v in sc_map.items()}
                 route, failed = self._route_single_net(
                     net_id, src_nid, sink_nids, is_clock, const_w, bufg_nid, p_fac,
-                    net_crit=net_crit.get(net_id, 0.0),
-                    sink_crits=sink_crit_by_net.get(net_id),
+                    net_crit=nc_val,
+                    sink_crits=sc_map,
                 )
                 self.routes[net_id] = route
                 self._add_occ(route.tree_nodes)
                 failed_by_net[net_id] = failed
 
             overflow = int(self.lib.pf_count_overflow(self.ctx))
+            if os.environ.get("PNR_VERBOSE") == "1":
+                print(
+                    f"  [PF iter {it:2d}] routed={len(to_route):5d} ov={overflow:5d} "
+                    f"fs={sum(failed_by_net.values())} p_fac={p_fac:.2f} "
+                    f"t={time.perf_counter() - t0:.1f}s",
+                    flush=True,
+                )
             if overflow == 0 and (timing_graph is None or polish_done >= 1):
                 break
 
