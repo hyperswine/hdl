@@ -39,7 +39,7 @@ bidir name width pad drive enable sense =
     [I.pin "A" (ref drive), I.pin "EN" (ref enable), I.pin "Y" (ref pad)]
   + "\n" + I.connect (ref sense) (ref pad).
 
-escapedName name = Str.replace "\"" "\\\"" (Str.replace (chr 92) ((chr 92) + (chr 92)) name).
+escapedName name = Str.replace "\"" "\\\"" (Str.replace (String.fromCode 92) ((String.fromCode 92) + (String.fromCode 92)) name).
 
 # One rising-edge read port. INIT is packed highest-addressed word first.
 syncRom name aw width words clk addr data =
@@ -49,7 +49,7 @@ syncRom name aw width words clk addr data =
   else
     padded = words + List.map (fn i -> 0) (L.range (List.len words) (size - 1));
     init = "{size * width}'" + strJoin "" (List.map (I.literalDigits width) (L.reverse padded));
-    empty = (chr 123) + " " + (chr 125);
+    empty = (String.fromCode 123) + " " + (String.fromCode 125);
     params = [("MEMID","\"${escapedName name}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
       ("RD_PORTS","1"),("RD_CLK_ENABLE","1'1"),("RD_CLK_POLARITY","1'1"),("RD_INIT_VALUE","{width}'x"),
       ("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),("INIT",init),("WR_PORTS","0")];
@@ -80,7 +80,7 @@ ramWord width name aw size clk addr writeData enable readData =
 
 # Single-clock simple dual port. The caller avoids read/write collisions.
 dualAddressWord width name aw size clk readAddr writeAddr writeData enable readData =
-    wrEn = (chr 123) + " " + strJoin " " (List.map (fn bit -> enable) (L.range 0 (width - 1))) + " " + (chr 125);
+    wrEn = (String.fromCode 123) + " " + strJoin " " (List.map (fn bit -> enable) (L.range 0 (width - 1))) + " " + (String.fromCode 125);
     dims = [("MEMID","\"${escapedName name}\""),("WIDTH",str width),("SIZE",str size),("ABITS",str aw),("OFFSET","0"),
       ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","{width}'x"),("RD_ARST_VALUE","{width}'x"),("RD_SRST_VALUE","{width}'x"),
       ("INIT","{size * width}'x")];

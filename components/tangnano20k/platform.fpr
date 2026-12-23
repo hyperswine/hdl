@@ -27,8 +27,8 @@ pll scale = T.instanceOf "rPLL" "clocks" [("FCLKIN","\"" + str oscillatorMHz + "
 resetPipe = I.cell "adff" (T.ref "reset_sync") [I.param "WIDTH" "3",I.param "CLK_POLARITY" "1",
   I.param "ARST_POLARITY" "0",I.param "ARST_VALUE" "3'111"] [
   I.pin "CLK" (T.ref "clk"),I.pin "ARST" (T.ref "locked"),I.pin "Q" (T.ref "reset_pipe"),
-  I.pin "D" ((chr 123) + " " + T.select "reset_pipe" 1 0 + " 1'0 " + (chr 125))].
+  I.pin "D" ((String.fromCode 123) + " " + T.select "reset_pipe" 1 0 + " 1'0 " + (String.fromCode 125))].
 # Assemble little-endian words, including the last partial word.
 bootWord bytes index =
-  lane = fn k -> if index * 4 + k < strlen bytes then charAt bytes (index * 4 + k) else 0;
+  lane = fn k -> if index * 4 + k < String.len bytes then String.at bytes (index * 4 + k) else 0;
   lane 0 + BITSHIFTL (lane 1) 8 + BITSHIFTL (lane 2) 16 + BITSHIFTL (lane 3) 24.

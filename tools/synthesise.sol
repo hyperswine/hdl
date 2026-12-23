@@ -14,7 +14,7 @@ C = use "sol/lib/project".
 
 getEnv name =
   case C.observe ["/bin/sh", "-c", "printf '%s' \"${name}\""] of
-      ProcessResult 0 out _ -> Str.trim out
+      ProcessResult 0 out _ -> String.trim out
     | _ -> "".
 
 isExec p =
@@ -26,7 +26,7 @@ pickBin : (candidates : List String | measure candidates) -> String -> String .
 pickBin candidates fallback = case candidates of
     Nil ->
       (case C.observe ["/usr/bin/which", fallback] of
-          ProcessResult 0 out _ -> Str.trim out
+          ProcessResult 0 out _ -> String.trim out
         | _ -> error "missing required tool '{fallback}' (set OSS_CAD_SUITE or add to PATH)")
   | p :: rest ->
       if isExec p then p else pickBin rest fallback.
@@ -51,29 +51,29 @@ extractTop : (ls : List String | measure ls) -> String .
 extractTop ls = case ls of
     Nil -> "top"
   | l :: rest ->
-      t = Str.trim l;
-      if Str.startsWith "module " t then
-        ws = Str.words t;
+      t = String.trim l;
+      if String.startsWith "module " t then
+        ws = String.words t;
         case ws of
             _ :: name :: _ ->
-              i = Str.indexOf "(" name;
-              if i >= 0 then Str.slice name 0 i else name
+              i = String.indexOf "(" name;
+              if i >= 0 then String.slice name 0 i else name
           | _ -> "top"
       else extractTop rest.
 
 splitBundle raw =
-  rtlil = Str.startsWith "=== RTLIL ===" raw;
+  rtlil = String.startsWith "=== RTLIL ===" raw;
   vMark = if rtlil then "=== RTLIL ===" else "=== VERILOG ===";
   cMark = "=== CST ===";
-  vi = Str.indexOf vMark raw;
-  ci = Str.indexOf cMark raw;
+  vi = String.indexOf vMark raw;
+  ci = String.indexOf cMark raw;
   if vi >= 0 and ci > vi then
-    vStart = vi + Str.len vMark;
-    cStart = ci + Str.len cMark;
-    vt = Str.trim (Str.slice raw vStart ci);
-    ct = Str.trim (Str.slice raw cStart (Str.len raw));
+    vStart = vi + String.len vMark;
+    cStart = ci + String.len cMark;
+    vt = String.trim (String.slice raw vStart ci);
+    ct = String.trim (String.slice raw cStart (String.len raw));
     ("{vt}\n", Some "{ct}\n", rtlil)
-  else (raw, None, Str.startsWith ("module " + chr 92) raw).
+  else (raw, None, String.startsWith ("module " + String.fromCode 92) raw).
 
 trySeeds : _ -> _ -> _ -> _ -> _ -> (seeds : List _ | measure seeds) -> _ .
 trySeeds pnrBin jPath pnrPath cst freq seeds = case seeds of
@@ -98,9 +98,9 @@ synthesise src topArg cstArg =
   _ = C.setupDirs ["build"];
   raw = C.command [fprBin, "run", src];
   (rtlText, mCst, rtlil) = splitBundle raw;
-  inferred = extractTop (Str.lines rtlText);
+  inferred = extractTop (String.lines rtlText);
   top = case topArg of
-      "" -> if rtlil then Str.slice inferred 1 (Str.len inferred) else inferred
+      "" -> if rtlil then String.slice inferred 1 (String.len inferred) else inferred
     | t -> t;
   ext = if rtlil then "il" else "v";
   reader = if rtlil then "read_rtlil" else "read_verilog";

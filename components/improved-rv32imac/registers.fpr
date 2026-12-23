@@ -28,7 +28,7 @@ controlFor pipeline =
 
 # One whole-word write enable per copy allows each port to use one BSRAM.
 bank name addr q =
-  enable = (chr 123) + " " + strJoin " " (List.map (fn _ -> T.ref "write") (L.range 0 31)) + " " + (chr 125);
+  enable = (String.fromCode 123) + " " + strJoin " " (List.map (fn _ -> T.ref "write") (L.range 0 31)) + " " + (String.fromCode 125);
   dims = [("MEMID","\"$" + name + "\""),("WIDTH","32"),("SIZE","32"),("ABITS","5"),("OFFSET","0"),
     ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","32'x"),("RD_ARST_VALUE","32'x"),("RD_SRST_VALUE","32'x"),("INIT","1024'x")];
   ones = ["RD_CLK_ENABLE","RD_CLK_POLARITY","WR_CLK_ENABLE","WR_CLK_POLARITY"];

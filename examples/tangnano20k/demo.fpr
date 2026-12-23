@@ -24,7 +24,7 @@ startup name clk =
   "  attribute "+ T.ref "init" + " 1'1\n" + I.wire 1 (T.ref name) + "\n" +
   I.cell "dff" (T.ref ("powerup_" + name)) [I.param "WIDTH" "1",I.param "CLK_POLARITY" "1'1"]
     [I.pin "CLK" (T.ref clk),I.pin "D" "1'0",I.pin "Q" (T.ref name)].
-cat parts = (chr 123) + " " + strJoin " " parts + " " + (chr 125).
+cat parts = (String.fromCode 123) + " " + strJoin " " parts + " " + (String.fromCode 125).
 slow = [("clk",T.ref "slow"),("rst",T.ref "slow_rst")].
 fast = T.pins ["clk","rst"].
 sample = T.select "sample".

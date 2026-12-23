@@ -8,9 +8,9 @@ L = use "std/list".
 Ir = use "ir".
 Vl = use "validate".
 
-lb = chr 123.
-rb = chr 125.
-qt = chr 34.
+lb = String.fromCode 123.
+rb = String.fromCode 125.
+qt = String.fromCode 34.
 
 q : String -> String .
 q s = "{qt}{s}{qt}".

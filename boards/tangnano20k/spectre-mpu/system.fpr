@@ -85,4 +85,4 @@ main = case File.readBytes "boot.bin" of
       Core.emit "scan" Gpu.walker,Board.emit "shader" shader]
       + List.map (fn j -> Core.emit "lane{j}" (Pipe.lane j)) Gpu.ids
       + List.map (fn d -> case d of (kind,_,graph) -> Core.emit kind graph) devices
-      + [system (List.map (Board.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),top])).
+      + [system (List.map (Board.bootWord bytes) (L.range 0 ((String.len bytes + 3) / 4 - 1))),top])).

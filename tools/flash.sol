@@ -10,7 +10,7 @@ C = use "sol/lib/project".
 
 getEnv name =
   case C.observe ["/bin/sh", "-c", "printf '%s' \"${name}\""] of
-      ProcessResult 0 out _ -> Str.trim out
+      ProcessResult 0 out _ -> String.trim out
     | _ -> "".
 
 isExec p =
@@ -22,7 +22,7 @@ pickBin : (cs : List String | measure cs) -> String .
 pickBin cs = case cs of
     Nil ->
       (case C.observe ["/usr/bin/which", "openFPGALoader"] of
-          ProcessResult 0 out _ -> Str.trim out
+          ProcessResult 0 out _ -> String.trim out
         | _ -> error "missing 'openFPGALoader' (set OSS_CAD_SUITE or install openfpgaloader)")
   | p :: rest ->
       if isExec p then p else pickBin rest.

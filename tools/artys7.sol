@@ -31,7 +31,7 @@ part = "xc7s50csga324-1".
 
 getEnv name =
   case C.observe ["/bin/sh", "-c", "printf '%s' \"${name}\""] of
-      ProcessResult 0 out _ -> Str.trim out
+      ProcessResult 0 out _ -> String.trim out
     | _ -> "".
 
 isExec p =
@@ -43,7 +43,7 @@ pickBin : (candidates : List String | measure candidates) -> String -> String .
 pickBin candidates fallback = case candidates of
     Nil ->
       (case C.observe ["/usr/bin/which", fallback] of
-          ProcessResult 0 out _ -> Str.trim out
+          ProcessResult 0 out _ -> String.trim out
         | _ -> error "missing required tool '{fallback}' (set OSS_CAD_SUITE / OPENXC7 or add it to PATH)")
   | p :: rest ->
       if isExec p then p else pickBin rest fallback.
@@ -86,26 +86,26 @@ moduleName : (ls : List String | measure ls) -> String .
 moduleName ls = case ls of
     Nil -> "top"
   | l :: rest ->
-      t = Str.trim l;
-      if Str.startsWith "module " t then
-        (case Str.words t of
+      t = String.trim l;
+      if String.startsWith "module " t then
+        (case String.words t of
             _ :: name :: _ ->
-              n = if Str.startsWith (chr 92) name then Str.slice name 1 (Str.len name) else name;
-              i = Str.indexOf "(" n;
-              if i >= 0 then Str.slice n 0 i else n
+              n = if String.startsWith (String.fromCode 92) name then String.slice name 1 (String.len name) else name;
+              i = String.indexOf "(" n;
+              if i >= 0 then String.slice n 0 i else n
           | _ -> "top")
       else moduleName rest.
 
 synthesise src =
   raw = C.command [fprBin, "run", src];
-  rtlil = Str.startsWith "=== RTLIL ===" raw;
+  rtlil = String.startsWith "=== RTLIL ===" raw;
   mark = if rtlil then "=== RTLIL ===" else "=== VERILOG ===";
-  vi = Str.indexOf mark raw;
-  xi = Str.indexOf "=== XDC ===" raw;
+  vi = String.indexOf mark raw;
+  xi = String.indexOf "=== XDC ===" raw;
   _ = C.check "{src} printed no boards/artys7 bundle (=== VERILOG/RTLIL === ... === XDC ===)" (vi >= 0 and xi > vi);
-  rtl = "{Str.trim (Str.slice raw (vi + Str.len mark) xi)}\n";
-  xdc = "{Str.trim (Str.slice raw (xi + Str.len "=== XDC ===") (Str.len raw))}\n";
-  top = moduleName (Str.lines rtl);
+  rtl = "{String.trim (String.slice raw (vi + String.len mark) xi)}\n";
+  xdc = "{String.trim (String.slice raw (xi + String.len "=== XDC ===") (String.len raw))}\n";
+  top = moduleName (String.lines rtl);
   dir = "build/artys7";
   _ = C.setupDirs [dir];
   ext = if rtlil then "il" else "v";
@@ -174,7 +174,7 @@ demo name =
   netlist = C.command [fprBin, "run", "{dir}/emit.fpr"];
   _ = C.writeText "{dir}/demo.il" netlist;
   _ = C.passed "emit {dir}/demo.il";
-  hasLeds = Str.contains "wire width 6 output" netlist and Str.contains "led" netlist;
+  hasLeds = String.contains "wire width 6 output" netlist and String.contains "led" netlist;
   _ = C.writeText "{dir}/top.v" (wrapper hasLeds);
   _ = C.writeText "{dir}/top.xdc" demoXdc;
   bitstream "read_rtlil {dir}/demo.il; read_verilog {dir}/top.v" "top" "{dir}/top.xdc" "27" dir name.

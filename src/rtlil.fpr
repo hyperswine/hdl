@@ -5,7 +5,7 @@ Ir = use "ir".
 Vl = use "validate".
 O = use "std/option".
 
-publicName name = (chr 92) + name.
+publicName name = (String.fromCode 92) + name.
 node id = "$node{id}".
 state name = "$state_{name}".
 
@@ -42,7 +42,7 @@ unary nodes kind signedA id a w =
 
 lowerOp nodes id op args w = case (op, args) of
     (Ir.OpSlice hi lo, [a]) -> connect (node id) "{node a} [{hi}:{lo}]"
-  | (Ir.OpConcat, [a,b]) -> connect (node id) "{chr 123} {node a} {node b} {chr 125}"
+  | (Ir.OpConcat, [a,b]) -> connect (node id) "{String.fromCode 123} {node a} {node b} {String.fromCode 125}"
   | (Ir.OpNot, [a]) -> unary nodes "not" 0 id a w
   | (Ir.OpZext _, [a]) -> unary nodes "pos" 0 id a w
   | (Ir.OpSext _, [a]) -> unary nodes "pos" 1 id a w
@@ -107,7 +107,7 @@ portDecls ports index = case ports of
       "  wire width {w} {direction} {index} {publicName name}" :: portDecls rest (index + 1).
 
 # RTLIL identifiers end at whitespace. Reject control characters before rendering.
-validName name = strlen name > 0 and S.allChars (fn byte -> byte > 32 and byte != 127) name.
+validName name = String.len name > 0 and S.allChars (fn byte -> byte > 32 and byte != 127) name.
 
 portName (_,n,_) = n.
 
@@ -125,7 +125,7 @@ dspPin arg bits signed =
   if bits == 18 then low else
     pad = if signed then strJoin " " (List.map (fn i -> "{node arg} [{bits - 1}]") (L.range 1 (18 - bits)))
           else "{18 - bits}'0";
-    "{chr 123} {pad} {low} {chr 125}".
+    "{String.fromCode 123} {pad} {low} {String.fromCode 125}".
 
 gowinDriver nodes n = case n of
     Ir.NComb id Ir.OpMul [a,b] w ->

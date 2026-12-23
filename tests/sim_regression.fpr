@@ -75,6 +75,6 @@ readsBack outs =
 expect name ok = if ok then "ok - {name}" else error "FAILED: {name}".
 
 main =
-  _ = print (expect "traces of four designs match the recorded hash ({strlen traceText} characters)" (Digest.sha256 traceText == expectedHash));
+  _ = print (expect "traces of four designs match the recorded hash ({String.len traceText} characters)" (Digest.sha256 traceText == expectedHash));
   _ = print (expect "512-entry register file reads every slot back on both ports" (case H.runCycles big bigStim of Ok outs -> readsBack outs | Err e -> error e));
   print "2 passed".

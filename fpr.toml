@@ -8,7 +8,7 @@ kind = "sol"            # the entry is the workflow: fpr run -- test | verify | 
 entry = "project.sol"
 
 [toolchain]
-fpr = "=0.23.0"         # exactly this release: fprmeta install 0.23.0
+fpr = "=0.24.0"         # exactly this release: fprmeta install 0.24.0
                         # bare-metal firmware also needs fprisc sources: see fprisc.lock
 
 [target]

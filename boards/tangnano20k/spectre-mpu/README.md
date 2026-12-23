@@ -8,7 +8,7 @@ CPU, [devices](platform.fpr), [rasterizer](gpu/pipeline.fpr) and
 
 ## Build and test
 
-Run from the repository root with fpr 0.23.0, the pinned firmware
+Run from the repository root with fpr 0.24.0, the pinned firmware
 compiler (see [fprisc.lock](../../../fprisc.lock)), the RISC-V GNU toolchain,
 Python 3, a C compiler, Icarus Verilog and Yosys on PATH. Verilator runs
 the two full-frame comparisons. The FPGA build also uses nextpnr-himbaechel
