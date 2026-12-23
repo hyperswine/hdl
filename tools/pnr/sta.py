@@ -438,3 +438,310 @@ def load_nextpnr_timing(timing_json_path: str) -> Dict[str, float]:
         if isinstance(info, dict) and "achieved" in info:
             out[clk] = float(info["achieved"])
     return out
+
+
+class TimingGraph:
+    """Fast pre-indexed combinational timing DAG for iterative slack->criticality updates.
+
+    Precomputes integer pin IDs, topological order, sequential launch/capture endpoints,
+    and Manhattan delay estimates once per netlist so each `compute_criticalities()`
+    update runs in ~20-50 ms on a 20K-LUT design.
+    """
+
+    def __init__(self, netlist: dict, rrg: GW2A18CRRG) -> None:
+        self.timing = rrg.timing
+        top = next(iter(netlist["modules"].values()))
+        cells = top.get("cells", {})
+
+        bit_driver: Dict[int, Tuple[str, str]] = {}
+        bit_sinks: Dict[int, List[Tuple[str, str]]] = defaultdict(list)
+        cell_clock_bit: Dict[str, int] = {}
+
+        for cname, cdata in cells.items():
+            ctype = cdata.get("type", "")
+            dirs = cdata.get("port_directions", {})
+            conns = cdata.get("connections", {})
+            out_ports = _cell_output_ports(ctype, dirs, conns)
+            for port, bits in conns.items():
+                if not bits:
+                    continue
+                for b in bits:
+                    if not isinstance(b, int):
+                        continue
+                    if port in out_ports:
+                        bit_driver[b] = (cname, port)
+                    else:
+                        bit_sinks[b].append((cname, port))
+                        if _is_seq_cell(ctype) and port in ("CLK", "CLKA", "CLKB"):
+                            cell_clock_bit[cname] = b
+
+        pin_to_id: Dict[Tuple[str, str], int] = {}
+        self.pin_launch_delay: List[float] = []
+        self.pin_launch_clk: List[Optional[int]] = []
+
+        def get_pin(cname: str, port: str) -> int:
+            key = (cname, port)
+            pid = pin_to_id.get(key)
+            if pid is None:
+                pid = len(pin_to_id)
+                pin_to_id[key] = pid
+                self.pin_launch_delay.append(-1.0)
+                self.pin_launch_clk.append(None)
+            return pid
+
+        pin_pos: Dict[int, Tuple[int, int]] = {}
+        for cname, cdata in cells.items():
+            ctype = cdata.get("type", "")
+            bel_str = cdata.get("attributes", {}).get("NEXTPNR_BEL") or cdata.get("attributes", {}).get("BEL", "")
+            parsed = parse_bel(bel_str)
+            pos = (parsed[0], parsed[1]) if parsed is not None else None
+            out_ports = _cell_output_ports(ctype, cdata.get("port_directions", {}), cdata.get("connections", {}))
+            if _is_seq_cell(ctype):
+                clk_q = self.timing.bram_clk_q if ctype in _BRAM_TYPES else self.timing.dff_clk_q
+                clk_bit = cell_clock_bit.get(cname)
+                for op in out_ports:
+                    pid = get_pin(cname, op)
+                    self.pin_launch_delay[pid] = clk_q
+                    self.pin_launch_clk[pid] = clk_bit
+                    if pos is not None:
+                        pin_pos[pid] = pos
+            elif ctype == "IBUF":
+                pid = get_pin(cname, "O")
+                self.pin_launch_delay[pid] = self.timing.io_delay
+                self.pin_launch_clk[pid] = None
+                if pos is not None:
+                    pin_pos[pid] = pos
+            elif ctype not in ("OBUF", "GOWIN_VCC", "GOWIN_GND", "BUFG", "GSR"):
+                for op in out_ports:
+                    pid = get_pin(cname, op)
+                    if pos is not None:
+                        pin_pos[pid] = pos
+
+        num_pins = len(pin_to_id)
+        self.num_pins = num_pins
+        # in_edges[dst_pin] = [(src_pin, net_id, sink_tw, comb_delay_ns, manhattan_ns), ...]
+        self.in_edges: List[List[Tuple[int, int, Optional[Tuple[int, int, str]], float, float]]] = [
+            [] for _ in range(num_pins)
+        ]
+        # capture_edges = [(src_pin, net_id, sink_tw, setup_ns, cap_clk_bit, manhattan_ns), ...]
+        self.capture_edges: List[Tuple[int, int, Optional[Tuple[int, int, str]], float, int, float]] = []
+
+        adj_pins: List[List[int]] = [[] for _ in range(num_pins)]
+        indeg: List[int] = [0] * num_pins
+        comb_pin_set: Set[int] = {
+            pid for pid in range(num_pins) if self.pin_launch_delay[pid] < 0.0
+        }
+
+        for b, (drv_c, drv_p) in bit_driver.items():
+            src_pid = pin_to_id.get((drv_c, drv_p))
+            if src_pid is None:
+                continue
+            s_pos = pin_pos.get(src_pid)
+            for snk_c, snk_p in bit_sinks.get(b, ()):
+                cdata = cells[snk_c]
+                ctype = cdata.get("type", "")
+                bel_str = cdata.get("attributes", {}).get("NEXTPNR_BEL") or cdata.get("attributes", {}).get("BEL", "")
+                sink_tw = rrg.cell_pin_wire(ctype, bel_str, snk_p) if bel_str else None
+                parsed_snk = parse_bel(bel_str)
+                if s_pos is not None and parsed_snk is not None:
+                    mdist = abs(s_pos[0] - parsed_snk[0]) + abs(s_pos[1] - parsed_snk[1])
+                    m_ns = 0.14 * mdist + 0.35
+                else:
+                    m_ns = 0.35
+
+                if _is_seq_cell(ctype):
+                    if snk_p in ("CLK", "CLKA", "CLKB"):
+                        continue
+                    cap_clk = cell_clock_bit.get(snk_c)
+                    if cap_clk is None:
+                        continue
+                    setup = self.timing.bram_setup if ctype in _BRAM_TYPES else self.timing.dff_setup
+                    self.capture_edges.append((src_pid, b, sink_tw, setup, cap_clk, m_ns))
+                elif ctype not in ("IBUF", "OBUF", "GOWIN_VCC", "GOWIN_GND", "BUFG", "GSR"):
+                    out_ports = _cell_output_ports(ctype, cdata.get("port_directions", {}), cdata.get("connections", {}))
+                    for op in out_ports:
+                        dst_pid = pin_to_id.get((snk_c, op))
+                        if dst_pid is None or dst_pid == src_pid:
+                            continue
+                        c_dly = self.timing.cell_comb_delay(ctype, snk_p, op)
+                        self.in_edges[dst_pid].append((src_pid, b, sink_tw, c_dly, m_ns))
+                        if src_pid in comb_pin_set and dst_pid in comb_pin_set:
+                            adj_pins[src_pid].append(dst_pid)
+                            indeg[dst_pid] += 1
+
+        q = deque(p for p in comb_pin_set if indeg[p] == 0)
+        topo: List[int] = []
+        while q:
+            u = q.popleft()
+            topo.append(u)
+            for v in adj_pins[u]:
+                indeg[v] -= 1
+                if indeg[v] == 0:
+                    q.append(v)
+        if len(topo) < len(comb_pin_set):
+            seen = set(topo)
+            topo.extend(p for p in comb_pin_set if p not in seen)
+        self.topo_pins = topo
+
+    def compute_criticalities(
+        self,
+        net_sink_delays: Optional[Dict[int, Dict[Tuple[int, int, str], float]]] = None,
+        power: float = 2.0,
+        max_crit: float = 0.95,
+    ) -> Tuple[Dict[int, float], Dict[Tuple[int, Tuple[int, int, str]], float], Dict[int, float]]:
+        """Compute per-net and per-sink criticalities in [0, max_crit] from current route delays.
+
+        When `net_sink_delays` is None, uses precomputed Manhattan delay estimates so
+        iteration 1 already prioritizes timing-critical cones.
+        Returns `(net_crit, sink_crit, domain_tmax_ns)`.
+        """
+        n = self.num_pins
+        arr = [-1.0] * n
+        dom: List[Optional[int]] = [None] * n
+
+        for p in range(n):
+            ld = self.pin_launch_delay[p]
+            if ld >= 0.0:
+                arr[p] = ld
+                dom[p] = self.pin_launch_clk[p]
+
+        in_edges = self.in_edges
+        if net_sink_delays is None:
+            for p in self.topo_pins:
+                best_a = -1.0
+                best_d: Optional[int] = None
+                for src_p, _b, _stw, c_dly, m_ns in in_edges[p]:
+                    sa = arr[src_p]
+                    if sa < 0.0:
+                        continue
+                    cand = sa + m_ns + c_dly
+                    if cand > best_a:
+                        best_a = cand
+                        best_d = dom[src_p]
+                if best_a >= 0.0:
+                    arr[p] = best_a
+                    dom[p] = best_d
+        else:
+            for p in self.topo_pins:
+                best_a = -1.0
+                best_d = None
+                for src_p, b, stw, c_dly, m_ns in in_edges[p]:
+                    sa = arr[src_p]
+                    if sa < 0.0:
+                        continue
+                    dmap = net_sink_delays.get(b)
+                    r_dly = dmap.get(stw, m_ns) if (dmap is not None and stw is not None) else m_ns
+                    cand = sa + r_dly + c_dly
+                    if cand > best_a:
+                        best_a = cand
+                        best_d = dom[src_p]
+                if best_a >= 0.0:
+                    arr[p] = best_a
+                    dom[p] = best_d
+
+        t_max: Dict[int, float] = {}
+        for src_p, b, stw, setup, cap_clk, m_ns in self.capture_edges:
+            sa = arr[src_p]
+            if sa < 0.0 or dom[src_p] != cap_clk:
+                continue
+            if net_sink_delays is None:
+                r_dly = m_ns
+            else:
+                dmap = net_sink_delays.get(b)
+                r_dly = dmap.get(stw, m_ns) if (dmap is not None and stw is not None) else m_ns
+            per = sa + r_dly + setup
+            prev = t_max.get(cap_clk, 0.0)
+            if per > prev:
+                t_max[cap_clk] = per
+
+        if not t_max:
+            return {}, {}, {}
+
+        inf = 1e9
+        req = [inf] * n
+        for src_p, b, stw, setup, cap_clk, m_ns in self.capture_edges:
+            sa = arr[src_p]
+            if sa < 0.0 or dom[src_p] != cap_clk:
+                continue
+            tm = t_max.get(cap_clk)
+            if tm is None:
+                continue
+            if net_sink_delays is None:
+                r_dly = m_ns
+            else:
+                dmap = net_sink_delays.get(b)
+                r_dly = dmap.get(stw, m_ns) if (dmap is not None and stw is not None) else m_ns
+            rq = tm - setup - r_dly
+            if rq < req[src_p]:
+                req[src_p] = rq
+
+        for p in reversed(self.topo_pins):
+            rp = req[p]
+            if rp >= inf:
+                continue
+            for src_p, b, stw, c_dly, m_ns in in_edges[p]:
+                if net_sink_delays is None:
+                    r_dly = m_ns
+                else:
+                    dmap = net_sink_delays.get(b)
+                    r_dly = dmap.get(stw, m_ns) if (dmap is not None and stw is not None) else m_ns
+                rq = rp - c_dly - r_dly
+                if rq < req[src_p]:
+                    req[src_p] = rq
+
+        net_crit: Dict[int, float] = {}
+        sink_crit: Dict[Tuple[int, Tuple[int, int, str]], float] = {}
+
+        def _record(b: int, stw: Optional[Tuple[int, int, str]], slack: float, tm: float) -> None:
+            if tm <= 0.0:
+                return
+            ratio = 1.0 - (slack / tm if slack > 0.0 else 0.0)
+            if ratio <= 0.0:
+                return
+            c = ratio ** power
+            if c > max_crit:
+                c = max_crit
+            if c > net_crit.get(b, 0.0):
+                net_crit[b] = c
+            if stw is not None:
+                key = (b, stw)
+                if c > sink_crit.get(key, 0.0):
+                    sink_crit[key] = c
+
+        for src_p, b, stw, setup, cap_clk, m_ns in self.capture_edges:
+            sa = arr[src_p]
+            if sa < 0.0 or dom[src_p] != cap_clk:
+                continue
+            tm = t_max.get(cap_clk, 0.0)
+            if tm <= 0.0:
+                continue
+            if net_sink_delays is None:
+                r_dly = m_ns
+            else:
+                dmap = net_sink_delays.get(b)
+                r_dly = dmap.get(stw, m_ns) if (dmap is not None and stw is not None) else m_ns
+            slack = (tm - setup) - (sa + r_dly)
+            _record(b, stw, slack, tm)
+
+        for p in self.topo_pins:
+            rp = req[p]
+            if rp >= inf:
+                continue
+            for src_p, b, stw, c_dly, m_ns in in_edges[p]:
+                sa = arr[src_p]
+                d = dom[src_p]
+                if sa < 0.0 or d is None:
+                    continue
+                tm = t_max.get(d, 0.0)
+                if tm <= 0.0:
+                    continue
+                if net_sink_delays is None:
+                    r_dly = m_ns
+                else:
+                    dmap = net_sink_delays.get(b)
+                    r_dly = dmap.get(stw, m_ns) if (dmap is not None and stw is not None) else m_ns
+                slack = (rp - c_dly) - (sa + r_dly)
+                _record(b, stw, slack, tm)
+
+        return net_crit, sink_crit, t_max
+

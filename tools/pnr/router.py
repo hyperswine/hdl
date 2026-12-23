@@ -26,7 +26,7 @@ if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
 from rrg import GW2A18CRRG, PipEdge, ensure_apycula_importable, format_wire, parse_bel  # noqa: E402
-from sta import STAReport, analyze_timing, load_nextpnr_timing  # noqa: E402
+from sta import STAReport, TimingGraph, analyze_timing, load_nextpnr_timing  # noqa: E402
 
 
 @dataclass
@@ -635,9 +635,12 @@ def route_netlist(
     raw_specs, occupied_luts, _bit_to_name = _extract_raw_nets_and_occupied(out, rrg)
 
     if nlib is not None and use_native:
+        timing_graph = TimingGraph(out, rrg)
         nrouter = NativeGW2A18CRouter(rrg, occupied_luts=occupied_luts, max_iters=max_iters)
         try:
-            iters, overflow, routed_nets, failed_sinks, total_pips, elapsed_s = nrouter.route_all(raw_specs)
+            iters, overflow, routed_nets, failed_sinks, total_pips, elapsed_s = nrouter.route_all(
+                raw_specs, timing_graph=timing_graph
+            )
             stats = RouteStats(
                 iterations=iters,
                 overflow=overflow,

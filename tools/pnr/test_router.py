@@ -18,7 +18,7 @@ if _THIS_DIR not in sys.path:
 
 from rrg import GW2A18CRRG, PipEdge, ensure_apycula_importable  # noqa: E402
 from router import NetSpec, PathFinderRouter, route_netlist  # noqa: E402
-from sta import analyze_timing  # noqa: E402
+from sta import TimingGraph, analyze_timing  # noqa: E402
 
 GOWIN_PACK = "/Users/jasonqin/Documents/Libs/oss-cad-suite/bin/gowin_pack"
 REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, "..", ".."))
@@ -219,6 +219,67 @@ class TestRouterUnit(unittest.TestCase):
         self.assertEqual(stats.overflow, 0)
         self.assertEqual(stats.failed_sinks, 0)
         self.assertTrue(sta.domains)
+
+    def test_timing_graph_criticality_and_tree_seeding(self) -> None:
+        rrg = self._rrg
+        assert rrg is not None
+        # Two parallel reg->reg paths on the same clock: a 3-LUT critical chain vs a 0-LUT direct hop
+        nl = {
+            "modules": {
+                "top": {
+                    "cells": {
+                        "ff_src": {
+                            "type": "DFFR",
+                            "attributes": {"NEXTPNR_BEL": "X4Y47/DFF0"},
+                            "port_directions": {"CLK": "input", "D": "input", "Q": "output"},
+                            "connections": {"CLK": [1], "D": [9], "Q": [2]},
+                        },
+                        "lut_a": {
+                            "type": "LUT4",
+                            "attributes": {"NEXTPNR_BEL": "X4Y47/LUT0"},
+                            "port_directions": {"I0": "input", "F": "output"},
+                            "connections": {"I0": [2], "F": [3]},
+                        },
+                        "lut_b": {
+                            "type": "LUT4",
+                            "attributes": {"NEXTPNR_BEL": "X5Y47/LUT0"},
+                            "port_directions": {"I0": "input", "F": "output"},
+                            "connections": {"I0": [3], "F": [4]},
+                        },
+                        "lut_c": {
+                            "type": "LUT4",
+                            "attributes": {"NEXTPNR_BEL": "X6Y47/LUT0"},
+                            "port_directions": {"I0": "input", "F": "output"},
+                            "connections": {"I0": [4], "F": [5]},
+                        },
+                        "ff_crit": {
+                            "type": "DFFR",
+                            "attributes": {"NEXTPNR_BEL": "X7Y47/DFF0"},
+                            "port_directions": {"CLK": "input", "D": "input", "Q": "output"},
+                            "connections": {"CLK": [1], "D": [5], "Q": [9]},
+                        },
+                        "ff_fast": {
+                            "type": "DFFR",
+                            "attributes": {"NEXTPNR_BEL": "X4Y47/DFF1"},
+                            "port_directions": {"CLK": "input", "D": "input", "Q": "output"},
+                            "connections": {"CLK": [1], "D": [2], "Q": [10]},
+                        },
+                    },
+                    "netnames": {"clk": {"bits": [1], "attributes": {"ROUTING": ""}}},
+                }
+            }
+        }
+        tg = TimingGraph(nl, rrg)
+        net_crit, sink_crit, t_max = tg.compute_criticalities(None)
+        self.assertIn(1, t_max)
+        # Nets on the 3-LUT chain (bits 2, 3, 4, 5) have maximal criticality
+        for b in (2, 3, 4, 5):
+            self.assertGreaterEqual(net_crit.get(b, 0.0), 0.90)
+        # On multi-sink net 2, the sink feeding lut_a is critical while ff_fast has large slack
+        crit_tw = rrg.cell_pin_wire("LUT4", "X4Y47/LUT0", "I0")
+        fast_tw = rrg.cell_pin_wire("DFFR", "X4Y47/DFF1", "D")
+        assert crit_tw is not None and fast_tw is not None
+        self.assertGreater(sink_crit[(2, crit_tw)], sink_crit[(2, fast_tw)] + 0.35)
 
 
 if __name__ == "__main__":

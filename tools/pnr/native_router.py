@@ -105,6 +105,9 @@ def _bind_signatures(lib: ctypes.CDLL) -> None:
     lib.rrg_edge_info.argtypes = [c_vp, c_i32, c_i32p, c_i32p, c_i32p, c_i32p, c_i32p, c_fp]
     lib.rrg_edge_info.restype = None
 
+    lib.rrg_edge_dst_delay.argtypes = [c_vp, c_i32, c_i32p, c_fp]
+    lib.rrg_edge_dst_delay.restype = None
+
     lib.pf_add_occ.argtypes = [c_vp, c_i32p, c_i32]
     lib.pf_add_occ.restype = None
     lib.pf_sub_occ.argtypes = [c_vp, c_i32p, c_i32]
@@ -117,11 +120,12 @@ def _bind_signatures(lib: ctypes.CDLL) -> None:
     lib.pf_net_is_congested.restype = c_i32
 
     lib.pf_astar_sink.argtypes = [
-        c_vp, c_i32p, c_i32, c_i32,
-        ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        c_vp, c_i32p, c_fp, c_i32, c_i32,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
         c_i32, c_i32, c_i32, c_i32,
         c_i32, c_i32, c_i32,
         c_i32p, c_i32,
+        c_i32p,
     ]
     lib.pf_astar_sink.restype = c_i32
 
@@ -151,6 +155,7 @@ class NativeRoute:
     root_nodes: Set[int] = field(default_factory=set)
     tree_nodes: Set[int] = field(default_factory=set)
     edge_ids: Dict[int, int] = field(default_factory=dict)  # dst_node -> edge_id
+    tree_delay: Dict[int, float] = field(default_factory=dict)  # node_id -> delay_ns from src
 
 
 class NativeGW2A18CRouter:
@@ -364,19 +369,15 @@ class NativeGW2A18CRouter:
         self.lib.rrg_node_root(self.ctx, nid, ctypes.byref(r), ctypes.byref(c), ctypes.byref(w))
         return format_wire(int(r.value), int(c.value), self.id_to_wire[int(w.value)])
 
-    def edge_dst(self, eid: int) -> int:
+    def edge_dst_delay(self, eid: int) -> Tuple[int, float]:
         dst = ctypes.c_int32()
-        r = ctypes.c_int32()
-        c = ctypes.c_int32()
-        sw = ctypes.c_int32()
-        dw = ctypes.c_int32()
         dly = ctypes.c_float()
-        self.lib.rrg_edge_info(
-            self.ctx, eid,
-            ctypes.byref(dst), ctypes.byref(r), ctypes.byref(c),
-            ctypes.byref(sw), ctypes.byref(dw), ctypes.byref(dly),
-        )
-        return int(dst.value)
+        self.lib.rrg_edge_dst_delay(self.ctx, eid, ctypes.byref(dst), ctypes.byref(dly))
+        return int(dst.value), float(dly.value)
+
+    def edge_dst(self, eid: int) -> int:
+        dn, _ = self.edge_dst_delay(eid)
+        return dn
 
     def format_edge_triple(self, eid: int, strength: str) -> str:
         dst = ctypes.c_int32()
@@ -421,26 +422,32 @@ class NativeGW2A18CRouter:
         h_weight: float,
         bbox: Optional[Tuple[int, int, int, int]],
         allow_xd: bool,
-    ) -> Optional[List[int]]:
+        crit: float = 0.0,
+        start_g: Optional[Sequence[float]] = None,
+    ) -> Optional[Tuple[int, List[int]]]:
         n_s = len(starts)
         if n_s == 0:
             return None
         s_arr = (ctypes.c_int32 * n_s)(*starts)
+        g_arr = (ctypes.c_float * n_s)(*start_g) if start_g is not None else None
+        start_out = ctypes.c_int32(-1)
         min_r, max_r, min_c, max_c = bbox if bbox is not None else (0, 0, 0, 0)
         n = int(
             self.lib.pf_astar_sink(
-                self.ctx, s_arr, n_s, sink,
-                ctypes.c_float(p_fac), ctypes.c_float(h_weight), ctypes.c_float(self.tile_cost),
+                self.ctx, s_arr, g_arr, n_s, sink,
+                ctypes.c_float(p_fac), ctypes.c_float(crit),
+                ctypes.c_float(h_weight), ctypes.c_float(self.tile_cost),
                 min_r, max_r, min_c, max_c,
                 1 if bbox is not None else 0,
                 1 if allow_xd else 0,
                 self.max_expansions,
                 self._out_buf, self._out_buf_cap,
+                ctypes.byref(start_out),
             )
         )
         if n < 0:
             return None
-        return [int(self._out_buf[i]) for i in range(n)]
+        return int(start_out.value), [int(self._out_buf[i]) for i in range(n)]
 
     def _route_const_net(self, net_id: int, const_w: str, sink_nids: List[int], p_fac: float) -> Tuple[NativeRoute, int]:
         route = NativeRoute(net_id=net_id)
@@ -458,8 +465,8 @@ class NativeGW2A18CRouter:
                         if nid >= 0:
                             seeds.append(nid)
             bbox = (max(0, sr - 3), min(self.rows - 1, sr + 3), max(0, sc - 3), min(self.cols - 1, sc + 3))
-            edges = self._astar(seeds, sink, p_fac, 1.0, bbox, allow_xd=False)
-            if edges is None:
+            res = self._astar(seeds, sink, p_fac, 1.0, bbox, allow_xd=False)
+            if res is None:
                 for dr in (-2, -1, 0, 1, 2):
                     for dc in (-2, -1, 0, 1, 2):
                         rr, cc = sr + dr, sc + dc
@@ -467,10 +474,11 @@ class NativeGW2A18CRouter:
                             nid = self.lookup_node(rr, cc, const_w)
                             if nid >= 0:
                                 seeds.append(nid)
-                edges = self._astar(seeds, sink, p_fac, 0.7, None, allow_xd=False)
-            if edges is None:
+                res = self._astar(seeds, sink, p_fac, 0.7, None, allow_xd=False)
+            if res is None:
                 failed += 1
                 continue
+            _s0, edges = res
             for eid in edges:
                 dn = self.edge_dst(eid)
                 route.tree_nodes.add(dn)
@@ -486,6 +494,8 @@ class NativeGW2A18CRouter:
         const_wire: Optional[str],
         bufg_in_nid: Optional[int],
         p_fac: float,
+        net_crit: float = 0.0,
+        sink_crits: Optional[Dict[int, float]] = None,
     ) -> Tuple[NativeRoute, int]:
         if const_wire is not None:
             return self._route_const_net(net_id, const_wire, sink_nids, p_fac)
@@ -496,17 +506,22 @@ class NativeGW2A18CRouter:
 
         route.root_nodes.add(src_nid)
         route.tree_nodes.add(src_nid)
+        route.tree_delay[src_nid] = 0.0
         failed = 0
 
         # Clock net with BUFG: route src -> BUFG input, then single-pass clock Dijkstra
         if is_clock and bufg_in_nid is not None and bufg_in_nid >= 0:
             if bufg_in_nid not in route.tree_nodes:
-                edges = self._astar([src_nid], bufg_in_nid, p_fac, 1.0, None, allow_xd=False)
-                if edges is not None:
+                res = self._astar([src_nid], bufg_in_nid, p_fac, 1.0, None, allow_xd=False)
+                if res is not None:
+                    s0, edges = res
+                    cur_d = route.tree_delay.get(s0, 0.0)
                     for eid in edges:
-                        dn = self.edge_dst(eid)
+                        dn, edly = self.edge_dst_delay(eid)
+                        cur_d += edly
                         route.tree_nodes.add(dn)
                         route.edge_ids.setdefault(dn, eid)
+                        route.tree_delay.setdefault(dn, cur_d)
             if bufg_in_nid in route.tree_nodes and sink_nids:
                 s_arr = (ctypes.c_int32 * len(sink_nids))(*sink_nids)
                 n_clk = int(
@@ -523,10 +538,16 @@ class NativeGW2A18CRouter:
                     route.edge_ids.setdefault(dn, eid)
 
         src_r, src_c = self.node_pos(src_nid)
-        ordered_sinks = sorted(
-            sink_nids,
-            key=lambda s: abs(self.node_pos(s)[0] - src_r) + abs(self.node_pos(s)[1] - src_c),
-        )
+
+        def _sink_order_key(s: int) -> Tuple[float, int]:
+            sc = sink_crits.get(s, net_crit) if sink_crits else net_crit
+            sr, sc_c = self.node_pos(s)
+            dist = abs(sr - src_r) + abs(sc_c - src_c)
+            # Critical sinks route first (farthest first to claim direct span-8/span-2 trunks);
+            # non-critical sinks route after (nearest first to share the Steiner tree).
+            return (-round(sc, 2), -dist if sc >= 0.5 else dist)
+
+        ordered_sinks = sorted(sink_nids, key=_sink_order_key)
 
         # Net bounding box for fast A* pruning
         all_r = [src_r] + [self.node_pos(s)[0] for s in ordered_sinks]
@@ -542,80 +563,163 @@ class NativeGW2A18CRouter:
         for sink in ordered_sinks:
             if sink in route.tree_nodes:
                 continue
+            sc = sink_crits.get(sink, net_crit) if sink_crits else net_crit
             starts = list(route.tree_nodes)
-            edges = self._astar(starts, sink, p_fac, 1.0, net_bbox, allow_xd=not is_clock)
-            if edges is None:
-                edges = self._astar(starts, sink, p_fac, 0.7, None, allow_xd=not is_clock)
-            if edges is None:
+            # Seed existing tree nodes with crit * tree_delay[s] to stop daisy-chaining on critical sinks
+            if sc > 0.05 and len(starts) > 1:
+                start_g: Optional[List[float]] = [sc * route.tree_delay.get(s, 0.0) for s in starts]
+            else:
+                start_g = None
+            res = self._astar(
+                starts, sink, p_fac, 1.0, net_bbox, allow_xd=not is_clock, crit=sc, start_g=start_g
+            )
+            if res is None:
+                res = self._astar(
+                    starts, sink, p_fac, 0.7, None, allow_xd=not is_clock, crit=sc, start_g=start_g
+                )
+            if res is None:
                 failed += 1
                 continue
+            s0, edges = res
+            cur_d = route.tree_delay.get(s0, 0.0)
             for eid in edges:
-                dn = self.edge_dst(eid)
+                dn, edly = self.edge_dst_delay(eid)
+                cur_d += edly
                 route.tree_nodes.add(dn)
                 route.edge_ids.setdefault(dn, eid)
+                prev_d = route.tree_delay.get(dn)
+                if prev_d is None or cur_d < prev_d:
+                    route.tree_delay[dn] = cur_d
         return route, failed
 
-    def route_all(self, specs: Sequence[NativeNetSpec]) -> Tuple[int, int, int, int, int, float]:
-        """Run PathFinder negotiated congestion over all specs.
+    def route_all(
+        self,
+        specs: Sequence[NativeNetSpec],
+        timing_graph=None,
+    ) -> Tuple[int, int, int, int, int, float]:
+        """Run timing-driven PathFinder negotiated congestion over all specs.
 
         Returns `(iterations, overflow, routed_nets, failed_sinks, total_pips, elapsed_s)`.
         """
         t0 = time.perf_counter()
 
-        # Resolve (r, c, wire) -> native node_id once per net
+        # Resolve (r, c, wire) -> native node_id once per net and keep sink_tw <-> nid maps for STA
         resolved = []
+        net_sink_tw_nid: Dict[int, List[Tuple[Tuple[int, int, str], int]]] = {}
         for s in specs:
             if s.hardwired_root is not None:
                 continue
             src_nid = self.lookup_node(*s.src_tw) if s.src_tw is not None else None
-            sink_nids = sorted({nid for tw in s.sink_tws if (nid := self.lookup_node(*tw)) >= 0})
+            tw_nid_pairs: List[Tuple[Tuple[int, int, str], int]] = []
+            sink_set: Set[int] = set()
+            for tw in s.sink_tws:
+                nid = self.lookup_node(*tw)
+                if nid >= 0:
+                    tw_nid_pairs.append((tw, nid))
+                    sink_set.add(nid)
+            sink_nids = sorted(sink_set)
             bufg_nid = self.lookup_node(*s.bufg_in_tw) if s.bufg_in_tw is not None else None
             if s.const_wire is None and (src_nid is None or src_nid < 0 or not sink_nids):
                 continue
             if s.const_wire is not None and not sink_nids:
                 continue
             resolved.append((s.net_id, src_nid, sink_nids, s.is_clock, s.const_wire, bufg_nid))
+            if not s.is_clock and s.const_wire is None:
+                net_sink_tw_nid[s.net_id] = tw_nid_pairs
 
-        resolved.sort(
-            key=lambda x: (
+        net_crit: Dict[int, float] = {}
+        sink_crit_by_net: Dict[int, Dict[int, float]] = {}
+
+        def _update_criticalities(initial: bool = False) -> None:
+            if timing_graph is None:
+                return
+            if initial:
+                nc, sc_tw, _ = timing_graph.compute_criticalities(None)
+            else:
+                delays: Dict[int, Dict[Tuple[int, int, str], float]] = {}
+                for nid_key, pairs in net_sink_tw_nid.items():
+                    rt = self.routes.get(nid_key)
+                    if rt is None:
+                        continue
+                    td = rt.tree_delay
+                    dmap = {tw: td.get(snid, 0.0) for tw, snid in pairs}
+                    if dmap:
+                        delays[nid_key] = dmap
+                nc, sc_tw, _ = timing_graph.compute_criticalities(delays)
+            net_crit.clear()
+            net_crit.update(nc)
+            sink_crit_by_net.clear()
+            for nid_key, pairs in net_sink_tw_nid.items():
+                sc_map: Dict[int, float] = {}
+                for tw, snid in pairs:
+                    c_val = sc_tw.get((nid_key, tw))
+                    if c_val is not None and c_val > sc_map.get(snid, 0.0):
+                        sc_map[snid] = c_val
+                if sc_map:
+                    sink_crit_by_net[nid_key] = sc_map
+
+        _update_criticalities(initial=True)
+
+        def _net_sort_key(x):
+            return (
                 0 if x[3] else (2 if x[4] is not None else 1),
+                -net_crit.get(x[0], 0.0),
                 -len(x[2]),
                 x[0],
             )
-        )
 
         p_fac = self.init_p_fac
         failed_by_net: Dict[int, int] = {}
         iterations = 0
+        polish_done = 0
 
         for it in range(1, self.max_iters + 1):
             iterations = it
             if it == 1:
-                to_route = resolved
+                to_route = sorted(resolved, key=_net_sort_key)
             else:
                 ov = int(self.lib.pf_update_hist(self.ctx, ctypes.c_float(self.h_fac)))
                 if ov == 0:
-                    break
-                p_fac *= self.p_fac_mult
-                to_route = [
-                    item
-                    for item in resolved
-                    if item[0] in self.routes and self._is_congested(self.routes[item[0]].tree_nodes)
-                ]
+                    if timing_graph is not None and polish_done < 1:
+                        _update_criticalities(initial=False)
+                        polish_done += 1
+                        crit_items = [
+                            item
+                            for item in resolved
+                            if not item[3] and item[4] is None and net_crit.get(item[0], 0.0) >= 0.72
+                        ]
+                        crit_items.sort(key=lambda x: -net_crit.get(x[0], 0.0))
+                        to_route = crit_items[:250]
+                        if not to_route:
+                            break
+                    else:
+                        break
+                else:
+                    if timing_graph is not None and (it == 2 or it % 2 == 0):
+                        _update_criticalities(initial=False)
+                    p_fac *= self.p_fac_mult
+                    to_route = [
+                        item
+                        for item in resolved
+                        if item[0] in self.routes and self._is_congested(self.routes[item[0]].tree_nodes)
+                    ]
+                    to_route.sort(key=_net_sort_key)
 
             for net_id, src_nid, sink_nids, is_clock, const_w, bufg_nid in to_route:
                 old = self.routes.get(net_id)
                 if old is not None:
                     self._sub_occ(old.tree_nodes)
                 route, failed = self._route_single_net(
-                    net_id, src_nid, sink_nids, is_clock, const_w, bufg_nid, p_fac
+                    net_id, src_nid, sink_nids, is_clock, const_w, bufg_nid, p_fac,
+                    net_crit=net_crit.get(net_id, 0.0),
+                    sink_crits=sink_crit_by_net.get(net_id),
                 )
                 self.routes[net_id] = route
                 self._add_occ(route.tree_nodes)
                 failed_by_net[net_id] = failed
 
             overflow = int(self.lib.pf_count_overflow(self.ctx))
-            if overflow == 0:
+            if overflow == 0 and (timing_graph is None or polish_done >= 1):
                 break
 
         overflow = int(self.lib.pf_count_overflow(self.ctx))

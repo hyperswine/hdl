@@ -495,6 +495,11 @@ void rrg_edge_info(
     *out_delay = ctx->edge_delay[eid];
 }
 
+void rrg_edge_dst_delay(const RRGContext *ctx, int32_t eid, int32_t *out_dst, float *out_delay) {
+    *out_dst = ctx->edge_dst[eid];
+    *out_delay = ctx->edge_delay[eid];
+}
+
 void pf_add_occ(RRGContext *ctx, const int32_t *nodes, int32_t count) {
     for (int32_t i = 0; i < count; i++) {
         int32_t n = nodes[i];
@@ -589,18 +594,23 @@ static inline void next_epoch(RRGContext *ctx) {
 }
 
 /*
- * Fast A* from `starts[0..n_starts-1]` to `sink`.
+ * Timing-driven PathFinder A* from `starts[0..n_starts-1]` to `sink`.
+ * - `start_g` (optional): initial g-cost for each start node (e.g. crit * tree_delay[s])
+ *   to prevent high-criticality sinks from daisy-chaining onto slow Steiner branches.
+ * - `crit`: criticality in [0.0, 0.96] blending raw delay vs. congestion-penalized delay.
+ * - `out_start_node` (optional): receives the exact start node from which the path branched.
  * Writes edge IDs along the path (in source->sink order) into `out_edges`.
  * Returns number of edges (>= 0), or -1 if unreachable within max_expansions.
  */
 int32_t pf_astar_sink(
     RRGContext *ctx,
-    const int32_t *starts, int32_t n_starts,
+    const int32_t *starts, const float *start_g, int32_t n_starts,
     int32_t sink,
-    float p_fac, float h_weight, float tile_cost,
+    float p_fac, float crit, float h_weight, float tile_cost,
     int32_t min_r, int32_t max_r, int32_t min_c, int32_t max_c,
     int32_t use_bbox, int32_t allow_xd, int32_t max_expansions,
-    int32_t *out_edges, int32_t max_out
+    int32_t *out_edges, int32_t max_out,
+    int32_t *out_start_node
 ) {
     next_epoch(ctx);
     uint32_t ep = ctx->epoch;
@@ -608,20 +618,30 @@ int32_t pf_astar_sink(
     int32_t dst_c = ctx->node_c[sink];
     int32_t hsize = 0;
 
+    if (crit < 0.0f) crit = 0.0f;
+    if (crit > 0.96f) crit = 0.96f;
+    float one_minus_crit = 1.0f - crit;
+
     for (int32_t i = 0; i < n_starts; i++) {
         int32_t s = starts[i];
-        if (s == sink) return 0;
-        ctx->seen_epoch[s] = ep;
-        ctx->best_g[s] = 0.0f;
-        ctx->parent_node[s] = -1;
-        ctx->parent_edge[s] = -1;
-        float h = 0.0f;
-        if (h_weight > 0.0f && ((ctx->node_flags[s] & NODE_FLAG_GLOBAL) == 0)) {
-            int32_t dr = abs((int)ctx->node_r[s] - (int)dst_r);
-            int32_t dc = abs((int)ctx->node_c[s] - (int)dst_c);
-            h = (float)(dr + dc) * tile_cost * h_weight;
+        if (s == sink) {
+            if (out_start_node) *out_start_node = s;
+            return 0;
         }
-        heap_push(ctx, &hsize, h, 0.0f, s);
+        float g0 = start_g ? start_g[i] : 0.0f;
+        if (ctx->seen_epoch[s] != ep || g0 < ctx->best_g[s]) {
+            ctx->seen_epoch[s] = ep;
+            ctx->best_g[s] = g0;
+            ctx->parent_node[s] = -1;
+            ctx->parent_edge[s] = -1;
+            float h = 0.0f;
+            if (h_weight > 0.0f && ((ctx->node_flags[s] & NODE_FLAG_GLOBAL) == 0)) {
+                int32_t dr = abs((int)ctx->node_r[s] - (int)dst_r);
+                int32_t dc = abs((int)ctx->node_c[s] - (int)dst_c);
+                h = (float)(dr + dc) * tile_cost * h_weight;
+            }
+            heap_push(ctx, &hsize, g0 + h, g0, s);
+        }
     }
 
     int32_t exp = 0;
@@ -648,6 +668,7 @@ int32_t pf_astar_sink(
                 out_edges[len++] = ctx->parent_edge[n];
                 n = ctx->parent_node[n];
             }
+            if (out_start_node) *out_start_node = n;
             /* Reverse in place */
             for (int32_t i = 0; i < len / 2; i++) {
                 int32_t tmp = out_edges[i];
@@ -673,7 +694,8 @@ int32_t pf_astar_sink(
             if (base < 0.02f) base = 0.02f;
             if (ef & EDGE_FLAG_PASSTHROUGH_XD) base += 0.45f;
 
-            float step = base * (1.0f + hist_cost[v]) * (1.0f + p_fac * (float)present_occ[v]);
+            float cong = (1.0f + hist_cost[v]) * (1.0f + p_fac * (float)present_occ[v]);
+            float step = crit * base + one_minus_crit * base * cong;
             float ng = cur.g + step;
             if (ctx->seen_epoch[v] != ep || ng < ctx->best_g[v]) {
                 ctx->seen_epoch[v] = ep;
