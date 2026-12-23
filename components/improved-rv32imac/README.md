@@ -15,6 +15,8 @@ It shares the original compressed instruction expander and divider.
 
 [Spectre-MPU](../../boards/tangnano20k/spectre-mpu/README.md) uses
 `modulesConfigured True True` for machine mode and the scene vector
-extension. Run `sh boards/tangnano20k/spectre-mpu/build.sh sim` to test
+extension. There `fetch_pc` carries the
+address after the current instruction, so its cache can look a fetch up while
+that instruction retires. Run `sh boards/tangnano20k/spectre-mpu/build.sh sim` to test
 the complete system. The original cache benchmarks and timing records
 are in the [experiment index](../../docs/2026-12-21-EXPERIMENTS.md).

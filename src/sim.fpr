@@ -28,8 +28,8 @@ findNamed xs name = case xs of
 nameMap : List (String, Bt.Bits) -> M.SortedMap String Bt.Bits .
 nameMap xs = List.fold addName (M.empty Ord.string) xs.
 
-addName : (String, Bt.Bits) -> M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits .
-addName (k, v) m = if M.member k m then m else M.insert k v m.
+addName : M.SortedMap String Bt.Bits -> (String, Bt.Bits) -> M.SortedMap String Bt.Bits .
+addName m (k, v) = if M.member k m then m else M.insert k v m.
 
 lookupName : M.SortedMap String Bt.Bits -> String -> Result Bt.Bits String .
 lookupName m name = case M.get name m of
@@ -43,7 +43,7 @@ zeros : (n : Int | measure n) -> Vector 1 Int -> Vector 1 Int .
 zeros n v = if n <= 0 then v else zeros (n - 1) (Vector.Lin.push 0 v).
 
 maxNodeId : List Ir.Node -> Int .
-maxNodeId nodes = List.fold (fn n m -> if Ir.nodeId n > m then Ir.nodeId n else m) (0 - 1) nodes.
+maxNodeId nodes = List.fold (fn m n -> if Ir.nodeId n > m then Ir.nodeId n else m) (0 - 1) nodes.
 
 # room for every node id of the circuit (ids are small and dense from elaboration)
 emptyValues : List Ir.Node -> Vector 1 Int .

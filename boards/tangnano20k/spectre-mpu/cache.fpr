@@ -1,0 +1,116 @@
+# 8 KiB direct-mapped cache between the processor and SDRAM: 256 lines of
+# eight words, shared by instructions and data.
+#
+#   next instruction, present   1 clock (looked up while the last one retires)
+#   other read, present         2 clocks
+#   read, absent                one burst. The wanted word comes first and the
+#                               processor goes on while the line completes.
+#   store                       2 clocks. It updates a present line and waits
+#                               in a one-entry buffer for SDRAM.
+#
+# Every store reaches SDRAM, so lines and memory agree without flushes or
+# fence.i. The graphics engines write behind the cache: pages and commands in
+# bank 3, and the scene's tile lists, which the processor never reads. Bank 3
+# is not cached apart from the last 320 KiB of its first page. Nothing is
+# scanned or drawn there, and QOS keeps its retained scenes in it. A device access waits for the buffered store, so a
+# launch sees finished commands.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+T = use "../../../src/structural".
+both = S.both.
+either = S.either.
+mux = H.mux.
+inv = S.inv.
+c = H.constBits.
+lineBits = 8.
+indexBits = lineBits + 3.
+tagBits = 21 - indexBits.
+
+circuit =
+  request = H.inputBool "ram_req";
+  wr = H.inputBool "bus_write";
+  addr = H.input32 "bus_addr";
+  word = H.slice 22 2 addr;
+  # Before a fetch the bus is idle for the retire clock. Look ahead then.
+  look = mux request word (H.slice 22 2 (H.input32 "fetch_pc"));
+  seen = H.register "seen" 21 0;
+  fresh = H.register "fresh" 1 0;
+  target = H.register "target" 21 0;
+  busy = H.register "busy" 1 0;
+  asking = H.register "asking" 1 0;
+  reading = H.register "reading" 1 0;
+  pending = H.register "pending" 1 0;
+  heldAddr = H.register "held_addr" 21 0;
+  heldData = H.register "held_data" 32 0;
+  heldMask = H.register "held_mask" 4 0;
+  strobe = H.register "strobe" 1 0;
+  beat = H.register "beat" 3 0;
+  data = H.register "data" 32 0;
+  # Unwritten tags are unknown after reset. Clear one line a clock.
+  sweep = H.register "sweep" (lineBits + 1) 0;
+  clearing = inv (H.bit lineBits sweep.current);
+
+  tail = both (inv (H.bit 20 addr)) (both (H.bit 19 addr) (either (H.bit 18 addr) (both (H.bit 17 addr) (H.bit 16 addr))));
+  shared = both (S.is (H.slice 22 21 addr) 3) (inv tail);
+  settled = both (both request fresh.current) (H.eq seen.current word);
+  present = both (inv shared) (H.eq (H.inputBits "line_tag" (tagBits + 1))
+    (H.concat (c 1 1) (H.slice 20 indexBits seen.current)));
+  idle = inv (either pending.current (either busy.current reading.current));
+  hit = both settled (both present (inv wr));
+  store = both settled (both wr (inv (either pending.current reading.current)));
+  update = both store present;
+  miss = both (both settled idle) (both (inv wr) (inv (either present shared)));
+  direct = both (both settled idle) (both (inv wr) shared);
+
+  done = H.inputBool "mem_done";
+  first = both strobe.current (S.is beat.current 0);
+  last = both strobe.current (S.is beat.current 7);
+  # A restarted processor must not take the answer to its old request.
+  wanted = both (both request (inv wr)) (H.eq word target.current);
+  arrived = both first wanted;
+  answered = both (both reading.current done) wanted;
+  column = H.concat (H.slice 20 3 target.current) (H.add (H.trunc 3 target.current) beat.current);
+  flag = fn r on off -> r.bindNext (mux on (H.constBool True) (mux off (H.constBool False) r.current));
+  begin = either miss direct;
+  # Only devices wait. The boot ROM, fast RAM and SDRAM have no launches.
+  device = both (inv (H.bit 31 addr)) (inv (H.bit 29 addr));
+  H.elaborateSeq [
+    seen.bindNext look,
+    fresh.bindNext (inv (either (either strobe.current update) (either (either busy.current miss) clearing))),
+    target.bindNextEn begin word,
+    flag busy miss last,flag asking miss (H.inputBool "fill_ack"),
+    flag reading direct done,flag pending store done,
+    heldAddr.bindNextEn store word,heldData.bindNextEn store (H.input32 "bus_wdata"),
+    heldMask.bindNextEn store (H.inputBits "bus_mask" 4),
+    strobe.bindNext (H.inputBool "fill_valid"),beat.bindNext (H.inputBits "fill_col" 3),data.bindNext (H.input32 "dq_in"),
+    sweep.bindNextEn clearing (H.add sweep.current (c (lineBits + 1) 1))] [
+    ("ack",either (H.inputBool "fabric_ack") (either (either hit store) (either arrived answered))),
+    ("rdata",S.choose [(arrived,data.current),(answered,H.input32 "mem_data"),(hit,H.input32 "line_data")] (H.input32 "fabric_rdata")),
+    ("fabric_valid",both (H.inputBool "bus_valid") (inv (both pending.current device))),
+    ("read_index",H.trunc indexBits look),("read_line",H.slice (indexBits - 1) 3 look),
+    ("write_index",mux strobe.current (H.trunc indexBits column) (H.trunc indexBits word)),
+    ("write_data",mux strobe.current data.current (H.input32 "bus_wdata")),
+    ("write_bytes",mux strobe.current (c 4 15) (mux update (H.inputBits "bus_mask" 4) (c 4 0))),
+    ("tag_line",mux clearing (H.trunc lineBits sweep.current) (H.slice (indexBits - 1) 3 target.current)),
+    ("tag_data",mux clearing (c (tagBits + 1) 0) (H.concat (c 1 1) (H.slice 20 indexBits target.current))),
+    ("tag_write",either clearing last),
+    ("fill_req",asking.current),
+    ("mem_req",either pending.current reading.current),("mem_write",pending.current),
+    ("mem_addr",H.concat (c 9 256) (H.concat (mux pending.current heldAddr.current target.current) (c 2 0))),
+    ("fill_addr",H.concat (c 9 256) (H.concat target.current (c 2 0))),
+    ("mem_wdata",heldData.current),("mem_mask",heldMask.current)].
+
+wires = [("fabric_ack",1),("fabric_rdata",32),("fabric_valid",1),("fetch_pc",32),
+  ("read_index",indexBits),("read_line",lineBits),("write_index",indexBits),("write_data",32),("write_bytes",4),
+  ("tag_line",lineBits),("tag_data",tagBits + 1),("tag_write",1),("line_data",32),("line_tag",tagBits + 1),
+  ("fill_req",1),("fill_ack",1),("fill_valid",1),("fill_col",3),("fill_addr",32),
+  ("mem_req",1),("mem_write",1),("mem_addr",32),("mem_wdata",32),("mem_mask",4)].
+# Four data lanes and the tags take five block RAMs.
+cells =
+  lane = fn j -> T.dualAddressWord 8 "cache_data_{j}" indexBits (BITSHIFTL 1 indexBits) "clk"
+    (T.ref "read_index") (T.ref "write_index") (T.select "write_data" (8 * j + 7) (8 * j)) (T.select "write_bytes" j j)
+    (T.select "line_data" (8 * j + 7) (8 * j));
+  [T.graphInstance "cache" "cache" circuit [("mem_done",T.ref "ram_done"),("mem_data",T.ref "ram_data")],
+   lane 0,lane 1,lane 2,lane 3,
+   T.dualAddressWord (tagBits + 1) "cache_tags" lineBits (BITSHIFTL 1 lineBits) "clk" (T.ref "read_line") (T.ref "tag_line")
+     (T.ref "tag_data") (T.ref "tag_write") (T.ref "line_tag")].

@@ -14,15 +14,15 @@ Ir = use "ir".
 vcdId : Int -> String .
 vcdId idx =
   if idx < 93
-    then chr (33 + idx)
-    else strcat (chr (33 + idx / 93)) (chr (33 + idx % 93)).
+    then String.fromCode (33 + idx)
+    else String.cat (String.fromCode (33 + idx / 93)) (String.fromCode (33 + idx % 93)).
 
 # Format an integer v as an exact w-bit binary string (MSB first).
 toBin : (w : Int | measure w) -> Int -> String .
 toBin w v | w <= 0 = "".
 toBin w v =
   b = band (BITSHIFTR v (w - 1)) 1;
-  strcat (if b == 1 then "1" else "0") (toBin (w - 1) v).
+  String.cat (if b == 1 then "1" else "0") (toBin (w - 1) v).
 
 formatVal : String -> Bt.Bits -> String .
 formatVal sym (Bt.Bits 1 v) = "{band v 1}{sym}".
@@ -60,8 +60,8 @@ varDecls sigs = case sigs of
 valueMap : List (String, Bt.Bits) -> M.SortedMap String Bt.Bits .
 valueMap xs = List.fold addValue (M.empty Ord.string) xs.
 
-addValue : (String, Bt.Bits) -> M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits .
-addValue (k, v) m = if M.member k m then m else M.insert k v m.
+addValue : M.SortedMap String Bt.Bits -> (String, Bt.Bits) -> M.SortedMap String Bt.Bits .
+addValue m (k, v) = if M.member k m then m else M.insert k v m.
 
 lookupBits : M.SortedMap String Bt.Bits -> String -> Int -> Bt.Bits .
 lookupBits vals name w = case M.get name vals of

@@ -23,8 +23,8 @@ proposal](https://github.com/hyperswine/fprisc/blob/main/docs/2026-11-30-HDL-BUN
 pkg](https://github.com/hyperswine/fprisc/blob/main/docs/2026-11-30-FPR-PKG.md).
 
 ## Install
-`fpr pkg` and package imports need fpr **0.19.0 or later** (or fprisc main). The library source imports `std/sortedmap` and uses `Vector.Lin.*`, so 0.18.0 and
-older compilers cannot build it (commit 64542f9 is the last that does). Checked on 0.19.0 to 0.22.0 and fprisc main (0.23.0-dev). The released 0.17.0 answers ``unknown
+`fpr pkg` and package imports need fpr **0.19.0 or later**. The source on `main` uses 0.24's `String.*` functions and List argument order, so it needs
+fpr 0.24.0; commit a0e1a82 is the last for 0.23.0, and 64542f9 the last for 0.18.0 and older. The released 0.17.0 answers ``unknown
 subcommand `pkg` `` and cannot resolve `use "hdl"` either.
 ```sh
 fpr new blink && cd blink       # a project, or use any directory
@@ -241,8 +241,8 @@ image (LEDs off) afterwards unless `--keep`. `flash` writes persistent SPI flash
 - `rv32core` treats SLT as unsigned and SRL/SRA alike, and lists JAL without implementing it.
 
 ## Development
-The repository is an `fpr.toml` project (`kind = "sol"`, entry `project.sol`) pinned to exactly fpr 0.23.0: run
-`fprmeta install 0.23.0` once and the `fpr` launcher picks it here; another `fpr` refuses the project. Bare-metal FP-RISC
+The repository is an `fpr.toml` project (`kind = "sol"`, entry `project.sol`) pinned to exactly fpr 0.24.0: run
+`fprmeta install 0.24.0` once and the `fpr` launcher picks it here; another `fpr` refuses the project. Bare-metal FP-RISC
 firmware (`boards/tangnano20k/spectre-mpu/firmware`) is built from the fprisc commit in `fprisc.lock` by `tools/fprisc-pin.sh`,
 which keeps a worktree at `../fprisc-pin-<commit>`. Change either pin on purpose, then rerun the checks below.
 ```sh

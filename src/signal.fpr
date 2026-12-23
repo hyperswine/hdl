@@ -38,7 +38,7 @@ hashInts h xs = case xs of
 
 hashName : (Int, Int, Int) -> String -> Int -> (rem : Int | measure rem) -> (Int, Int, Int) .
 hashName h name i rem =
-  if rem <= 0 then h else hashName (hashStep h (charAt name i)) name (i + 1) (rem - 1).
+  if rem <= 0 then h else hashName (hashStep h (String.at name i)) name (i + 1) (rem - 1).
 
 hashSeed = (17, 29, 43).
 
@@ -52,9 +52,9 @@ opCode op = case op of
 
 exprHash : Expr -> (Int, Int, Int) .
 exprHash e = case e of
-    EInput name w -> hashName (hashInts hashSeed [101, w]) name 0 (strlen name)
+    EInput name w -> hashName (hashInts hashSeed [101, w]) name 0 (String.len name)
   | EConst w v -> hashInts hashSeed [102, w, v]
-  | ERegState name w initVal -> hashName (hashInts hashSeed [103, w, initVal]) name 0 (strlen name)
+  | ERegState name w initVal -> hashName (hashInts hashSeed [103, w, initVal]) name 0 (String.len name)
   | EComb _ _ _ h -> h.
 
 hashArgs : (Int, Int, Int) -> (args : List Expr | measure args) -> (Int, Int, Int) .

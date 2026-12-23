@@ -4,7 +4,8 @@
 module boot_tb;
     reg clk=0,rst=1;
     always #1 clk=!clk;
-    system dut(.clk(clk),.rst(rst));
+    reg [31:0] dq=0;
+    system dut(.clk(clk),.rst(rst),.dq_in(dq));
     reg [7:0] payload [0:152];
     reg [8*39-1:0] invalid="QU0000f00100000000U00000002000000001234";
     reg [8*18-1:0] answer="SCENE ROM\nBAD\nBAD\n";
@@ -12,6 +13,8 @@ module boot_tb;
     wire [7:0] byte_in=rx<39 ? invalid[311-rx*8-:8] : payload[rx-39];
     wire [31:0] uart=dut.io_addr[3:0]==4 ? 3 : {24'd0,byte_in};
     wire ready=delay==4;
+    // One cache fill: accepted after four clocks, then eight words.
+    reg taken=0,beat=0; reg [2:0] word=0; integer hold=0,fills=0;
     initial begin
         $readmemh("upload.hex",payload);
         // The UART stub must not issue a break or a spurious interrupt.
@@ -21,6 +24,7 @@ module boot_tb;
         force dut.uart_rdata=uart;
         force dut.ram_done=ready;
         force dut.ram_data=32'habcdef01;
+        force dut.fill_ack=taken; force dut.fill_valid=beat; force dut.fill_col=word;
         repeat(4) @(negedge clk);
         rst=0;
         repeat(1200000) @(negedge clk);
@@ -42,13 +46,21 @@ module boot_tb;
           end
           default: $fatal(1,"unexpected UART register");
         endcase
-        delay<=dut.ram_req && !ready ? delay+1 : 0;
+        taken<=0;
+        if(beat) begin word<=word+1; dq<=0; beat<=word!=7; end
+        else if(dut.fill_req && !taken) begin
+            if(dut.fill_addr!==32'h80000000 || fills!=0) $fatal(1,"unexpected fill %h",dut.fill_addr);
+            hold<=hold+1;
+            if(hold==4) begin taken<=1; fills<=1; stores<=1; end
+        end
+        if(taken) begin beat<=1; word<=0; dq<=32'habcdef01; end
+        delay<=dut.mem_req && !ready ? delay+1 : 0;
         if(ready) begin
-            if(!dut.ram_req || dut.bus_addr!==32'h80000000+4*stores ||
-               dut.bus_write!==(stores!=0)) $fatal(1,"memory transaction");
-            if(stores!=0 && (dut.bus_mask!==15 || dut.vx!==48'h000d00070007 ||
-               dut.bus_wdata!==(stores==1 ? 32'habcdef01 : stores==2 ? 21 : stores==3 ? 10 : -7)))
-                $fatal(1,"store %h vector %h",dut.bus_wdata,dut.vx);
+            if(!dut.mem_req || dut.mem_addr!==32'h80000000+4*stores ||
+               !dut.mem_write || fills!=1) $fatal(1,"memory transaction");
+            if((dut.mem_mask!==15 || dut.vx!==48'h000d00070007 ||
+               dut.mem_wdata!==(stores==1 ? 32'habcdef01 : stores==2 ? 21 : stores==3 ? 10 : -7)))
+                $fatal(1,"store %h vector %h",dut.mem_wdata,dut.vx);
             stores<=stores+1;
             if(stores==4) begin
                 $display("PASS Builtin ROM, length and CRC rejection, UART recovery, prefetch, OP-V and SDRAM stalls");

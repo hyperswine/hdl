@@ -17,7 +17,7 @@ module arbiter_tb;
     reg [4:0] delayed;
     always @(posedge clk) delayed<=col;
     sdram dut(.clk(clk),.rst(rst),.vertex_req(vertex),.vertex_addr(32'h80050008),
-      .vertex_done(vertex_done),.ram_req(cpu),.ram_done(cpu_done),.bus_addr(32'h8004000c),
+      .vertex_done(vertex_done),.fill_req(1'b0),.fill_addr(32'd0),.ram_req(cpu),.ram_done(cpu_done),.bus_addr(32'h8004000c),
       .bus_mask(4'hf),.bus_wdata(32'd0),.bus_write(1'b0),.ram_data(rdata),
       .bin_req(bin),.bin_slot(16'ha123),.bin_done(bin_done),.bin_word({27'd123,delayed}),
       .tile_req(tile),.tile_addr(14'h1234),.tile_done(tile_done),.tile_col(col),

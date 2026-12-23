@@ -19,14 +19,14 @@ hasName names target = case names of
 # Each map keeps the FIRST entry for a key, as the list searches it replaced did.
 
 widthMap : List Ir.Node -> M.SortedMap Int Int .
-widthMap nodes = List.fold (fn n m -> if M.member (Ir.nodeId n) m then m else M.insert (Ir.nodeId n) (Ir.nodeWidth n) m) (M.empty Ord.int) nodes.
+widthMap nodes = List.fold (fn m n -> if M.member (Ir.nodeId n) m then m else M.insert (Ir.nodeId n) (Ir.nodeWidth n) m) (M.empty Ord.int) nodes.
 
 # width of node id, or -1 when there is no such node
 widthIn : M.SortedMap Int Int -> Int -> Int .
 widthIn widths id = M.getOr (0 - 1) id widths.
 
 regMap : List Ir.RegSpec -> M.SortedMap String Ir.RegSpec .
-regMap regs = List.fold (fn r m -> if M.member (Ir.regName r) m then m else M.insert (Ir.regName r) r m) (M.empty Ord.string) regs.
+regMap regs = List.fold (fn m r -> if M.member (Ir.regName r) m then m else M.insert (Ir.regName r) r m) (M.empty Ord.string) regs.
 
 findRegIn : M.SortedMap String Ir.RegSpec -> String -> Result Ir.RegSpec String .
 findRegIn regs name = case M.get name regs of
@@ -57,7 +57,7 @@ checkOneNode all regs seenIds seenInputs n errs = case n of
       e1 = if not (validWidth w)
         then Ir.Diagnostic "input {name}" "width {w} out of range (1..60)" :: errs
         else errs;
-      e2 = if strlen name == 0
+      e2 = if String.len name == 0
         then Ir.Diagnostic "node {id}" "input port name cannot be empty" :: e1
         else if M.member name seenInputs
           then Ir.Diagnostic "input {name}" "duplicate input port name" :: e1
@@ -210,7 +210,7 @@ checkRegs all seenInputs regs seenRegs errs = case regs of
     Nil -> errs
   | Ir.RegSpec name w initV nextId dom enId _ :: rest ->
       e0 = checkDomain all name dom enId errs;
-      e1 = if strlen name == 0
+      e1 = if String.len name == 0
         then Ir.Diagnostic "reg" "register name cannot be empty" :: e0
         else if name == "clk" or name == "rst"
           then Ir.Diagnostic "reg {name}" "register name collides with reserved clk/rst" :: e0
@@ -237,14 +237,14 @@ checkRegs all seenInputs regs seenRegs errs = case regs of
 # a register's own domain and enable are well formed
 checkDomain : M.SortedMap Int Int -> String -> Ir.Domain -> Int -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkDomain all name (Ir.Domain clock _ reset) enId errs =
-  e1 = if strlen clock == 0
+  e1 = if String.len clock == 0
     then Ir.Diagnostic "reg {name}" "clock name cannot be empty" :: errs
     else errs;
   e2 = case reset of
       Ir.NoReset -> e1
     | _ ->
         rn = Ir.resetName reset;
-        if strlen rn == 0 then Ir.Diagnostic "reg {name}" "reset name cannot be empty" :: e1
+        if String.len rn == 0 then Ir.Diagnostic "reg {name}" "reset name cannot be empty" :: e1
         else if rn == clock then Ir.Diagnostic "reg {name}" "{rn} is both the clock and the reset" :: e1
         else e1;
   if enId < 0 then e2
@@ -260,12 +260,12 @@ checkPortNames : List Ir.RegSpec -> M.SortedMap String Bool -> List Ir.Diagnosti
 checkPortNames regs inputs errs =
   clocks = Ir.distinctText (List.map (fn r -> Ir.domainClock (Ir.regDomain r)) regs) Nil;
   resets = Ir.distinctText (List.map (fn r -> Ir.resetName (Ir.domainReset (Ir.regDomain r))) regs) Nil;
-  e1 = List.fold (fn n es -> if hasName resets n
+  e1 = List.fold (fn es n -> if hasName resets n
       then Ir.Diagnostic "clock {n}" "{n} is a clock in one domain and a reset in another" :: es else es) errs clocks;
   ports = Ir.clockPorts regs;
-  e2 = List.fold (fn n es -> if n != "clk" and n != "rst" and M.member n inputs
+  e2 = List.fold (fn es n -> if n != "clk" and n != "rst" and M.member n inputs
       then Ir.Diagnostic "input {n}" "input port has the name of a clock or reset" :: es else es) e1 ports;
-  List.fold (fn r es -> n = Ir.regName r; if n != "clk" and n != "rst" and hasName ports n
+  List.fold (fn es r -> n = Ir.regName r; if n != "clk" and n != "rst" and hasName ports n
       then Ir.Diagnostic "reg {n}" "register has the name of a clock or reset" :: es else es) e2 regs.
 
 # the clock key of a register, "" for a name that is no register
@@ -286,7 +286,7 @@ clocksOfNodes regs nodes seen = case nodes of
   | n :: rest -> (case n of
         Ir.NRegOut id name _ _ -> clocksOfNodes regs rest (M.insert id [clockOf regs name] seen)
       | Ir.NComb id _ args _ ->
-          from = List.fold (fn a acc -> unionText (M.getOr Nil a seen) acc) Nil args;
+          from = List.fold (fn acc a -> unionText (M.getOr Nil a seen) acc) Nil args;
           clocksOfNodes regs rest (M.insert id from seen)
       | _ -> clocksOfNodes regs rest seen).
 
@@ -300,7 +300,7 @@ otherClocks ks own = case ks of
 checkCrossings : List Ir.Node -> List Ir.RegSpec -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkCrossings nodes regs errs =
   seen = clocksOfNodes (regMap regs) nodes (M.empty Ord.int);
-  List.fold (fn r es ->
+  List.fold (fn es r ->
     own = Ir.clockKey (Ir.regDomain r);
     reads = unionText (M.getOr Nil (Ir.regEnable r) seen) (M.getOr Nil (Ir.regNextId r) seen);
     case otherClocks reads own of
@@ -312,7 +312,7 @@ checkOutputs : M.SortedMap Int Int -> (outs : List Ir.OutputPort | measure outs)
 checkOutputs all outs seen errs = case outs of
     Nil -> errs
   | Ir.OutputPort name nid w :: rest ->
-      e1 = if strlen name == 0
+      e1 = if String.len name == 0
         then Ir.Diagnostic "output" "output port name cannot be empty" :: errs
         else if M.member name seen
           then Ir.Diagnostic "output {name}" "duplicate output port name" :: errs
@@ -331,7 +331,7 @@ checkMems : (mems : List Ir.MemSpec | measure mems) -> M.SortedMap String Bool -
 checkMems mems seen errs = case mems of
     Nil -> errs
   | Ir.MemSpec name kind aw width laneW rDom wDom rAddr wAddr wData wEn rData initWords :: rest ->
-      e1 = if strlen name == 0
+      e1 = if String.len name == 0
         then Ir.Diagnostic "mem" "memory name cannot be empty" :: errs
         else if M.member name seen
           then Ir.Diagnostic "mem {name}" "duplicate memory name" :: errs
@@ -342,10 +342,10 @@ checkMems mems seen errs = case mems of
       e3 = if not (validWidth width)
         then Ir.Diagnostic "mem {name}" "word width {width} out of range (1..60)" :: e2
         else e2;
-      e4 = if strlen (Ir.domainClock rDom) == 0
+      e4 = if String.len (Ir.domainClock rDom) == 0
         then Ir.Diagnostic "mem {name}" "read clock name cannot be empty" :: e3
         else e3;
-      e5 = if strlen rAddr == 0 or strlen rData == 0
+      e5 = if String.len rAddr == 0 or String.len rData == 0
         then Ir.Diagnostic "mem {name}" "read address and read data signals must be non-empty" :: e4
         else e4;
       e6 = case kind of
@@ -375,10 +375,10 @@ checkMems mems seen errs = case mems of
 
 checkRamWrite : String -> Ir.Domain -> Ir.Domain -> String -> String -> String -> List Ir.Diagnostic -> List Ir.Diagnostic .
 checkRamWrite name rDom wDom wAddr wData wEn errs =
-  e1 = if strlen (Ir.domainClock wDom) == 0
+  e1 = if String.len (Ir.domainClock wDom) == 0
     then Ir.Diagnostic "mem {name}" "write clock name cannot be empty" :: errs
     else errs;
-  e2 = if strlen wAddr == 0 or strlen wData == 0 or strlen wEn == 0
+  e2 = if String.len wAddr == 0 or String.len wData == 0 or String.len wEn == 0
     then Ir.Diagnostic "mem {name}" "write address, data, and enable signals must be non-empty" :: e1
     else e1;
   if Ir.clockKey rDom != Ir.clockKey wDom
@@ -389,7 +389,7 @@ checkBinds : String -> (binds : List Ir.PortBind | measure binds) -> M.SortedMap
 checkBinds instName binds seen errs = case binds of
     Nil -> errs
   | Ir.PortBind pname _ pw target :: rest ->
-      e1 = if strlen pname == 0
+      e1 = if String.len pname == 0
         then Ir.Diagnostic "inst {instName}" "port binding name cannot be empty" :: errs
         else if M.member pname seen
           then Ir.Diagnostic "inst {instName}" "duplicate port binding {pname}" :: errs
@@ -397,7 +397,7 @@ checkBinds instName binds seen errs = case binds of
       e2 = if pw < 1
         then Ir.Diagnostic "inst {instName}" "port {pname} width {pw} must be positive" :: e1
         else e1;
-      e3 = if strlen target == 0
+      e3 = if String.len target == 0
         then Ir.Diagnostic "inst {instName}" "port {pname} target signal cannot be empty" :: e2
         else e2;
       checkBinds instName rest (M.insert pname True seen) e3.
@@ -406,10 +406,10 @@ checkInstances : (insts : List Ir.InstSpec | measure insts) -> M.SortedMap Strin
 checkInstances insts seen errs = case insts of
     Nil -> errs
   | Ir.InstSpec kind name _ binds :: rest ->
-      e1 = if strlen kind == 0
+      e1 = if String.len kind == 0
         then Ir.Diagnostic "inst {name}" "instance cell kind cannot be empty" :: errs
         else errs;
-      e2 = if strlen name == 0
+      e2 = if String.len name == 0
         then Ir.Diagnostic "inst" "instance name cannot be empty" :: e1
         else if M.member name seen
           then Ir.Diagnostic "inst {name}" "duplicate instance name" :: e1
@@ -421,7 +421,7 @@ checkPads : (pads : List Ir.PadSpec | measure pads) -> M.SortedMap String Bool -
 checkPads pads seen errs = case pads of
     Nil -> errs
   | Ir.PadSpec name w pad drive enable sense :: rest ->
-      e1 = if strlen name == 0
+      e1 = if String.len name == 0
         then Ir.Diagnostic "pad" "pad name cannot be empty" :: errs
         else if M.member name seen
           then Ir.Diagnostic "pad {name}" "duplicate pad name" :: errs
@@ -429,7 +429,7 @@ checkPads pads seen errs = case pads of
       e2 = if not (validWidth w)
         then Ir.Diagnostic "pad {name}" "width {w} out of range (1..60)" :: e1
         else e1;
-      e3 = if strlen pad == 0 or strlen drive == 0 or strlen enable == 0 or strlen sense == 0
+      e3 = if String.len pad == 0 or String.len drive == 0 or String.len enable == 0 or String.len sense == 0
         then Ir.Diagnostic "pad {name}" "pad, drive, enable, and sense signals must be non-empty" :: e2
         else e2;
       checkPads rest (M.insert name True seen) e3.

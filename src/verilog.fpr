@@ -86,7 +86,7 @@ emitOp all op args w = case op of
     | _ -> "1'b0")
   | Ir.OpConcat -> (case args of
       a :: b :: Nil ->
-        lb = chr 123; rb = chr 125;
+        lb = String.fromCode 123; rb = String.fromCode 125;
         "{lb}{exprOf all a}, {exprOf all b}{rb}"
     | _ -> "1'b0")
   | Ir.OpZext toW -> (case args of
@@ -94,7 +94,7 @@ emitOp all op args w = case op of
         wa = widthOfNode all a;
         if toW == wa then exprOf all a
         else
-          lb = chr 123; rb = chr 125;
+          lb = String.fromCode 123; rb = String.fromCode 125;
           "{lb}{toW - wa}'d0, {exprOf all a}{rb}"
     | _ -> "1'b0")
   | Ir.OpSext toW -> (case args of
@@ -102,7 +102,7 @@ emitOp all op args w = case op of
         wa = widthOfNode all a;
         if toW == wa then exprOf all a
         else
-          lb = chr 123; rb = chr 125;
+          lb = String.fromCode 123; rb = String.fromCode 125;
           signBit = if wa == 1 then exprOf all a else "{exprOf all a}[{wa - 1}]";
           "{lb}{lb}{toW - wa}{lb}{signBit}{rb}{rb}, {exprOf all a}{rb}"
     | _ -> "1'b0")

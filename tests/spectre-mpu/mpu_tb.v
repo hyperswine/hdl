@@ -27,9 +27,10 @@ module mpu_tb;
         dq<=stage;
         if(cmd==3) row<=ma;
         if(cmd==4 || cmd==5) begin
-            if({bank,row,ma[7:0]}!==21'h10000) $fatal(1,"unexpected SDRAM address");
+            // One word is in use. A cache fill also reads the rest of its line.
+            if({bank,row,ma[7:3]}!==18'h2000 || (cmd==4 && ma[2:0]!==0)) $fatal(1,"unexpected SDRAM address");
             if(cmd==4) begin word<=dout; stores<=stores+1; end
-            else stage<=word;
+            else stage<=ma[2:0]==0 ? word : 0;
         end
         if(dut.cpu.trap_enter) begin
             $display("trap irq=%b cause=%d pc=%h value=%h",dut.cpu.trap_interrupt,

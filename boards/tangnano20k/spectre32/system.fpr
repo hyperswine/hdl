@@ -79,5 +79,5 @@ emitBoard scale = case File.readBytes "boot.bin" of
     Err msg -> error msg
   | Ok bytes -> print (strJoin "\n" ([Core.emit "sp_fabric" Fabric.circuit,Core.emit "sdram" (Ram.circuit scale)]
       + List.map (fn d -> case d of (kind,_,graph) -> Core.emit kind graph) (devices scale)
-      + [system scale (List.map (Board.bootWord bytes) (L.range 0 ((strlen bytes + 3) / 4 - 1))),top scale])).
+      + [system scale (List.map (Board.bootWord bytes) (L.range 0 ((String.len bytes + 3) / 4 - 1))),top scale])).
 main = emitBoard 2.

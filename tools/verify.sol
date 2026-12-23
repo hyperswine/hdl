@@ -49,10 +49,10 @@ checkYosys xs = case xs of
 checkRtlil =
   raw = C.command ["fpr", "run", "tests/rtlil_equivalence.fpr"];
   mark = "=== RTLIL ===";
-  i = Str.indexOf mark raw;
+  i = String.indexOf mark raw;
   _ = C.check "missing RTLIL equivalence fixture" (i >= 0);
-  gold = Str.slice raw 0 i;
-  gate = Str.slice raw (i + Str.len mark) (Str.len raw);
+  gold = String.slice raw 0 i;
+  gate = String.slice raw (i + String.len mark) (String.len raw);
   _ = C.writeText "build/rtlil_gold.v" gold;
   _ = C.writeText "build/rtlil_gate.il" gate;
   _ = C.live ["yosys", "-q", "-p", "read_verilog build/rtlil_gold.v; read_rtlil build/rtlil_gate.il; proc; check -assert; miter -equiv -flatten gold gate miter; hierarchy -top miter; opt; sat -verify -seq 4 -set-at 1 in_rst 1 -prove-skip 1 -prove trigger 0"];
@@ -66,10 +66,10 @@ checkRtlil =
 checkDomains =
   raw = C.command ["fpr", "run", "tests/domain_equivalence.fpr"];
   mark = "=== RTLIL ===";
-  i = Str.indexOf mark raw;
+  i = String.indexOf mark raw;
   _ = C.check "missing clock-domain equivalence fixture" (i >= 0);
-  _ = C.writeText "build/domain_gold.v" (Str.slice raw 0 i);
-  _ = C.writeText "build/domain_gate.il" (Str.slice raw (i + Str.len mark) (Str.len raw));
+  _ = C.writeText "build/domain_gold.v" (String.slice raw 0 i);
+  _ = C.writeText "build/domain_gate.il" (String.slice raw (i + String.len mark) (String.len raw));
   _ = C.live ["yosys", "-q", "-p", "read_verilog build/domain_gold.v; read_rtlil build/domain_gate.il; proc; check -assert; clk2fflogic; miter -equiv -flatten gold gate miter; hierarchy -top miter; opt; sat -verify -seq 8 -set-init-zero -prove trigger 0"];
   _ = C.passed "RTLIL matches Verilog across clock domains, resets and enables for eight steps";
   Unit.

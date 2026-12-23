@@ -201,7 +201,7 @@ formatDiag (Diagnostic w m) = "{w}: {m}".
 # The first node with an id wins, as a search of the node list would find it.
 
 nodeIndex : List Node -> M.SortedMap Int Node .
-nodeIndex nodes = List.fold (fn n m -> if M.member (nodeId n) m then m else M.insert (nodeId n) n m) (M.empty Ord.int) nodes.
+nodeIndex nodes = List.fold (fn m n -> if M.member (nodeId n) m then m else M.insert (nodeId n) n m) (M.empty Ord.int) nodes.
 
 nodeAt : M.SortedMap Int Node -> Int -> O.Option Node .
 nodeAt idx id = M.get id idx.

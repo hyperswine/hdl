@@ -4,7 +4,7 @@ A pure, source-only embedded hardware description language for describing, valid
 
 ## Toolchain
 
-This repository is an `fpr.toml` project pinned to exactly fpr 0.23.0. Install it once with `fprmeta install 0.23.0`; the `fpr` launcher then picks it inside this directory, and any other `fpr` refuses the project. `fpr run -- test` (or `fpr sol project.sol test`) runs the checks. Bare-metal FP-RISC firmware for the [Spectre-MPU](boards/tangnano20k/spectre-mpu/README.md) also needs fprisc's machine and runtime sources: `fprisc.lock` names the commit, and `tools/fprisc-pin.sh` builds it in a worktree at `../fprisc-pin-<commit>`. Packages built from this source keep their own `min_fpr` in the registry.
+This repository is an `fpr.toml` project pinned to exactly fpr 0.24.0. Install it once with `fprmeta install 0.24.0`; the `fpr` launcher then picks it inside this directory, and any other `fpr` refuses the project. `fpr run -- test` (or `fpr sol project.sol test`) runs the checks. Bare-metal FP-RISC firmware for the [Spectre-MPU](boards/tangnano20k/spectre-mpu/README.md) also needs fprisc's machine and runtime sources: `fprisc.lock` names the commit, and `tools/fprisc-pin.sh` builds it in a worktree at `../fprisc-pin-<commit>`. Packages built from this source keep their own `min_fpr` in the registry.
 
 ## Status: All 5 Milestones Complete (`v0.1.1`)
 

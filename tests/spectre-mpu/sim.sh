@@ -21,6 +21,10 @@ vvp mpu_test
 
 tools=$here/../../tools/spectre-mpu
 python3 "$here/upload.py" >upload.hex
+yosys -q -p 'read_rtlil board.il; delete system/c:cpu system/c:phy system/c:vertex; hierarchy -top system; write_verilog -noattr cachesys.v'
+iverilog -g2012 -s cache_tb -o cachetest cachesys.v scene_mul.v triangle_stream.v wide_scanout.v \
+    "$here/mult18x18.v" "$here/cache_tb.v"
+vvp cachetest
 yosys -q -p 'read_rtlil cpu.il board.il; delete system/c:uart system/c:memory system/c:phy system/c:video system/c:walker system/c:pixel* system/c:plic system/c:pins system/c:spi; hierarchy -top system; write_verilog -noattr processor.v'
 iverilog -g2012 -s boot_tb -o romtest processor.v "$here/mult18x18.v" "$here/boot_tb.v"
 vvp romtest
@@ -35,6 +39,7 @@ vvp stream
 
 # Full frames take millions of clocks. Verilator runs them in seconds.
 if command -v verilator >/dev/null; then
+    rm -rf obj_dir
     yosys -q -p 'read_rtlil board.il; delete system/c:cpu system/c:vertex system/c:bus system/c:phy; hierarchy -top system; write_verilog -noattr gpu.v'
     python3 -c 'from pathlib import Path; print("\n".join(f"{x:02x}" for x in Path("castle.pack").read_bytes()[512:8704]))' >atlas.hex
     verilator --binary --timing -j 2 -Wno-PINMISSING -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \

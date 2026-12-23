@@ -8,9 +8,9 @@
 C = use "sol/lib/project".
 
 outPathOf src =
-  parts = Str.split 47 src;
+  parts = String.split 47 src;
   base = case List.rev parts of f :: _ -> f | Nil -> "out.fpr";
-  stem = Str.replace ".fpr" "" base;
+  stem = String.replace ".fpr" "" base;
   "build/{stem}.v".
 
 buildOne src outPath =

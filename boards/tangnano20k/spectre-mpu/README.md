@@ -8,7 +8,7 @@ CPU, [devices](platform.fpr), [rasterizer](gpu/pipeline.fpr) and
 
 ## Build and test
 
-Run from the repository root with fpr 0.23.0, the pinned firmware
+Run from the repository root with fpr 0.24.0, the pinned firmware
 compiler (see [fprisc.lock](../../../fprisc.lock)), the RISC-V GNU toolchain,
 Python 3, a C compiler, Icarus Verilog and Yosys on PATH. Verilator runs
 the two full-frame comparisons. The FPGA build also uses nextpnr-himbaechel
@@ -59,7 +59,7 @@ the Spectre-32 trap registers. Exceptions save the faulting PC. Interrupts
 save the next PC at retirement. Trap entry clears the LR reservation.
 `WFI` waits for a locally enabled pending interrupt. Global MIE controls
 whether wake-up also takes a trap. Interrupt priority is external, software,
-then timer. There is no instruction cache, so `fence.i` needs no flush.
+then timer. Stores update the cache, so `fence.i` needs no flush.
 
 | Base | Region |
 | --- | --- |
@@ -82,6 +82,14 @@ uses polling. Instruction fetches from devices fault without side effects.
 A finisher command or UART break restarts the CPU, fabric, shader, UART,
 SPI and PLIC. The timer, graphics engines and SDRAM controller keep running.
 
+[cache.fpr](cache.fpr) puts 8 KiB between the processor and SDRAM, shared by
+instructions and data, in 256 direct-mapped lines of eight words. A miss
+reads the line in one burst with the wanted word first. Stores go through to
+SDRAM from a one-entry buffer that drains before any device access. The GPU
+pages and commands in the top 2 MiB are not cached, except 0x806b0000 through
+0x806fffff, where nothing is scanned or drawn. Do not let a GPU engine write
+SDRAM outside the uncached range that the processor will read back.
+
 Use aligned fast RAM or the first 512 KiB of SDRAM for atomic words.
 The rest of SDRAM contains GPU-written command and framebuffer banks.
 The fabric rejects atomic bus requests outside the supported ranges before
@@ -94,11 +102,21 @@ the scene payload, monitor and vertex data in the low SDRAM region.
 It exercises compressed and crossing fetches, LR/SC, all nine word AMOs,
 CSR readback, precise faults, timer sleep, software interrupts, UART PLIC
 threshold and claim/complete, then reads the relocated GPU devices.
-The probe models one SDRAM word and bypasses the HDMI PHY. The regular
+The probe models one SDRAM word and bypasses the HDMI PHY. [cache_tb.v](../../../tests/spectre-mpu/cache_tb.v) sends random requests and
+restarts through the fabric, cache and controller while the display and GPU
+readers compete, and compares every answer and the final memory. The regular
 scene tests separately check the real loader, DMA arbitration, geometry,
 and both full framebuffers against the reference renderer.
 
+### QOS profile with the cache, 2026-12-22
+
+11,162/20,736 LUT4s, 44/46 BSRAMs and 13/48 MULT18X18s, with an 87.34 MHz
+estimate for the 54 MHz system clock. On the board the QOS desktop ran the
+same software 2.4 times as fast as without the cache, with no scan misses.
+
 ### Tang Nano 20K routing check, 2026-12-21
+
+Before the cache.
 
 The seed 3 build passed the 54 MHz constraint and packed for GW2A-18C.
 It used 14,178/20,736 LUT4s, 7,197/15,552 flip-flops, 38/46 BSRAMs,
