@@ -1,6 +1,6 @@
 // Concurrent vertex/CPU reads and bin/frame writes. Check ownership,
 // CAS latency, row/bank selection and the 32-word serialization order.
-module arbiter_tb;
+module arbiter_tb #(parameter integer CLOCK_MHZ = 54);
     reg clk=0,rst=1;
     always #1 clk=!clk;
     reg cpu=1,vertex=1,bin=1,tile=1;
@@ -27,7 +27,9 @@ module arbiter_tb;
       .O_sdram_ras_n(cmd[2]),.O_sdram_cas_n(cmd[1]),.O_sdram_wen_n(cmd[0]));
     initial begin
         repeat(4) @(negedge clk); rst=0;
-        repeat(13000) @(negedge clk);
+        // Allow the controller's 200 us power-up delay at the selected
+        // frequency, then the same 2200-cycle transaction budget.
+        repeat(200 * CLOCK_MHZ + 2200) @(negedge clk);
         $fatal(1,"timeout");
     end
     always @(posedge clk) if(!rst) begin

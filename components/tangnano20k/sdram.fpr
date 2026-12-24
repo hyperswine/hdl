@@ -27,9 +27,26 @@ geometryController geo = cachedController geo False.
 # A cache fill reads the eight-word line around fill_addr in one row, from
 # that word and wrapping. fill_ack accepts it. fill_col counts the words.
 cachedController geo fills scale video piped = timedController geo fills scale video piped (27 * scale).
+Config = Record {
+  geometry : Bool, cacheFills : Bool, scale : Int,
+  video : Bool, pipelined : Bool, clockMHz : Int
+}.
+
+# Preserve the positional entry point for existing board descriptions.
+timedController geo fills scale video piped mhz =
+  configured { geometry = geo, cacheFills = fills, scale = scale,
+               video = video, pipelined = piped, clockMHz = mhz }.
+
 # At both 54 and 72 MHz use two cycles from ACT to CAS and the same
 # CAS 2 pipeline. Set the 200 us startup and 10 us refresh from MHz.
-timedController geo fills scale video piped mhz =
+configured : Config -> _ .
+configured config =
+  geo = config.geometry;
+  fills = config.cacheFills;
+  scale = config.scale;
+  video = config.video;
+  piped = config.pipelined;
+  mhz = config.clockMHz;
   stateWidth = if fills then 4 else 3;
   countWidth = 12 + scale;
   ageWidth = 8 + scale;

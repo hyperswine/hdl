@@ -1,16 +1,4 @@
 # Emit the decoder contract for C, assembly and the preprocessed linker script.
-Map = use "gpu_map".
-main =
-  _ = print "#define MPU_EXIT {Map.exitPort}";
-  _ = print "#define MPU_CLINT {Map.clint}";
-  _ = print "#define MPU_PLIC {Map.plic}";
-  _ = print "#define MPU_UART {Map.uart}";
-  _ = print "#define MPU_SPI {Map.spi}";
-  _ = print "#define MPU_RASTER {Map.raster}";
-  _ = print "#define MPU_SCANOUT {Map.scanout}";
-  _ = print "#define MPU_GEOMETRY {Map.geometry}";
-  _ = print "#define MPU_FAST {Map.scratch}";
-  _ = print "#define MPU_FAST_BITS {Map.scratchBits}";
-  _ = print "#define MPU_RAM {Map.sdram}";
-  _ = print "#define MPU_SYSTEM_BYTES {Map.systemBytes}";
-  print "#define MPU_SCAN_BASE {Map.scanBase}".
+Soc = use "../soc".
+main = print (strJoin "\n" (List.map (fn pair -> case pair of
+  (name,value) -> "#define MPU_{name} {value}") Soc.constants)).

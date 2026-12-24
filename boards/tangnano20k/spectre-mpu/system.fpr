@@ -1,4 +1,6 @@
 # Spectre-MPU. One clock for CPU, devices, GPU and SDRAM.
+Bus = use "../../../src/interface".
+Buses = use "buses".
 T = use "../../../src/structural".
 I = use "../../../src/rtlil".
 File = use "std/file".
@@ -29,7 +31,12 @@ uartDivider = (mhz * 1000000 + 57600) / 115200.
 names ports = List.map (fn pair -> case pair of (n,_) -> n) ports.
 devices = [("serial","uart",Serial.circuit uartDivider),("sd","spi",Spi.circuit),
            ("raster","pins",Pipe.control)] + Mpu.devices.
-memory = Ram.timedController True True 2 True True mhz.
+memoryConfig : Ram.Config .
+memoryConfig = {
+  geometry = True, cacheFills = True, scale = 2,
+  video = True, pipelined = True, clockMHz = mhz
+}.
+memory = Ram.configured memoryConfig.
 inputs = [("uart_rx",1),("sd_dat0",1)].
 outputs = [("uart_tx",1),("sd_clk",1),("sd_cmd",1),("sd_dat3",1)] + Board.sdramPorts.
 shared = [("scanning",1),("blanking",1),("step",1),("block",12),("flags",5)]
@@ -37,15 +44,12 @@ shared = [("scanning",1),("blanking",1),("step",1),("block",12),("flags",5)]
 shader = Vertex.circuit.
 videoPads = [("hdmi_p",4),("hdmi_n",4)].
 videoWires = [("cpu_point",14),("pix",1),("video_reset",1),("hdmi_enabled",1),("rgb",24),("de",1),("hs",1),("vs",1)].
-lineBus = [("line_req",1),("line_row",11),("line_ack",1),("line_valid",1),("line_col",8)].
 pipeWires = [("paint",1),("owner",13),("identify",1),("cmd_req",1),("cmd_addr",16),("cmd_valid",1),("cmd_index",5)].
-transfer = [("tile_req",1),("tile_addr",14),("tile_word",32),("tile_done",1),("tile_col",5)].
-
 display = [
   T.instanceOf "video_phy" "phy" Nil (T.pins ["clk_27m","hdmi_p","hdmi_n","pix","rgb","de","hs","vs","hdmi_enabled"] + [("reset",T.ref "video_reset")]),
-  T.instanceOf "wide_scanout" "video" Nil (T.pins (["clk","rst","pix","video_reset","select_sound","io_write","io_addr","sound_rdata",
+  T.instanceOf "wide_scanout" "video" Nil (T.pins ["clk","rst","pix","video_reset","select_sound","io_write","io_addr","sound_rdata",
     "sound_fault","cpu_point","point","read0","read1","read2","read3","rgb","de","hs","vs","hdmi_enabled"] +
-    names (lineBus + transfer) + ["scanning","io_wdata","dq_in"]))].
+    Bus.peerPins "memory" memory (Buses.scanline + Buses.tile) + T.pins ["scanning","io_wdata","dq_in"])].
 geometry = [("vertex_req",1),("vertex_addr",32),("vertex_done",1),("bin_req",1),("bin_slot",16),("bin_done",1),("bin_word",32)].
 frontend = T.instanceOf "triangle_stream" "plic" Nil (T.pins (names geometry + ["clk","rst","select_plic","io_addr","io_write","io_wdata","io_mask","plic_rdata","plic_fault","ram_data","tile_col","scanning"])).
 
@@ -53,14 +57,13 @@ system words =
   blocks = names Mpu.blocks;
   extra = [("ext_valid",1),("ext_retire",1),("a",32),("instruction",32)];
   wires = [("ack",1),("fault",1),("rdata",32),("boot_data",32),("fast_data",32),("fast_addr",14),("short_addr",12),("fast_write",4),
-      ("ram_req",1),("ram_data",32),("ram_done",1),("cpu_done",1),("dma_req",1),("dma_addr",32),("dma_write",1),
-      ("io_addr",32),("io_wdata",32),("io_mask",4),("io_write",1),("break",1),("line_uart",1),
+      ("ram_req",1),("ram_data",32),("ram_done",1),("cpu_done",1),("dma_req",1),("dma_addr",32),("dma_write",1)
+      ] + Bus.nets Buses.io + [("break",1),("line_uart",1),
       ("point",14),("tex_write",1),("tex_in",8),("vx",48),("vy",48),("clear",1),("take",1)]
     + geometry + Cache.wires + Gpu.descriptors + shared + L.fold (fn acc i -> acc + Pipe.wires i) Nil Gpu.ids
-    + Core.outputsWith True + Mpu.wires + extra + List.map (fn n -> ("select_" + n,1)) blocks
-    + List.map (fn n -> (n + "_rdata",32)) blocks + List.map (fn n -> (n + "_fault",1)) blocks;
+    + Core.outputsWith True + Mpu.wires + extra + Bus.nets (List.map Buses.selectLine blocks + Buses.responses blocks);
   device = fn d -> case d of (kind,name,graph) ->
-    T.graphInstance kind name graph ([("select",T.ref ("select_" + name)),("io_rdata",T.ref (name + "_rdata")),("io_fault",T.ref (name + "_fault"))]
+    T.graphInstance kind name graph (Bus.overrides name graph (Buses.device name)
       + Mpu.devicePins name
       + (if name == "pins" then [("point",T.ref "cpu_point")] else Nil)
       + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
@@ -73,11 +76,10 @@ system words =
     T.syncRam "fast_ram" 12 32 "clk" "short_addr" "bus_wdata" "fast_write" "fast_data"];
   T.moduleText "system" ([("clk",1),("rst",1),("dq_in",32)] + inputs + [("clk_27m",1)])
     (outputs + Board.split + videoPads) Nil
-    (wires + lineBus + pipeWires + transfer + videoWires) (
-    master + [T.graphInstance "fabric" "bus" Mpu.fabric (Mpu.restart + [("ack",T.ref "fabric_ack"),("rdata",T.ref "fabric_rdata"),("bus_valid",T.ref "fabric_valid"),
+    (wires + Bus.wires Buses.scanline + pipeWires + Bus.wires Buses.tile + videoWires) (
+    master + [T.graphInstance "fabric" "bus" Mpu.fabric (Mpu.restart + Bus.overrides "fabric" Mpu.fabric (Buses.fabric blocks) + [
        ("ram_done","1'0"),("ram_data","32'" + strJoin "" (List.map (fn _ -> "0") (L.range 1 32)))]),
-     T.graphInstance "sdram" "memory" memory [("ram_req",T.ref "mem_req"),("bus_write",T.ref "mem_write"),("bus_addr",T.ref "mem_addr"),
-       ("bus_wdata",T.ref "mem_wdata"),("bus_mask",T.ref "mem_mask")]]
+     T.graphInstance "sdram" "memory" memory (Bus.overrides "memory" memory Buses.sdram)]
     + Cache.cells
     + localMemory + [T.graphInstance "scan" "walker" Gpu.walker Nil]
     + L.fold (fn acc j -> acc + Pipe.bank j) Nil Gpu.ids

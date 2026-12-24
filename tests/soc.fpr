@@ -1,0 +1,27 @@
+# Pin the public firmware ABI independently of the table that generates it.
+Soc = use "../boards/tangnano20k/spectre-mpu/soc".
+Bus = use "../src/interface".
+B = use "../boards/tangnano20k/spectre-mpu/buses".
+T = use "../src/structural".
+expect label ok = if ok then "ok - {label}" else error "FAILED: {label}".
+invalid rs = case Soc.validate rs of Err _ -> True | Ok _ -> False.
+abi = [("EXIT",1048576),("CLINT",33554432),("PLIC",201326592),
+       ("UART",268435456),("SPI",268439552),("RASTER",268451840),
+       ("SCANOUT",268455936),("GEOMETRY",268460032),("FAST",536870912),
+       ("FAST_BITS",14),("RAM",2147483648),("SYSTEM_BYTES",7340032),("SCAN_BASE",2154823680)].
+main =
+  _ = print (expect "public constants and order" (Soc.constants == abi));
+  _ = print (expect "responder priority and aliases" (Soc.blocks ==
+    [("supervisor",["EXIT","CLINT"]),("plic",["GEOMETRY"]),("uart",["UART"]),
+     ("spi",["SPI"]),("pins",["RASTER"]),("sound",["SCANOUT"]),("irqctrl",["PLIC"])]));
+  _ = print (expect "overlap" (invalid [Soc.fast,Soc.region "X" "x" 536870912 12]));
+  _ = print (expect "unaligned" (invalid [Soc.region "X" "x" 4097 12]));
+  _ = print (expect "duplicate" (invalid [Soc.fast,Soc.region "FAST" "x" 4096 12]));
+  _ = print (expect "past RV32" (invalid [Soc.region "X" "x" 4294967296 12]));
+  _ = print (expect "cache receives memory results" (Bus.bindings "cache"
+    [Bus.input "mem_done" 1,Bus.input "mem_data" 32] (Bus.receivePins B.result)
+    == [("mem_done",T.ref "ram_done"),("mem_data",T.ref "ram_data")]));
+  print (expect "peripheral select and response aliases" (Bus.bindings "uart"
+    [Bus.input "select" 1,Bus.input "io_addr" 32,Bus.input "io_wdata" 32,
+     Bus.input "io_mask" 4,Bus.input "io_write" 1,Bus.output "io_rdata" 32,Bus.output "io_fault" 1]
+    (B.device "uart") == [("select",T.ref "select_uart"),("io_rdata",T.ref "uart_rdata"),("io_fault",T.ref "uart_fault")])).

@@ -16,6 +16,9 @@
 # launch sees finished commands.
 H = use "../../../hdl".
 S = use "../../../components/rv32imac/signals".
+Soc = use "soc".
+Buses = use "buses".
+Bus = use "../../../src/interface".
 T = use "../../../src/structural".
 both = S.both.
 either = S.either.
@@ -96,21 +99,20 @@ circuit =
     ("tag_write",either clearing last),
     ("fill_req",asking.current),
     ("mem_req",either pending.current reading.current),("mem_write",pending.current),
-    ("mem_addr",H.concat (c 9 256) (H.concat (mux pending.current heldAddr.current target.current) (c 2 0))),
-    ("fill_addr",H.concat (c 9 256) (H.concat target.current (c 2 0))),
+    ("mem_addr",H.concat (c 9 Soc.ramPrefix) (H.concat (mux pending.current heldAddr.current target.current) (c 2 0))),
+    ("fill_addr",H.concat (c 9 Soc.ramPrefix) (H.concat target.current (c 2 0))),
     ("mem_wdata",heldData.current),("mem_mask",heldMask.current)].
 
-wires = [("fabric_ack",1),("fabric_rdata",32),("fabric_valid",1),("fetch_pc",32),
+wires = Bus.nets (Buses.reply + Buses.forward + Buses.lookahead) + [
   ("read_index",indexBits),("read_line",lineBits),("write_index",indexBits),("write_data",32),("write_bytes",4),
-  ("tag_line",lineBits),("tag_data",tagBits + 1),("tag_write",1),("line_data",32),("line_tag",tagBits + 1),
-  ("fill_req",1),("fill_ack",1),("fill_valid",1),("fill_col",3),("fill_addr",32),
-  ("mem_req",1),("mem_write",1),("mem_addr",32),("mem_wdata",32),("mem_mask",4)].
+  ("tag_line",lineBits),("tag_data",tagBits + 1),("tag_write",1),("line_data",32),("line_tag",tagBits + 1)] +
+  Bus.nets ([Buses.fillReq] + Buses.beats + [Buses.fillAddr] + Buses.stores).
 # Four data lanes and the tags take five block RAMs.
 cells =
   lane = fn j -> T.dualAddressWord 8 "cache_data_{j}" indexBits (BITSHIFTL 1 indexBits) "clk"
     (T.ref "read_index") (T.ref "write_index") (T.select "write_data" (8 * j + 7) (8 * j)) (T.select "write_bytes" j j)
     (T.select "line_data" (8 * j + 7) (8 * j));
-  [T.graphInstance "cache" "cache" circuit [("mem_done",T.ref "ram_done"),("mem_data",T.ref "ram_data")],
+  [T.graphInstance "cache" "cache" circuit (Bus.overrides "cache" circuit Buses.cache),
    lane 0,lane 1,lane 2,lane 3,
    T.dualAddressWord (tagBits + 1) "cache_tags" lineBits (BITSHIFTL 1 lineBits) "clk" (T.ref "read_line") (T.ref "tag_line")
      (T.ref "tag_data") (T.ref "tag_write") (T.ref "line_tag")].

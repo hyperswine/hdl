@@ -77,6 +77,20 @@ then timer. Stores update the cache, so `fence.i` needs no flush.
 | `0x20000000` | 16 KiB fast RAM |
 | `0x80000000` | 8 MiB SDRAM |
 
+[soc.fpr](soc.fpr) describes each window by its firmware name, responder,
+byte address and log2 size. A responder can own several windows. First
+appearance sets the decoder mux order. The header lists devices in address
+order. Keep the literal bases in [gpu_map.fpr](firmware/gpu_map.fpr) for
+the bare-metal scene. Check alignment and overlap before generating either
+output. Peripheral register offsets remain local to their implementations.
+
+[buses.fpr](buses.fpr) connects CPU requests, cache replies, fills,
+buffered memory transactions and peripheral selects. A link specifies
+the system net, width, driver port and receiving port. For example,
+the cache drives `mem_req` and SDRAM receives it as `ram_req`.
+The fabric's unused RAM reply inputs stay tied low. The cache owns that
+return path. Scanline and tile fields use the memory controller's direction.
+
 The 64-bit timer advances once per system clock. Use the [Spectre-32
 register offsets](../spectre32/spectre32.h) for CLINT, PLIC, serial and SPI.
 GPIO and I2S pages are unmapped and their interrupt lines inactive. The GPU
@@ -99,6 +113,11 @@ any peripheral side effects. Keep CPU synchronization words separate from
 the scene payload, monitor and vertex data in the low SDRAM region.
 
 ## Verification
+
+From the HDL root, run `fpr run tests/interfaces.fpr` and
+`fpr run tests/soc.fpr` to check bus contracts and the published address
+map. The board simulation also checks module port widths, conflicting
+output drivers and peripheral wiring before Yosys can resize connections.
 
 [probe.S](../../../tests/spectre-mpu/probe.S) runs in place of the ROM in [mpu_tb.v](../../../tests/spectre-mpu/mpu_tb.v).
 It exercises compressed and crossing fetches, LR/SC, all nine word AMOs,
@@ -180,7 +199,7 @@ supplies the porch and sync positions.
 
 ### QOS Native
 
-The QOS board build generates mpu.h from [the register map](firmware/gpu_map.fpr).
+The QOS board build generates mpu.h from [the SoC map](soc.fpr) via [registers.fpr](firmware/registers.fpr).
 For the 72 MHz desktop use `sh boards/tangnano20k/spectre-mpu/build.sh qos`.
 Build the matching loader and kernel with QOS's `tools/build-spectre-mpu.sol`.
 For the fallback export `SPECTRE_MHZ=54` before **both** builds, and use

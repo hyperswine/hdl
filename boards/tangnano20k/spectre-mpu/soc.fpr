@@ -1,0 +1,50 @@
+# Intent: derive the decoder and MPU_* header from the same address windows.
+# Keep literal bases in gpu_map so bare-metal Builtin code needs no list library.
+Map = use "firmware/gpu_map".
+L = use "std/list".
+Ord = use "std/order".
+
+Region = Record { symbol : String, owner : String, base : Int, bits : Int }.
+region symbol owner base bits = { symbol = symbol, owner = owner, base = base, bits = bits }.
+rom = region "BOOT" "boot" 0 12.
+fast = region "FAST" "fast" Map.scratch Map.scratchBits.
+ram = region "RAM" "sdram" Map.sdram 23.
+# First appearance determines mux priority. The legacy GPU port named plic is the geometry
+# engine. Only irqctrl is the interrupt controller.
+devices = [
+  region "EXIT" "supervisor" Map.exitPort 12,
+  region "CLINT" "supervisor" Map.clint 16,
+  region "GEOMETRY" "plic" Map.geometry 12,
+  region "UART" "uart" Map.uart 12,
+  region "SPI" "spi" Map.spi 12,
+  region "RASTER" "pins" Map.raster 12,
+  region "SCANOUT" "sound" Map.scanout 12,
+  region "PLIC" "irqctrl" Map.plic 22
+].
+
+spanBytes r = BITSHIFTL 1 r.bits.
+overlap a b = a.base < b.base + spanBytes b and b.base < a.base + spanBytes a.
+validate : (rs : List Region | measure rs) -> Result Unit String .
+validate rs = case rs of
+    Nil -> Ok Unit
+  | r :: rest ->
+      if r.bits < 1 or r.bits > 31 or r.base < 0 or r.base + spanBytes r > 4294967296 or r.base % spanBytes r != 0
+      then Err "invalid address window {r.symbol}"
+      else if L.any (fn s -> s.symbol == r.symbol) rest then Err "duplicate symbol {r.symbol}"
+      else if L.any (overlap r) rest then Err "overlapping address window {r.symbol}"
+      else validate rest.
+
+checked = case validate ([rom,fast,ram] + devices) of
+    Ok _ -> devices
+  | Err msg -> error msg.
+decode r = (r.symbol,r.base,r.bits).
+regions = List.map decode checked.
+owners = L.unique (List.map (fn r -> r.owner) checked).
+blocks = List.map (fn n -> (n,List.map (fn r -> r.symbol) (L.filter (fn r -> r.owner == n) checked))) owners.
+
+headerOrder = L.sortBy Ord.int (fn r -> r.base) checked.
+constants = List.map (fn r -> (r.symbol,r.base)) (headerOrder + [fast])
+  + [("FAST_BITS",fast.bits),(ram.symbol,ram.base),("SYSTEM_BYTES",Map.systemBytes),("SCAN_BASE",Map.scanBase)].
+# Atomic operations are confined to the first 512 KiB of RAM and scratch.
+privateRam = ("private",ram.base,19).
+ramPrefix = ram.base / BITSHIFTL 1 ram.bits.

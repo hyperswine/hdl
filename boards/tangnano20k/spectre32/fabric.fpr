@@ -33,6 +33,9 @@ circuitFor ahead = mapped ahead boot fast devices blocks (fn _ -> H.constBool Fa
 # A denied access must still get a fault acknowledgement, without selecting
 # a peripheral (e.g. an atomic read must never claim a PLIC interrupt).
 mapped ahead rom scratch regions responders deny =
+  mappedWithRam ahead rom scratch sdram regions responders deny.
+
+mappedWithRam ahead rom scratch ram regions responders deny =
   addr = H.input32 "bus_addr";
   valid = H.inputBool "bus_valid";
   wr = H.inputBool "bus_write";
@@ -40,7 +43,7 @@ mapped ahead rom scratch regions responders deny =
   permit = S.inv denied;
   isBoot = both permit (decodes rom addr);
   isFast = both permit (decodes scratch addr);
-  isRam = both permit (decodes sdram addr);
+  isRam = both permit (decodes ram addr);
   local = either (both isBoot (S.inv wr)) isFast;
   other = S.inv (either local isRam);
   # 0 new request, 1 device selected, 2 answer ready.

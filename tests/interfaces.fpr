@@ -1,0 +1,31 @@
+# Regression: bus metadata must match the graph before peer pins are emitted.
+Bus = use "../src/interface".
+B = use "../boards/tangnano20k/spectre-mpu/buses".
+Ram = use "../components/tangnano20k/sdram".
+T = use "../src/structural".
+
+expect label ok = if ok then "ok - {label}" else error "FAILED: {label}".
+profile : Ram.Config .
+profile = { geometry = True, cacheFills = True, scale = 2, video = True,
+            pipelined = True, clockMHz = 72 }.
+memory = Ram.configured profile.
+ports = Bus.graphPorts memory.
+fields = B.scanline + B.tile.
+reject bad = case Bus.check "memory" ports bad of Err msg -> msg | Ok _ -> "accepted".
+
+main =
+  _ = print (expect "named profile preserves legacy ports"
+    (ports == Bus.graphPorts (Ram.timedController True True 2 True True 72)));
+  _ = print (expect "line and tile pins follow declaration order"
+    (Bus.peerPins "memory" memory fields == T.pins ["line_req","line_row","line_ack","line_valid","line_col",
+      "tile_req","tile_addr","tile_word","tile_done","tile_col"]));
+  _ = print (expect "tile wire widths" (Bus.wires B.tile ==
+    [("tile_req",1),("tile_addr",14),("tile_word",32),("tile_done",1),("tile_col",5)]));
+  _ = print (expect "wrong width" (reject [Bus.input "tile_word" 16] == "width of memory.tile_word: expected 16, got 32"));
+  _ = print (expect "wrong direction" (reject [Bus.input "line_ack" 1] == "wrong direction for memory.line_ack"));
+  _ = print (expect "duplicate" (reject (fields + B.tile) == "duplicate field memory.tile_req"));
+  _ = print (expect "missing" (reject [Bus.output "tile_missing" 1] == "missing port memory.tile_missing"));
+  _ = print (expect "invalid width" (reject [Bus.input "tile_req" 0] == "invalid field memory.tile_req"));
+  print (expect "video is optional" (case Bus.check "memory" (Bus.graphPorts (Ram.configured {profile | video = False})) B.scanline of
+      Err msg -> msg == "missing port memory.line_req"
+    | Ok _ -> False)).

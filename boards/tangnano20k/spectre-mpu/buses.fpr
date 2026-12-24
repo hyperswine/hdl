@@ -1,0 +1,50 @@
+# Directions are relative to SDRAM. Scanout requests one complete line
+# and supplies tile data until the memory controller signals completion.
+Bus = use "../../../src/interface".
+
+scanline = [
+  Bus.input "line_req" 1, Bus.input "line_row" 11,
+  Bus.output "line_ack" 1, Bus.output "line_valid" 1, Bus.output "line_col" 8
+].
+tile = [
+  Bus.input "tile_req" 1, Bus.input "tile_addr" 14, Bus.input "tile_word" 32,
+  Bus.output "tile_done" 1, Bus.output "tile_col" 5
+].
+
+# CPU requests fan out to cache and fabric. Cache gates valid during a
+# pending store, merges acknowledgements and supplies read data.
+payload = [Bus.direct "bus_write" 1,Bus.direct "bus_addr" 32,
+           Bus.direct "bus_wdata" 32,Bus.direct "bus_mask" 4].
+request = [Bus.direct "bus_valid" 1] + payload.
+decode = [Bus.direct "bus_fetch" 1,Bus.direct "bus_atomic" 1,Bus.direct "pc" 32].
+lookahead = [Bus.direct "fetch_pc" 32].
+answer = [Bus.direct "ack" 1,Bus.direct "rdata" 32].
+fault = [Bus.direct "fault" 1].
+forward = [Bus.link "fabric_valid" 1 "fabric_valid" "bus_valid"].
+reply = [Bus.link "fabric_ack" 1 "ack" "fabric_ack",Bus.link "fabric_rdata" 32 "rdata" "fabric_rdata"].
+dispatch = [Bus.direct "ram_req" 1].
+
+# Buffered memory operations and line fills run independently.
+stores = [Bus.link "mem_req" 1 "mem_req" "ram_req",Bus.link "mem_write" 1 "mem_write" "bus_write",
+          Bus.link "mem_addr" 32 "mem_addr" "bus_addr",Bus.link "mem_wdata" 32 "mem_wdata" "bus_wdata",
+          Bus.link "mem_mask" 4 "mem_mask" "bus_mask"].
+result = [Bus.link "ram_done" 1 "ram_done" "mem_done",Bus.link "ram_data" 32 "ram_data" "mem_data"].
+fillReq = Bus.direct "fill_req" 1.
+fillAddr = Bus.direct "fill_addr" 32.
+fill = [fillReq,fillAddr].
+beats = [Bus.direct "fill_ack" 1,Bus.direct "fill_valid" 1,Bus.direct "fill_col" 3].
+cpu = Bus.drive (request + decode + lookahead) + Bus.receivePins (answer + fault).
+cache = Bus.receivePins (result + request + lookahead + reply + dispatch + beats)
+      + Bus.drive (answer + forward + stores + fill).
+sdram = Bus.receivePins (stores + fill) + Bus.drive (result + beats).
+
+# One select and one response per responder, even when it owns several pages.
+io = [Bus.direct "io_addr" 32,Bus.direct "io_wdata" 32,Bus.direct "io_mask" 4,Bus.direct "io_write" 1].
+selectLine n = Bus.link "select_{n}" 1 "select_{n}" "select".
+dataLine n = Bus.link "{n}_rdata" 32 "io_rdata" "{n}_rdata".
+faultLine n = Bus.link "{n}_fault" 1 "io_fault" "{n}_fault".
+device n = Bus.receivePins ([selectLine n] + io) + Bus.drive [dataLine n,faultLine n].
+responses names = List.map dataLine names + List.map faultLine names.
+fabric names =
+  Bus.drive (reply + dispatch + fault + io + List.map selectLine names)
+  + Bus.receivePins (forward + payload + decode + responses names).

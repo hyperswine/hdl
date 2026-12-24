@@ -1,0 +1,60 @@
+# Intent: describe a group of same-name wires from one graph's perspective.
+# Check the graph before deriving declarations and the foreign peer's pins.
+# Other graph ports are allowed. Clocks, pads and renamed pins stay explicit.
+Ir = use "ir".
+I = use "rtlil".
+T = use "structural".
+L = use "std/list".
+
+Field = Record { name : String, width : Int, direction : Ir.PortDir }.
+input name width = { name = name, width = width, direction = Ir.DirIn }.
+output name width = { name = name, width = width, direction = Ir.DirOut }.
+
+graphPorts graph =
+  List.map (fn p -> case p of (_,n,w) -> input n w) (I.inputPorts graph.nodes)
+  + List.map (fn p -> output (Ir.outName p) (Ir.outWidth p)) graph.outputs.
+
+# A field must occur exactly once at each endpoint. Report the first bad
+# field in declaration order so failures point back to the board description.
+check : String -> List Field -> List Field -> Result (List Field) String .
+check endpoint available fields =
+  issue = fn f ->
+    label = "{endpoint}.{f.name}";
+    named = fn p -> p.name == f.name;
+    if not (I.validName f.name) or f.width <= 0 then "invalid field {label}"
+    else if List.len (L.filter named fields) > 1 then "duplicate field {label}"
+    else case L.filter named available of
+        Nil -> "missing port {label}"
+      | [p] -> if p.direction != f.direction then "wrong direction for {label}"
+               else if p.width != f.width then "width of {label}: expected {f.width}, got {p.width}"
+               else ""
+      | _ -> "ambiguous port {label}";
+  case L.filter (fn msg -> msg != "") (List.map issue fields) of
+      Nil -> Ok fields
+    | msg :: _ -> Err msg.
+
+wires fields = List.map (fn f -> (f.name,f.width)) fields.
+
+# The graph instance already binds same-name ports. Derive the other
+# endpoint's bindings only after checking the full group, including duplicates.
+peerPins endpoint graph fields = case check endpoint (graphPorts graph) fields of
+    Ok ports -> T.pins (List.map (fn f -> f.name) ports)
+  | Err msg -> error msg.
+
+# One driver and one or more consumers can use different local port names.
+# The net width and the direction at each endpoint come from the same link.
+Link = Record { net : String, width : Int, source : String, sink : String }.
+link net width source sink = { net = net, width = width, source = source, sink = sink }.
+direct name width = link name width name name.
+nets links = List.map (fn l -> (l.net,l.width)) links.
+drive links = List.map (fn l -> (output l.source l.width,l.net)) links.
+receivePins links = List.map (fn l -> (input l.sink l.width,l.net)) links.
+
+# Preserve graphInstance's automatic connections for unrenamed pins.
+bindings endpoint ports connections =
+  fields = List.map (fn pair -> case pair of (f,_) -> f) connections;
+  renamed = L.filter (fn pair -> case pair of (f,n) -> f.name != n) connections;
+  case check endpoint ports fields of
+      Err msg -> error msg
+    | Ok _ -> List.map (fn pair -> case pair of (f,n) -> (f.name,T.ref n)) renamed.
+overrides endpoint graph connections = bindings endpoint (graphPorts graph) connections.

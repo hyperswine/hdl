@@ -1,24 +1,24 @@
 # Spectre-MPU. The stream engine retains its internal port names pins,
 # sound and plic for raster, scanout and geometry. The real PLIC is irqctrl.
-Map = use "firmware/gpu_map".
+Soc = use "soc".
 H = use "../../../hdl".
+Buses = use "buses".
+Bus = use "../../../src/interface".
 T = use "../../../src/structural".
 L = use "std/list".
+Ports = use "../../../components/improved-rv32imac/ports".
 Core = use "../../../components/rv32imac/core".
 Fabric = use "../spectre32/fabric".
 Supervisor = use "../spectre32/supervisor".
 Plic = use "../spectre32/plic".
 
-regions = [("exit",Map.exitPort,12),("clint",Map.clint,16),("irqctrl",Map.plic,22),
-  ("uart",Map.uart,12),("spi",Map.spi,12),
-  ("pins",Map.raster,12),("sound",Map.scanout,12),("plic",Map.geometry,12)].
-blocks = Fabric.blocks + [("irqctrl",["irqctrl"])].
-scratch = ("fast",Map.scratch,Map.scratchBits).
+blocks = Soc.blocks.
+scratch = Soc.decode Soc.fast.
 # Only private memory supports LR/SC and read-modify-write. The GPU writes
 # descriptors and tiles above the first 512 KiB of SDRAM.
 deny addr = H.andGate (H.inputBool "bus_atomic") (H.notGate
-  (H.orGate (Fabric.decodes scratch addr) (Fabric.decodes ("private",Map.sdram,19) addr))).
-fabric = Fabric.mapped True ("boot",0,12) scratch regions blocks deny.
+  (H.orGate (Fabric.decodes scratch addr) (Fabric.decodes Soc.privateRam addr))).
+fabric = Fabric.mappedWithRam True (Soc.decode Soc.rom) scratch (Soc.decode Soc.ram) Soc.regions blocks deny.
 devices = [("sp_supervisor","supervisor",Supervisor.circuit),("sp_plic","irqctrl",Plic.circuit)].
 wires = [("cpu_rst",1),("bus_atomic",1)] + Core.interruptInputs.
 restart = [("rst",T.ref "cpu_rst")].
@@ -27,5 +27,11 @@ devicePins name =
   else if name == "irqctrl" then restart + [("line_pins","1'0"),("line_sound","1'0")]
   else if name == "uart" or name == "spi" then restart else Nil.
 cpuPins extra =
+  inputs = List.map (fn pair -> case pair of (n,w) -> Bus.input n w) (Ports.inputs True True);
+  outputs = List.map (fn pair -> case pair of (n,w) -> Bus.output n w)
+    (Ports.outputs True True);
+  aliases = Bus.bindings "cpu" (inputs + outputs) Buses.cpu;
   ports = Core.inputsWith True + Core.outputsWith True + [("bus_atomic",1)] + extra;
-  T.pins (L.filter (fn n -> n != "rst") (List.map (fn pair -> case pair of (n,_) -> n) ports)) + restart.
+  names = List.map (fn pair -> case pair of (n,_) -> n) ports;
+  automatic = fn n -> n != "rst" and not (L.any (fn pair -> case pair of (key,_) -> n == key) aliases);
+  T.pins (L.filter automatic names) + aliases + restart.

@@ -4,6 +4,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 iverilog -g2012 -s hdmi_tb -o hdmitest wide_scanout.v output.v "$here/hdmi_tb.v"
 vvp hdmitest
+python3 "$here/check_buses.py"
 cross=${CROSS:-riscv64-unknown-elf-}
 "${cross}gcc" -march=rv32imac_zicsr_zifencei -mabi=ilp32 -nostdlib -Wl,-Ttext=0,--no-relax \
     "$here/probe.S" -o probe.elf
