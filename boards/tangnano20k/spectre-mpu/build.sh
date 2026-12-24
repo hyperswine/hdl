@@ -8,6 +8,8 @@ tools="$root/tools/spectre-mpu"
 mkdir -p "$out"
 cd "$out"
 if [ -n "${OSS_CAD_SUITE:-}" ]; then PATH="$OSS_CAD_SUITE/bin:$PATH"; export PATH; fi
+# Only the QOS screen-space profile has been qualified at 72 MHz.
+mhz=54
 case "${1:-build}" in
     app) exec sh "$here/firmware/build.sh" scene ;;
     quiet)
@@ -24,7 +26,13 @@ case "${1:-build}" in
         mkdir -p "$out/sd"
         cd "$out/sd"
         cp "$rom" boot.bin ;;
-    qos) mkdir -p qos; cd qos ;;
+    qos)
+        mhz=${SPECTRE_MHZ:-72}
+        case "$mhz" in
+            54|72) ;;
+            *) echo "Spectre-MPU QOS requires SPECTRE_MHZ=54 or 72" >&2; exit 2 ;;
+        esac
+        mkdir -p qos; cd qos ;;
     build|sim) ;;
     *) echo "Usage: $0 [build|app|sim|sd|qos|quiet]" >&2; exit 2 ;;
 esac
@@ -39,7 +47,7 @@ if [ "${1:-}" = qos ]; then
 else
     cp "$here/gpu/triangle_stream.v" .
 fi
-"${FPR:-fpr}" run "$here/system.fpr" >board.il
+"${FPR:-fpr}" run "$here/system.fpr" "$mhz" >board.il
 "${FPR:-fpr}" run "$here/core.fpr" >cpu.il
 if [ "${1:-}" = sim ]; then
     sh "$here/firmware/build.sh" scene
@@ -66,7 +74,7 @@ case "$pnr_flow" in
     hybrid)
         "$apy_py" "$root/tools/pnr/pnr.py" --flow hybrid \
             --json mapped.json --cst "$here/pins.cst" \
-            --freq 54 --seed 3 \
+            --freq "$mhz" --seed 3 \
             -o custom_routed.json --pack scene.fs
         ;;
     nextpnr)
@@ -78,7 +86,7 @@ case "$pnr_flow" in
         fi
         nextpnr-himbaechel --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3 \
             --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt "cst=$here/pins.cst" \
-            --freq 54 --json "$pnr_json" --write routed.json --report timing.json >route.log 2>&1
+            --freq "$mhz" --json "$pnr_json" --write routed.json --report timing.json >route.log 2>&1
         pack_json=routed.json
         if [ "${CUSTOM_ROUTER:-0}" = "1" ]; then
             "$apy_py" "$root/tools/pnr/router.py" --engine auto --compare-timing timing.json \

@@ -1,4 +1,4 @@
-# 27 or 54 MHz, 32-bit SDR, burst length one, CAS 2. Only one request is active.
+# 27, 54 or 72 MHz, 32-bit SDR, burst length one, CAS 2. Only one request is active.
 # Command, address and DQ controls are registered together on the core clock.
 H = use "../../hdl".
 S = use "../rv32imac/signals".
@@ -26,7 +26,10 @@ controllerFor = geometryController False.
 geometryController geo = cachedController geo False.
 # A cache fill reads the eight-word line around fill_addr in one row, from
 # that word and wrapping. fill_ack accepts it. fill_col counts the words.
-cachedController geo fills scale video piped =
+cachedController geo fills scale video piped = timedController geo fills scale video piped (27 * scale).
+# At both 54 and 72 MHz use two cycles from ACT to CAS and the same
+# CAS 2 pipeline. Set the 200 us startup and 10 us refresh from MHz.
+timedController geo fills scale video piped mhz =
   stateWidth = if fills then 4 else 3;
   countWidth = 12 + scale;
   ageWidth = 8 + scale;
@@ -51,7 +54,7 @@ cachedController geo fills scale video piped =
   phase = is state.current;
   tick = is count.current;
   at = fn st n -> both (phase st) (tick n);
-  due = is age.current (270 * scale - 1);
+  due = is age.current (10 * mhz - 1);
   refresh = both (phase idle) due;
   available = both (phase idle) (S.inv due);
   line = if video then H.inputBool "line_req" else c 1 0;
@@ -101,7 +104,7 @@ cachedController geo fills scale video piped =
   reading = both cas (S.inv write.current);
   capture = both (at access (scale + 2)) (S.inv write.current);
   driveNow = if piped then S.either writing push else writing;
-  nextState = S.choose ([(at powerUp (5400 * scale),to configure),(at configure (12 * scale),to idle),
+  nextState = S.choose ([(at powerUp (200 * mhz),to configure),(at configure (12 * scale),to idle),
     (refresh,to refreshing)] + (if video then [(fetch,to 6),(both page (tick 261),to idle)] else Nil)
     + (if piped then [(S.either load save,to 7),(tileDone,to idle),(both loading (tick 25),to idle)] else Nil)
     + (if fills then [(fill,to 8),(both filling (tick 13),to idle)] else Nil)

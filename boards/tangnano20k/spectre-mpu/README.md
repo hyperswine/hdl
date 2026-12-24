@@ -1,7 +1,9 @@
 # spectre-mpu (Main Processing Unit)
 
 The Tang Nano 20K runs the improved multicycle RV32IMAC CPU, the scene
-vector extension, tile rasterizer, geometry engine and SDRAM at 54 MHz.
+vector extension, tile rasterizer, geometry engine and SDRAM on one clock.
+The QOS screen-space build defaults to 72 MHz. The world-space scene
+monitor, simulation and separate SD ROM build stay at 54 MHz.
 HDMI uses 1024×600 indexed scanout. [system.fpr](system.fpr) wires the
 CPU, [devices](platform.fpr), [rasterizer](gpu/pipeline.fpr) and
 [geometry engine](gpu/triangle_stream.v) together.
@@ -25,7 +27,7 @@ sh "$board/build.sh" quiet
 Outputs go to `build/spectre-mpu/`. Pair its `scene.fs` with its own
 `scene.bin`. The monitor and decoder share [gpu_map.fpr](firmware/gpu_map.fpr).
 The ROM boots uploaded programs. The monitor reads scene assets from
-microSD or UART. QOS boot and a shared QOS/GPU memory layout remain separate work.
+microSD or UART. For the QOS desktop, use the [QOS profile](#qos-native) below.
 
 ## Render the castle over UART
 
@@ -67,7 +69,7 @@ then timer. Stores update the cache, so `fence.i` needs no flush.
 | `0x00100000` | Finisher and boot cause |
 | `0x02000000` | CLINT, with MSIP at +0, mtimecmp at +0x4000 and mtime at +0xbff8 |
 | `0x0c000000` | PLIC, one machine context, UART source 10 |
-| `0x10000000` | UART, 469 clocks per bit on reset |
+| `0x10000000` | UART, 625 clocks per bit at 72 MHz or 469 at 54 MHz |
 | `0x10001000` | SD SPI |
 | `0x10004000` | Tile rasterizer and vector results |
 | `0x10005000` | Scanout and tile transfers |
@@ -108,6 +110,22 @@ readers compete, and compares every answer and the final memory. The regular
 scene tests separately check the real loader, DMA arbitration, geometry,
 and both full framebuffers against the reference renderer.
 
+### QOS desktop clock trial, 2026-12-24
+
+At 72 MHz, seed 3 routed at an estimated 90.04 MHz with 10,999 LUT4s,
+44 BSRAMs and 13 MULT18X18s. The system PLL uses IDIV_SEL 8, FBDIV_SEL 23
+and ODIV_SEL 8. ODIV_SEL 12 produced no boot banner on this board.
+The SDRAM clock retains the 225-degree phase. The HDMI pixel clock
+remains 48.6 MHz.
+
+On the Tang Nano 20K two runs of all nine QOS slot 2 desktop scripts
+passed, with zero scan misses across 148 presentations including repeated
+End/Home inputs. Each run also passed two full 8 MiB SDRAM patterns.
+At 81 MHz two routes passed internal timing but failed on the board.
+Reclocking the 72 MHz placement to 81 MHz passed the memory checks and loaded
+the kernel, then stalled before the desktop. A clean build of the 72 MHz
+default reproduced the tested bitstream byte for byte.
+
 ### QOS profile with the cache, 2026-12-22
 
 11,162/20,736 LUT4s, 44/46 BSRAMs and 13/48 MULT18X18s, with an 87.34 MHz
@@ -142,7 +160,14 @@ supplies the porch and sync positions.
 ### QOS Native
 
 The QOS board build generates mpu.h from [the register map](firmware/gpu_map.fpr).
-Use its rom.bin to select SD boot. The default build keeps the scene UART ROM.
+For the 72 MHz desktop use `sh boards/tangnano20k/spectre-mpu/build.sh qos`.
+Build the matching loader and kernel with QOS's `tools/build-spectre-mpu.sol`.
+For the fallback export `SPECTRE_MHZ=54` before **both** builds, and use
+a new QOS output directory. The clock changes the UART dividers, timer
+scale and SD interface. The QOS image path is the same at both speeds.
+
+For the separate SD boot design, build the QOS ROM and kernel at
+`SPECTRE_MHZ=54` for its fixed 54 MHz world-space fabric.
 From the HDL root, with OUT naming the QOS board build directory, run
 
 ```sh
@@ -158,8 +183,8 @@ in volatile SRAM. The probe leaves the SD card untouched. The second
 command starts System, which uses the configured QLog volume.
 
 ```sh
-python3 tools/spectre-mpu/qualify.py "$SERIAL" "$OUT/probe.bin" --sram build/spectre-mpu/scene.fs
-python3 tools/spectre-mpu/ram.py "$SERIAL" "$OUT/ram.bin" "$OUT/system/fs.bin" --sram build/spectre-mpu/scene.fs
+python3 tools/spectre-mpu/qualify.py "$SERIAL" "$OUT/probe.bin" --sram build/spectre-mpu/qos/scene.fs
+python3 tools/spectre-mpu/ram.py "$SERIAL" "$OUT/ram.bin" "$OUT/system/fs.bin" --sram build/spectre-mpu/qos/scene.fs
 ```
 
 Attach QOS qhost after the memory report to use the QLink launcher.
@@ -167,8 +192,8 @@ Attach QOS qhost after the memory report to use the QLink launcher.
 ### QOS screen-space profile
 
 Run `sh boards/tangnano20k/spectre-mpu/build.sh qos` in HDL to produce
-`build/spectre-mpu/qos/scene.fs` with the UART ROM. Pair it with the
-QOS game kernel and its volatile G volume. The normal build still
+`build/spectre-mpu/qos/scene.fs` with the UART ROM. Pair it with a
+matching QOS desktop kernel or the game kernel and its volatile G volume. The normal build still
 implements the world-space camera. Only one front end is synthesized.
 The rasterizer, texture atlas, HDMI scanout and SDRAM arbiter are shared.
 

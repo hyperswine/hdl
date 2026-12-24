@@ -1,7 +1,8 @@
-# Spectre-MPU. One 54 MHz clock for CPU, devices, GPU and SDRAM.
+# Spectre-MPU. One clock for CPU, devices, GPU and SDRAM.
 T = use "../../../src/structural".
 I = use "../../../src/rtlil".
 File = use "std/file".
+Program = use "std/program".
 L = use "std/list".
 Core = use "../../../components/rv32imac/core".
 Board = use "../../../components/tangnano20k/platform".
@@ -14,10 +15,21 @@ Gpu = use "gpu/stream".
 Pipe = use "gpu/pipeline".
 Vertex = use "gpu/shader".
 
+# build.sh selects 72 MHz for QOS. Keep standalone generation at 54 MHz.
+mhz = case Program.args Unit of
+    ["72"] -> 72
+  | ["54"] -> 54
+  | Nil -> 54
+  | _ -> error "expected 54 or 72 MHz".
+# Both PLLs here use the 27 MHz reference divided by 9. The 72 MHz
+# route passed the desktop replay with ODIV 8. ODIV 12 gave no ROM reply.
+systemPll = if mhz == 72 then Board.pllWith 23 8 else Board.pll 2.
+uartDivider = (mhz * 1000000 + 57600) / 115200.
+
 names ports = List.map (fn pair -> case pair of (n,_) -> n) ports.
-devices = [("serial","uart",Serial.circuit 469),("sd","spi",Spi.circuit),
+devices = [("serial","uart",Serial.circuit uartDivider),("sd","spi",Spi.circuit),
            ("raster","pins",Pipe.control)] + Mpu.devices.
-memory = Ram.cachedController True True 2 True True.
+memory = Ram.timedController True True 2 True True mhz.
 inputs = [("uart_rx",1),("sd_dat0",1)].
 outputs = [("uart_tx",1),("sd_clk",1),("sd_cmd",1),("sd_dat3",1)] + Board.sdramPorts.
 shared = [("scanning",1),("blanking",1),("step",1),("block",12),("flags",5)]
@@ -74,7 +86,7 @@ system words =
 top =
   T.moduleText "top" ([("clk_27m",1)] + inputs) (outputs + videoPads + [("led",6),("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
     [("IO_sdram_dq",32)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32)] + Board.split)
-    [Board.pll 2,Board.resetPipe,T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
+    [systemPll,Board.resetPipe,T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
      I.connect (T.ref "led") "6'111111",I.connect (T.ref "O_sdram_cke") "1'1",I.connect (T.ref "O_sdram_cs_n") "1'0",
      T.instanceOf "system" "soc" Nil (T.pins (["clk","dq_in"] + names (inputs + outputs + Board.split) + ["clk_27m","hdmi_p","hdmi_n"]) + [("rst",T.select "reset_pipe" 2 2)])].
 
