@@ -149,6 +149,27 @@ SDRAM arbitration, eight geometry views and two 614,400-pixel comparisons.
 The MPU scene monitor occupied 60,668 of 61,440 upload bytes.
 
 
+## HDMI output control
+
+Read bit 5 of `MPU_SCANOUT` (0x10005000) before accessing the switch.
+Older images return zero there and fault on the new register.
+
+| Offset | Read | Write |
+| --- | --- | --- |
+| +0x10 | Bit 0 requested, bit 1 applied | Bit 0 enables HDMI, 1 at reset |
+
+The switch is accessible during a tile copy. The pixel domain samples
+the request in vertical blanking. A falling edge stops or starts the
+forwarded clock and controls serializer reset. All four differential
+pairs are steady while off. The internal pixel clock, scan counter,
+SDRAM reads and page flips continue. Wait for both low bits to match
+the request before reporting success. Allow at least a frame and use
+a bounded wait. The applied bit reports the transmitter setting only.
+
+[hdmi_tb.v](../../../tests/spectre-mpu/hdmi_tb.v) checks the crossings,
+page flips, output gating and tile ownership with primitive models.
+QOS Native exposes the switch as `qhost hdmi PORT on|off|status`.
+
 ## HDMI references
 
 The [Sipeed example](https://github.com/sipeed/TangNano-20K-example/tree/main/hdmi)

@@ -36,15 +36,15 @@ shared = [("scanning",1),("blanking",1),("step",1),("block",12),("flags",5)]
     + L.fold (fn acc i -> acc + [("origin{i}",Gpu.width i),("stride{i}",Gpu.width i)]) Nil Gpu.planes.
 shader = Vertex.circuit.
 videoPads = [("hdmi_p",4),("hdmi_n",4)].
-videoWires = [("cpu_point",14),("pix",1),("video_reset",1),("rgb",24),("de",1),("hs",1),("vs",1)].
+videoWires = [("cpu_point",14),("pix",1),("video_reset",1),("hdmi_enabled",1),("rgb",24),("de",1),("hs",1),("vs",1)].
 lineBus = [("line_req",1),("line_row",11),("line_ack",1),("line_valid",1),("line_col",8)].
 pipeWires = [("paint",1),("owner",13),("identify",1),("cmd_req",1),("cmd_addr",16),("cmd_valid",1),("cmd_index",5)].
 transfer = [("tile_req",1),("tile_addr",14),("tile_word",32),("tile_done",1),("tile_col",5)].
 
 display = [
-  T.instanceOf "video_phy" "phy" Nil (T.pins ["clk_27m","hdmi_p","hdmi_n","pix","rgb","de","hs","vs"] + [("reset",T.ref "video_reset")]),
+  T.instanceOf "video_phy" "phy" Nil (T.pins ["clk_27m","hdmi_p","hdmi_n","pix","rgb","de","hs","vs","hdmi_enabled"] + [("reset",T.ref "video_reset")]),
   T.instanceOf "wide_scanout" "video" Nil (T.pins (["clk","rst","pix","video_reset","select_sound","io_write","io_addr","sound_rdata",
-    "sound_fault","cpu_point","point","read0","read1","read2","read3","rgb","de","hs","vs"] +
+    "sound_fault","cpu_point","point","read0","read1","read2","read3","rgb","de","hs","vs","hdmi_enabled"] +
     names (lineBus + transfer) + ["scanning","io_wdata","dq_in"]))].
 geometry = [("vertex_req",1),("vertex_addr",32),("vertex_done",1),("bin_req",1),("bin_slot",16),("bin_done",1),("bin_word",32)].
 frontend = T.instanceOf "triangle_stream" "plic" Nil (T.pins (names geometry + ["clk","rst","select_plic","io_addr","io_write","io_wdata","io_mask","plic_rdata","plic_fault","ram_data","tile_col","scanning"])).

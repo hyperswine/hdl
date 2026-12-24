@@ -1,7 +1,7 @@
 // DVI video over the Nano 20K HDMI receptacle. See ../README.md for references.
 // The board uses true differential pairs. Only primitive wiring runs at 243 MHz.
 module video_phy(input clk_27m, output pix, output reset,
-                 input [23:0] rgb, input de,hs,vs,
+                 input [23:0] rgb, input de,hs,vs,hdmi_enabled,
                  output [3:0] hdmi_p,hdmi_n);
     wire serial,locked;
     rPLL #(.FCLKIN("27"),.IDIV_SEL(0),.FBDIV_SEL(8),.ODIV_SEL(4),
@@ -17,12 +17,17 @@ module video_phy(input clk_27m, output pix, output reset,
         else release_pipe <= release_pipe >> 1;
     assign reset = release_pipe[0];
     wire [3:0] pin;
-    assign pin[3] = pix;
+    // Stop only the forwarded clock, on a falling edge in vertical blank.
+    // The pixel PLL and scanout keep running while the serializers are idle.
+    reg clock_on;
+    always @(negedge pix) clock_on <= hdmi_enabled;
+    assign pin[3] = pix && clock_on;
+    wire serializer_reset = reset || !clock_on;
     genvar i;
     generate for (i=0;i<3;i=i+1) begin: lanes
         wire [9:0] symbol;
         video_encode encode(pix,reset,de,i==0 ? {vs,hs} : 2'b00,rgb[i*8+:8],symbol);
-        OSER10 shift(.FCLK(serial),.PCLK(pix),.RESET(reset),.Q(pin[i]),
+        OSER10 shift(.FCLK(serial),.PCLK(pix),.RESET(serializer_reset),.Q(pin[i]),
           .D0(symbol[0]),.D1(symbol[1]),.D2(symbol[2]),.D3(symbol[3]),.D4(symbol[4]),
           .D5(symbol[5]),.D6(symbol[6]),.D7(symbol[7]),.D8(symbol[8]),.D9(symbol[9]));
     end endgenerate
