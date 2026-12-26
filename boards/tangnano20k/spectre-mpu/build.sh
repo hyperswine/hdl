@@ -9,6 +9,10 @@ mkdir -p "$out"
 cd "$out"
 if [ -n "${OSS_CAD_SUITE:-}" ]; then PATH="$OSS_CAD_SUITE/bin:$PATH"; export PATH; fi
 # Only the QOS screen-space profile has been qualified at 72 MHz.
+# SPECTRE_MHZ above 72, SPECTRE_PSDA (SDRAM clock phase), SPECTRE_CAS
+# (SDRAM CAS latency, 2 or 3) and SPECTRE_PINS=registered (a register at the
+# SDRAM data pins each way) are for clock trials: not proven on a board.
+# SPECTRE_SEED picks another placement. The README records the trials.
 mhz=54
 case "${1:-build}" in
     app) exec sh "$here/firmware/build.sh" scene ;;
@@ -29,11 +33,14 @@ case "${1:-build}" in
     qos)
         mhz=${SPECTRE_MHZ:-72}
         case "$mhz" in
-            54|72) ;;
-            *) echo "Spectre-MPU QOS requires SPECTRE_MHZ=54 or 72" >&2; exit 2 ;;
+            54|72|81|90|99) ;;
+            *) echo "Spectre-MPU QOS requires SPECTRE_MHZ=54, 72, 81, 90 or 99" >&2; exit 2 ;;
         esac
-        mkdir -p qos; cd qos ;;
-    build|sim) ;;
+        if [ "$mhz" -gt 72 ]; then echo "SPECTRE_MHZ=$mhz is a clock trial: not proven on a board" >&2; fi
+        # SPECTRE_BUILD names the output folder, so trials can sit side by side.
+        dir=${SPECTRE_BUILD:-qos}
+        mkdir -p "$dir"; cd "$dir" ;;
+    build|sim) mhz=${SPECTRE_MHZ:-54} ;;
     *) echo "Usage: $0 [build|app|sim|sd|qos|quiet]" >&2; exit 2 ;;
 esac
 if [ "${1:-}" != sd ]; then sh "$here/firmware/build.sh" boot; fi
@@ -47,11 +54,22 @@ if [ "${1:-}" = qos ]; then
 else
     cp "$here/gpu/triangle_stream.v" .
 fi
-"${FPR:-fpr}" run "$here/system.fpr" "$mhz" >board.il
-"${FPR:-fpr}" run "$here/core.fpr" >cpu.il
+psda=${SPECTRE_PSDA:-1010}
+cas=${SPECTRE_CAS:-2}
+pins=${SPECTRE_PINS:-direct}
+"${FPR:-fpr}" run "$here/system.fpr" "$mhz" "$psda" "$cas" "$pins" >board.il
+# SPECTRE_PERF=1: the core with clock and miss counters, read as
+# mhpmcounter3..10 (components/improved-rv32imac/perf.fpr). For measuring,
+# not qualified on a board.
+perf=${SPECTRE_PERF:-0}
+if [ "$perf" = 1 ]; then
+    "${FPR:-fpr}" run "$here/core.fpr" perf >cpu.il
+else
+    "${FPR:-fpr}" run "$here/core.fpr" >cpu.il
+fi
 if [ "${1:-}" = sim ]; then
     sh "$here/firmware/build.sh" scene
-    exec sh "$root/tests/spectre-mpu/sim.sh"
+    CAS=$cas MHZ=$mhz PINS=$pins PERF=$perf exec sh "$root/tests/spectre-mpu/sim.sh"
 fi
 yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv scene_mul.v output.v wide_scanout.v triangle_stream.v; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count '"$dsp"' t:MULT18X18' >/dev/null
 if grep -Eq "implicitly declared|used but has no driver" synth.log; then echo "Unconnected net in synth.log" >&2; exit 1; fi
@@ -74,7 +92,7 @@ case "$pnr_flow" in
     hybrid)
         "$apy_py" "$root/tools/pnr/pnr.py" --flow hybrid \
             --json mapped.json --cst "$here/pins.cst" \
-            --freq "$mhz" --seed 3 \
+            --freq "$mhz" --seed "${SPECTRE_SEED:-3}" \
             -o custom_routed.json --pack scene.fs
         ;;
     nextpnr)
@@ -84,7 +102,7 @@ case "$pnr_flow" in
                 --out placed.json --report place_report.json
             pnr_json=placed.json
         fi
-        nextpnr-himbaechel --seed 3 --placer-heap-timingweight 20 --placer-heap-critexp 3 \
+        nextpnr-himbaechel --seed "${SPECTRE_SEED:-3}" --placer-heap-timingweight 20 --placer-heap-critexp 3 \
             --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt "cst=$here/pins.cst" \
             --freq "$mhz" --json "$pnr_json" --write routed.json --report timing.json >route.log 2>&1
         pack_json=routed.json

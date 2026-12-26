@@ -19,6 +19,8 @@ request = [Bus.direct "bus_valid" 1] + payload.
 decode = [Bus.direct "bus_fetch" 1,Bus.direct "bus_atomic" 1,Bus.direct "pc" 32].
 lookahead = [Bus.direct "fetch_pc" 32].
 answer = [Bus.direct "ack" 1,Bus.direct "rdata" 32].
+# A line fill starts: for the processor's miss counters.
+measure = [Bus.direct "perf_miss" 1].
 fault = [Bus.direct "fault" 1].
 forward = [Bus.link "fabric_valid" 1 "fabric_valid" "bus_valid"].
 reply = [Bus.link "fabric_ack" 1 "ack" "fabric_ack",Bus.link "fabric_rdata" 32 "rdata" "fabric_rdata"].
@@ -33,9 +35,9 @@ fillReq = Bus.direct "fill_req" 1.
 fillAddr = Bus.direct "fill_addr" 32.
 fill = [fillReq,fillAddr].
 beats = [Bus.direct "fill_ack" 1,Bus.direct "fill_valid" 1,Bus.direct "fill_col" 3].
-cpu = Bus.drive (request + decode + lookahead) + Bus.receivePins (answer + fault).
+cpu = Bus.drive (request + decode + lookahead) + Bus.receivePins (answer + fault + measure).
 cache = Bus.receivePins (result + request + lookahead + reply + dispatch + beats)
-      + Bus.drive (answer + forward + stores + fill).
+      + Bus.drive (answer + forward + stores + fill + measure).
 sdram = Bus.receivePins (stores + fill) + Bus.drive (result + beats).
 
 # One select and one response per responder, even when it owns several pages.

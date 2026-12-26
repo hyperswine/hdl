@@ -1,0 +1,164 @@
+RV32 optimization replay. Modes in order: single, asymmetric dual, dual allowing either memory position.
+cycles8 includes 8 extra cycles per modeled cache fill. ELF digests cover metadata as well as executable code.
+
+QOS first 5M off ELF SHA256 046c04997e05bd941f66b714867ab458740827979e45307f59614ba0440420d4
+n=5000000 br=878777 misses=202126 indirect=140631 mem=1806416 io=2446 absent=0 other_redirect=0 unknown=0 fills=426663 div=411
+pairs=0 waits=243290 ceiling=1.0000 hot=0.8349 cache4=0.6497 cache8=0.5318 cache16=0.3902 shared=0.4461 cycles8=9401958
+pairs=784419 waits=259111 ceiling=1.1861 hot=0.9578 cache4=0.7218 cache8=0.5791 cache16=0.4151 shared=0.4789 cycles8=8633360
+pairs=833652 waits=258996 ceiling=1.2001 hot=0.9670 cache4=0.7270 cache8=0.5825 cache16=0.4168 shared=0.4812 cycles8=8584012
+Disk SHA256 77b17382ac82c1d22c2e062e3746189b86397c18fc857afef9f10f973b2934e1
+[fpr] main => nativeimage: concurrent=both-intact linger=held-then-freed images=0 memory=returned HOLDS
+
+QOS first 5M on ELF SHA256 b730aaecee0f2115d55d011e02cc41a94e2f357af7d08b5f53471e10d647779a
+n=5000000 br=878869 misses=185214 indirect=140490 mem=1806798 io=2065 absent=0 other_redirect=0 unknown=0 fills=397768 div=411
+pairs=0 waits=242967 ceiling=1.0000 hot=0.8398 cache4=0.6627 cache8=0.5473 cache16=0.4059 shared=0.4569 cycles8=9136146
+pairs=784722 waits=258777 ceiling=1.1862 hot=0.9643 cache4=0.7379 cache8=0.5976 cache16=0.4329 shared=0.4914 cycles8=8367234
+pairs=833939 waits=258664 ceiling=1.2002 hot=0.9736 cache4=0.7433 cache8=0.6011 cache16=0.4348 shared=0.4938 cycles8=8317904
+Disk SHA256 e7ced564134ae3835b0ec7f7cb8303fc446c89c1676d450375f38ae8135d6cbb
+[fpr] main => nativeimage: concurrent=both-intact linger=held-then-freed images=0 memory=returned HOLDS
+
+QOS process test off ELF SHA256 046c04997e05bd941f66b714867ab458740827979e45307f59614ba0440420d4
+n=3125942007 br=512185848 misses=1268820 indirect=1257469 mem=42196847 io=163568 absent=0 other_redirect=0 unknown=0 fills=4606828 div=26002414
+pairs=0 waits=29962468 ceiling=1.0000 hot=0.7878 cache4=0.7841 cache8=0.7805 cache16=0.7734 shared=0.7724 cycles8=4005035763
+pairs=265987928 waits=30944877 ceiling=1.0930 hot=0.8441 cache4=0.8399 cache8=0.8358 cache16=0.8277 shared=0.8265 cycles8=3740030244
+pairs=267487610 waits=30880208 ceiling=1.0936 hot=0.8445 cache4=0.8403 cache8=0.8362 cache16=0.8280 shared=0.8268 cycles8=3738465893
+Disk SHA256 77b17382ac82c1d22c2e062e3746189b86397c18fc857afef9f10f973b2934e1
+[fpr] main => nativeimage: concurrent=both-intact linger=held-then-freed images=0 memory=returned HOLDS
+
+QOS process test on ELF SHA256 b730aaecee0f2115d55d011e02cc41a94e2f357af7d08b5f53471e10d647779a
+n=3126172976 br=512198922 misses=1346763 indirect=1257315 mem=42217341 io=163379 absent=0 other_redirect=0 unknown=0 fills=4298063 div=26002414
+pairs=0 waits=29963713 ceiling=1.0000 hot=0.7877 cache4=0.7843 cache8=0.7810 cache16=0.7743 shared=0.7728 cycles8=4002953372
+pairs=266082593 waits=30943722 ceiling=1.0930 hot=0.8441 cache4=0.8402 cache8=0.8364 cache16=0.8287 shared=0.8270 cycles8=3737850788
+pairs=267584192 waits=30879053 ceiling=1.0936 hot=0.8445 cache4=0.8406 cache8=0.8367 cache16=0.8291 shared=0.8274 cycles8=3736284520
+Disk SHA256 e7ced564134ae3835b0ec7f7cb8303fc446c89c1676d450375f38ae8135d6cbb
+[fpr] main => nativeimage: concurrent=both-intact linger=held-then-freed images=0 memory=returned HOLDS
+
+QOS ABI check off ELF SHA256 fe457c62d754bfe0782791fdd18274a087e05b7a309a5788b25cb8e66df2b512
+n=28630610 br=5872495 misses=326935 indirect=230009 mem=9219729 io=7315 absent=0 other_redirect=0 unknown=0 fills=1106180 div=1283
+pairs=0 waits=939716 ceiling=1.0000 hot=0.9288 cache4=0.8122 cache8=0.7216 cache16=0.5900 shared=0.5856 cycles8=39674301
+pairs=5199750 waits=968887 ceiling=1.2219 hot=1.1160 cache4=0.9518 cache8=0.8298 cache16=0.6604 shared=0.6548 cycles8=34503722
+pairs=5279873 waits=968480 ceiling=1.2261 hot=1.1195 cache4=0.9544 cache8=0.8317 cache16=0.6616 shared=0.6560 cycles8=34423192
+Disk SHA256 3a62b34ddf9735e39f22aaf9a8b3872e0a70c440e091d0e93f71b1ceb6c528cd
+[fpr] main => nativewidth: refused HOLDS
+
+QOS ABI check on ELF SHA256 465979290dfb1c3832b50eebae1e5d47ac09e7864c7fccd4c3af48ec3976a8c7
+n=28622470 br=5871056 misses=329708 indirect=229681 mem=9217333 io=6538 absent=0 other_redirect=0 unknown=0 fills=1084886 div=1283
+pairs=0 waits=938998 ceiling=1.0000 hot=0.9287 cache4=0.8141 cache8=0.7246 cache16=0.5941 shared=0.5875 cycles8=39499617
+pairs=5198760 waits=968157 ceiling=1.2219 hot=1.1158 cache4=0.9544 cache8=0.8337 cache16=0.6655 shared=0.6573 cycles8=34330016
+pairs=5278850 waits=967752 ceiling=1.2261 hot=1.1194 cache4=0.9570 cache8=0.8357 cache16=0.6667 shared=0.6585 cycles8=34249521
+Disk SHA256 3a62b34ddf9735e39f22aaf9a8b3872e0a70c440e091d0e93f71b1ceb6c528cd
+[fpr] main => nativewidth: refused HOLDS
+
+Classifier ×10 off ELF SHA256 9f27d864b975bdbcaf58f1d19d709b2e1d13b1accca95ac9f5c6a0b9fd51b28c
+n=2065990563 br=239886488 misses=36790753 indirect=50822669 mem=620698199 io=5001 absent=0 other_redirect=0 unknown=0 fills=58337259 div=270862
+pairs=0 waits=49176068 ceiling=1.0000 hot=0.8987 cache4=0.8159 cache8=0.7471 cache16=0.6392 shared=0.6101 cycles8=2765488329
+pairs=359668564 waits=57611458 ceiling=1.2108 hot=1.0608 cache4=0.9473 cache8=0.8557 cache16=0.7171 shared=0.6807 cycles8=2414255155
+pairs=389896884 waits=57611458 ceiling=1.2326 hot=1.0775 cache4=0.9606 cache8=0.8666 cache16=0.7247 shared=0.6876 cycles8=2384026835
+HEAP live=1830048 peak=3841968 requests=2239611 requested=52950092 regions=761 reclaimed=174742816
+
+Classifier ×10 on ELF SHA256 f2271f3995a2eb364adf8797c06757f601d95b537d0d7c6c8dad365856119069
+n=2065990563 br=239886488 misses=36790753 indirect=50822669 mem=620698199 io=5001 absent=0 other_redirect=0 unknown=0 fills=58337259 div=270862
+pairs=0 waits=49176068 ceiling=1.0000 hot=0.8987 cache4=0.8159 cache8=0.7471 cache16=0.6392 shared=0.6101 cycles8=2765488329
+pairs=359668564 waits=57611458 ceiling=1.2108 hot=1.0608 cache4=0.9473 cache8=0.8557 cache16=0.7171 shared=0.6807 cycles8=2414255155
+pairs=389896884 waits=57611458 ceiling=1.2326 hot=1.0775 cache4=0.9606 cache8=0.8666 cache16=0.7247 shared=0.6876 cycles8=2384026835
+HEAP live=1830048 peak=3841968 requests=2239611 requested=52950092 regions=761 reclaimed=174742816
+
+Collections off ELF SHA256 161c006820d45d433cb49c047d29a7e008fbbced0b09fbeba7e568fea080cbe5
+n=10849154 br=1431442 misses=129921 indirect=35144 mem=1239401 io=395 absent=0 other_redirect=0 unknown=0 fills=75192 div=82
+pairs=0 waits=262682 ceiling=1.0000 hot=0.9480 cache4=0.9237 cache8=0.9006 cache16=0.8578 shared=0.8166 cycles8=12046044
+pairs=734731 waits=282071 ceiling=1.0726 hot=1.0112 cache4=0.9836 cache8=0.9575 cache16=0.9092 shared=0.8631 cycles8=11330702
+pairs=846314 waits=282071 ceiling=1.0846 hot=1.0218 cache4=0.9937 cache8=0.9670 cache16=0.9178 shared=0.8708 cycles8=11219119
+HEAP live=132912 peak=170112 requests=2105 requested=90339 regions=1 reclaimed=14560
+
+Collections on ELF SHA256 a7aa8bd2cf13c3456a0d6556868f90f8f9753bc8a224cfd07c6196a3a446a1f4
+n=10849154 br=1431442 misses=129921 indirect=35144 mem=1239401 io=395 absent=0 other_redirect=0 unknown=0 fills=75192 div=82
+pairs=0 waits=262682 ceiling=1.0000 hot=0.9480 cache4=0.9237 cache8=0.9006 cache16=0.8578 shared=0.8166 cycles8=12046044
+pairs=734731 waits=282071 ceiling=1.0726 hot=1.0112 cache4=0.9836 cache8=0.9575 cache16=0.9092 shared=0.8631 cycles8=11330702
+pairs=846314 waits=282071 ceiling=1.0846 hot=1.0218 cache4=0.9937 cache8=0.9670 cache16=0.9178 shared=0.8708 cycles8=11219119
+HEAP live=132912 peak=170112 requests=2105 requested=90339 regions=1 reclaimed=14560
+
+Numeric off ELF SHA256 2773509ab339d15603324373b92d0bf07a00acde42ea1020e70fe5d02aaf716b
+n=100180 br=13310 misses=2414 indirect=2356 mem=22772 io=297 absent=0 other_redirect=0 unknown=0 fills=3233 div=1489
+pairs=0 waits=2506 ceiling=1.0000 hot=0.6325 cache4=0.5848 cache8=0.5437 cache16=0.4768 shared=0.4839 cycles8=184249
+pairs=17007 waits=2987 ceiling=1.2045 hot=0.7062 cache4=0.6472 cache8=0.5973 cache16=0.5175 shared=0.5259 cycles8=167723
+pairs=18000 waits=2987 ceiling=1.2190 hot=0.7112 cache4=0.6514 cache8=0.6009 cache16=0.5202 shared=0.5286 cycles8=166730
+NUMERIC I64 HOLDS
+NUMERIC FLOAT HOLDS
+RV32 BASE NUMERIC HOLDS
+HEAP live=6368 peak=6816 requests=108 requested=2635 regions=0 reclaimed=0
+
+Numeric on ELF SHA256 ed36f1bf99d158b65fb3cd987649a5ae7955ef786d9a796b442cf2f2e8510dd7
+n=100180 br=13310 misses=2414 indirect=2356 mem=22772 io=297 absent=0 other_redirect=0 unknown=0 fills=3233 div=1489
+pairs=0 waits=2506 ceiling=1.0000 hot=0.6325 cache4=0.5848 cache8=0.5437 cache16=0.4768 shared=0.4839 cycles8=184249
+pairs=17007 waits=2987 ceiling=1.2045 hot=0.7062 cache4=0.6472 cache8=0.5973 cache16=0.5175 shared=0.5259 cycles8=167723
+pairs=18000 waits=2987 ceiling=1.2190 hot=0.7112 cache4=0.6514 cache8=0.6009 cache16=0.5202 shared=0.5286 cycles8=166730
+NUMERIC I64 HOLDS
+NUMERIC FLOAT HOLDS
+RV32 BASE NUMERIC HOLDS
+HEAP live=6368 peak=6816 requests=108 requested=2635 regions=0 reclaimed=0
+
+One-field record off ELF SHA256 9e0585611a855d499124db0a67378d0350b540425b601e0bca2d0ed261a7be6c
+n=6425262 br=769722 misses=100173 indirect=149938 mem=1857452 io=209 absent=0 other_redirect=0 unknown=0 fills=70293 div=61
+pairs=0 waits=209953 ceiling=1.0000 hot=0.9002 cache4=0.8661 cache8=0.8345 cache16=0.7777 shared=0.6723 cycles8=7699672
+pairs=994360 waits=209962 ceiling=1.1831 hot=1.0460 cache4=1.0002 cache8=0.9582 cache16=0.8841 shared=0.7504 cycles8=6705321
+pairs=1054199 waits=209962 ceiling=1.1963 hot=1.0562 cache4=1.0096 cache8=0.9669 cache16=0.8914 shared=0.7557 cycles8=6645482
+HEAP live=4240 peak=640208 requests=10004 requested=120078 regions=1 reclaimed=635968
+
+One-field record on ELF SHA256 9ee28844837083e6b710c35ee11d82638bcd8fa8a37c13c026f8268b64cdb786
+n=452737 br=70364 misses=82 indirect=132 mem=743 io=175 absent=0 other_redirect=0 unknown=0 fills=138 div=27
+pairs=0 waits=208 ceiling=1.0000 hot=0.9968 cache4=0.9955 cache8=0.9943 cache16=0.9919 shared=0.9927 cycles8=455314
+pairs=30282 waits=209 ceiling=1.0717 hot=1.0680 cache4=1.0666 cache8=1.0652 cache16=1.0624 shared=1.0633 cycles8=425033
+pairs=30293 waits=209 ceiling=1.0717 hot=1.0680 cache4=1.0666 cache8=1.0652 cache16=1.0624 shared=1.0633 cycles8=425022
+HEAP live=144 peak=144 requests=2 requested=34 regions=0 reclaimed=0
+
+Three-field record off ELF SHA256 5551631afd8dc14d11960c60756dcb9d70037d569fe8094510e6e140e331d36f
+n=6675743 br=839800 misses=120071 indirect=149972 mem=1928107 io=207 absent=0 other_redirect=0 unknown=0 fills=68948 div=61
+pairs=0 waits=229992 ceiling=1.0000 hot=0.8963 cache4=0.8643 cache8=0.8345 cache16=0.7807 shared=0.6725 cycles8=7999296
+pairs=999085 waits=229997 ceiling=1.1760 hot=1.0352 cache4=0.9928 cache8=0.9536 cache16=0.8840 shared=0.7477 cycles8=7000216
+pairs=1058955 waits=229997 ceiling=1.1885 hot=1.0449 cache4=1.0017 cache8=0.9619 cache16=0.8911 shared=0.7528 cycles8=6940346
+HEAP live=4240 peak=800160 requests=10003 requested=200069 regions=1 reclaimed=795920
+
+Three-field record on ELF SHA256 18ca28fe53458dc2cf4defaedd0683838bc420ca6b0ffdd38117e11a6df2ba12
+n=512229 br=100297 misses=71 indirect=115 mem=592 io=169 absent=0 other_redirect=0 unknown=0 fills=132 div=23
+pairs=0 waits=184 ceiling=1.0000 hot=0.9975 cache4=0.9965 cache8=0.9955 cache16=0.9934 shared=0.9943 cycles8=514554
+pairs=40196 waits=184 ceiling=1.0852 hot=1.0822 cache4=1.0810 cache8=1.0798 cache16=1.0774 shared=1.0785 cycles8=474358
+pairs=40206 waits=184 ceiling=1.0852 hot=1.0823 cache4=1.0811 cache8=1.0799 cache16=1.0775 shared=1.0785 cycles8=474348
+HEAP live=80 peak=80 requests=1 requested=21 regions=0 reclaimed=0
+
+Meters constructor off ELF SHA256 d701d1ddaa8c068b3223ff0eba12b34c42c5ce1075b5dd840c7f5853bbf728b3
+n=12596644 br=1507930 misses=233673 indirect=296096 mem=3676215 io=213 absent=0 other_redirect=0 unknown=0 fills=155735 div=65
+pairs=0 waits=383415 ceiling=1.0000 hot=0.8971 cache4=0.8590 cache8=0.8240 cache16=0.7619 shared=0.6643 cycles8=15287492
+pairs=2027462 waits=413572 ceiling=1.1918 hot=1.0459 cache4=0.9944 cache8=0.9478 cache16=0.8666 shared=0.7424 cycles8=13290187
+pairs=2162809 waits=413572 ceiling=1.2073 hot=1.0577 cache4=1.0052 cache8=0.9576 cache16=0.8747 shared=0.7484 cycles8=13154840
+HEAP live=65808 peak=131600 requests=20059 requested=240958 regions=1 reclaimed=1217920
+
+Meters constructor on ELF SHA256 7487597163800860e5dc7a5845a48584632bb73f05e8d3ace8f50e346ad82a57
+n=6464781 br=784532 misses=139824 indirect=145378 mem=1807440 io=211 absent=0 other_redirect=0 unknown=0 fills=75729 div=63
+pairs=0 waits=192478 ceiling=1.0000 hot=0.8942 cache4=0.8582 cache8=0.8251 cache16=0.7659 shared=0.6704 cycles8=7835448
+pairs=1015523 waits=212531 ceiling=1.1864 hot=1.0370 cache4=0.9889 cache8=0.9451 cache16=0.8682 shared=0.7476 cycles8=6839978
+pairs=1080572 waits=212531 ceiling=1.2007 hot=1.0479 cache4=0.9989 cache8=0.9542 cache16=0.8759 shared=0.7533 cycles8=6774929
+HEAP live=65744 peak=131408 requests=10021 requested=120350 regions=1 reclaimed=575552
+
+QOS ABI check repeat 2 off, same disk and ELF
+n=28628501 br=5872051 misses=326934 indirect=229898 mem=9219285 io=6982 absent=0 other_redirect=0 unknown=0 fills=1106180 div=1283
+pairs=0 waits=939494 ceiling=1.0000 hot=0.9288 cache4=0.8122 cache8=0.7216 cache16=0.5900 shared=0.5856 cycles8=39671635
+pairs=5199528 waits=968665 ceiling=1.2219 hot=1.1160 cache4=0.9519 cache8=0.8298 cache16=0.6604 shared=0.6548 cycles8=34501278
+pairs=5279651 waits=968258 ceiling=1.2261 hot=1.1196 cache4=0.9544 cache8=0.8317 cache16=0.6616 shared=0.6560 cycles8=34420748
+
+QOS ABI check repeat 2 on, same disk and ELF
+n=28626029 br=5871671 misses=329830 indirect=229814 mem=9218413 io=6826 absent=0 other_redirect=0 unknown=0 fills=1085191 div=1283
+pairs=0 waits=939326 ceiling=1.0000 hot=0.9287 cache4=0.8140 cache8=0.7246 cache16=0.5940 shared=0.5875 cycles8=39506655
+pairs=5199167 waits=968497 ceiling=1.2219 hot=1.1158 cache4=0.9543 cache8=0.8337 cache16=0.6654 shared=0.6572 cycles8=34336659
+pairs=5279279 waits=968090 ceiling=1.2261 hot=1.1193 cache4=0.9569 cache8=0.8356 cache16=0.6667 shared=0.6585 cycles8=34256140
+
+QOS ABI check repeat 3 off, same disk and ELF
+n=28626259 br=5871579 misses=326935 indirect=229780 mem=9218813 io=6628 absent=0 other_redirect=0 unknown=0 fills=1106180 div=1283
+pairs=0 waits=939258 ceiling=1.0000 hot=0.9288 cache4=0.8122 cache8=0.7216 cache16=0.5900 shared=0.5856 cycles8=39668805
+pairs=5199292 waits=968429 ceiling=1.2219 hot=1.1161 cache4=0.9519 cache8=0.8298 cache16=0.6604 shared=0.6548 cycles8=34498684
+pairs=5279415 waits=968022 ceiling=1.2261 hot=1.1196 cache4=0.9544 cache8=0.8317 cache16=0.6616 shared=0.6560 cycles8=34418154
+
+QOS ABI check repeat 3 on, same disk and ELF
+n=28626194 br=5871840 misses=329708 indirect=229877 mem=9218117 io=7126 absent=0 other_redirect=0 unknown=0 fills=1084886 div=1283
+pairs=0 waits=939390 ceiling=1.0000 hot=0.9287 cache4=0.8141 cache8=0.7246 cache16=0.5941 shared=0.5875 cycles8=39504321
+pairs=5199152 waits=968549 ceiling=1.2219 hot=1.1158 cache4=0.9544 cache8=0.8337 cache16=0.6655 shared=0.6573 cycles8=34334328
+pairs=5279242 waits=968144 ceiling=1.2261 hot=1.1193 cache4=0.9569 cache8=0.8357 cache16=0.6668 shared=0.6585 cycles8=34253833

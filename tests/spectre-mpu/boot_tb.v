@@ -1,3 +1,10 @@
+// PINS_REGISTERED: the design samples the data pins through its own register,
+// on the port dq_pad.
+`ifdef PINS_REGISTERED
+`define DQ_PORT dq_pad
+`else
+`define DQ_PORT dq_in
+`endif
 // Use the synthesized ROM, fast RAM, improved CPU and prefetch fabric.
 // Supply bytes at the device interface. Check failure recovery before
 // accepting the full OP-V probe, including a stalled SDRAM read.
@@ -5,7 +12,11 @@ module boot_tb;
     reg clk=0,rst=1;
     always #1 clk=!clk;
     reg [31:0] dq=0;
-    system dut(.clk(clk),.rst(rst),.dq_in(dq));
+    system dut(.clk(clk),.rst(rst),.`DQ_PORT(dq));
+    // This bench removes the memory controller, which owns the pin register.
+`ifdef PINS_REGISTERED
+    initial force dut.dq_in=dq;
+`endif
     reg [7:0] payload [0:152];
     reg [8*39-1:0] invalid="QU0000f00100000000U00000002000000001234";
     reg [8*18-1:0] answer="SCENE ROM\nBAD\nBAD\n";

@@ -10,16 +10,35 @@ emit name graph = case H.emitGowinRtlil name graph of
 sdramPorts = [("O_sdram_ras_n",1),("O_sdram_cas_n",1),("O_sdram_wen_n",1),
   ("O_sdram_addr",11),("O_sdram_ba",2),("O_sdram_dqm",4)].
 split = [("dq_drive",1),("dq_out",32)].
-# PLL produces the selected core clock and a 225-degree shifted memory clock:
-# the 27 MHz oscillator times (FBDIV_SEL + 1) / (IDIV_SEL + 1), which is 27 MHz x scale.
+# PLL produces the selected core clock and a phase-shifted memory clock
+# (default 225 degrees, PSDA_SEL "1010").
 oscillatorMHz = 27.
 pllIdiv = 8.
 pllFbdiv scale = 9 * scale - 1.
 pllOdiv scale = 32 / scale.
 clockHz scale = oscillatorMHz * 1000000 * (pllFbdiv scale + 1) / (pllIdiv + 1).
 pll scale = pllWith (pllFbdiv scale) (pllOdiv scale).
-pllWith fb od = T.instanceOf "rPLL" "clocks" [("FCLKIN","\"" + str oscillatorMHz + "\""),("IDIV_SEL",str pllIdiv),("FBDIV_SEL",str fb),
-  ("ODIV_SEL",str od),("PSDA_SEL","\"1010\""),("DUTYDA_SEL","\"1000\""),("DEVICE","\"GW2AR-18C\"")]
+pllWith fb od = pllConfigured pllIdiv fb od "1010".
+# High-PFD rPLL configurations (9 or 27 MHz PFD, VCO 576-864 MHz) for lower jitter.
+# Note: Gowin rPLL only supports ODIV_SEL in {2,4,8,16,32,48,64,80,96,112,128}.
+pllForMHz mhz psda = case mhz of
+    54 -> pllConfigured 0 1 16 psda
+  | 72 -> pllConfigured 2 7 8 psda
+  | 81 -> pllConfigured 0 2 8 psda
+  | 90 -> pllConfigured 2 9 8 psda
+  | 99 -> pllConfigured 2 10 8 psda
+  | _ -> error "unsupported Tang Nano 20K clock MHz: {mhz}".
+# PSDA_SEL is four binary digits. DUTYDA_SEL "1000" stays a 50% duty at any
+# phase: gowin_pack adds the phase to it when it sets the fuses.
+binaryAt text i = String.at text i == 48 or String.at text i == 49.
+phaseBits psda =
+  if String.len psda != 4 then error "PSDA_SEL must be four binary digits, got {psda}" else
+  if binaryAt psda 0 and binaryAt psda 1 and binaryAt psda 2 and binaryAt psda 3 then psda
+  else error "PSDA_SEL must be four binary digits, got {psda}".
+pllConfigured idiv fb od phase =
+  psda = phaseBits phase;
+  T.instanceOf "rPLL" "clocks" [("FCLKIN","\"" + str oscillatorMHz + "\""),("IDIV_SEL",str idiv),("FBDIV_SEL",str fb),
+  ("ODIV_SEL",str od),("PSDA_SEL","\"" + psda + "\""),("DUTYDA_SEL","\"1000\""),("DEVICE","\"GW2AR-18C\"")]
   ([("CLKIN",T.ref "clk_27m"),("CLKOUT",T.ref "clk"),("CLKOUTP",T.ref "O_sdram_clk"),("LOCK",T.ref "locked")]
     + List.map (fn n -> (n,"1'0")) ["RESET","RESET_P","CLKFB"]
     + List.map (fn n -> (n,"6'0")) ["FBDSEL","IDSEL","ODSEL"]

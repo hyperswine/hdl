@@ -1,6 +1,9 @@
 # Shared by the CPU shell and the system that binds it.
 Base = use "../rv32imac/core".
-inputs machine scene = Base.inputsWith machine + (if scene then [("ext_valid",1)] else Nil).
+# perf_miss: the cache's "a line fill starts now", one clock. Only a core
+# built with the counters of perf.fpr reads it.
+inputs machine scene = Base.inputsWith machine + (if scene then [("ext_valid",1)] else Nil)
+    + (if scene and machine then [("perf_miss",1)] else Nil).
 outputs machine scene = Base.outputsWith machine + (if machine then [("bus_atomic",1)] else Nil) + (if scene then [("ext_retire",1),("instruction",32),("a",32)] else Nil)
     # The address after the current instruction, for a fetch looked up early.
     + (if scene and machine then [("fetch_pc",32)] else Nil).

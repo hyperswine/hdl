@@ -7,7 +7,7 @@ T = use "../src/structural".
 expect label ok = if ok then "ok - {label}" else error "FAILED: {label}".
 profile : Ram.Config .
 profile = { geometry = True, cacheFills = True, scale = 2, video = True,
-            pipelined = True, clockMHz = 72 }.
+            pipelined = True, clockMHz = 72, casLatency = 2, registeredPins = False }.
 memory = Ram.configured profile.
 ports = Bus.graphPorts memory.
 fields = B.scanline + B.tile.

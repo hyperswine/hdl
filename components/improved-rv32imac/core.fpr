@@ -8,15 +8,21 @@ E = use "execute".
 F = use "control".
 M = use "multiply".
 R = use "registers".
+P = use "perf".
 T = use "../../src/structural".
 L = use "std/list".
 shell = shellFor False.
 shellFor = shellConfigured False.
-shellConfigured machine scene =
+shellConfigured machine scene = shellMeasured machine scene False.
+# `perf`: with the clock and miss counters of perf.fpr, read as mhpmcounter3..14.
+csrFile perf = if perf then Mc.circuitWith (L.fold (fn acc n -> acc + [(2816 + n,P.port n),(3072 + n,P.port n)]) Nil P.numbers) else Mc.circuit.
+shellMeasured machine scene perf =
+  counted = machine and perf;
   wires = [("rs1",5),("rs2",5),("address1",5),("address2",5),("halfword",16),("mask",4)]
     + List.map (fn n -> (n,32)) ["rs1_q","rs2_q","instruction","expanded","memory_word","effective","next_pc","alu_result",
         "a","bdata","wb","load_data","amo_data","store_data","div_result","mul_result"]
     + Base.systemWires machine
+    + (if counted then P.wires + List.map (fn n -> (n,1)) P.events else Nil)
     + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op",
         "div_start","div_done","write_rd","rf_write","read_regs","write","mul_op"];
   inputs = Ports.inputs machine scene;
@@ -25,17 +31,20 @@ shellConfigured machine scene =
   T.moduleText "rv32imac" inputs outputs Nil local ([
     T.graphInstance "rv_expand" "expand" C.circuit Nil,
     T.graphInstance "improved_regs" "regs" (R.controlFor scene) [("rd",T.select "instruction" 11 7)],
-    R.bank "operand_a" "address1" "rs1_q", R.bank "operand_b" "address2" "rs2_q",
+    R.bank "operand_a" "rs1" "rs1_q", R.bank "operand_b" "rs2" "rs2_q",
     T.graphInstance "rv_divide" "divide" D.circuit [("start",T.ref "div_start"),("funct",T.select "instruction" 14 12),
       ("b",T.ref "bdata"),("done",T.ref "div_done"),("result",T.ref "div_result")],
     T.graphInstance "improved_mul" "multiply" M.circuit Nil,
     T.graphInstance "improved_execute" "execute" (E.configured machine scene) [("result",T.ref "alu_result"),("addr",T.ref "effective")],
-    T.graphInstance "improved_control" "control" (F.configured machine scene) Nil]
-    + (if machine then [T.graphInstance "rv_machine" "machine" Mc.circuit Nil] else Nil)).
+    T.graphInstance "improved_control" "control" (F.measured machine scene perf) Nil]
+    + (if machine then [T.graphInstance "rv_machine" "machine" (csrFile perf) Nil] else Nil)
+    + (if counted then [T.graphInstance "improved_perf" "perf" P.circuit Nil] else Nil)).
 modules = modulesFor False.
 modulesFor = modulesConfigured False.
-modulesConfigured machine scene emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
+modulesConfigured machine scene emit = modulesMeasured machine scene False emit.
+modulesMeasured machine scene perf emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
   emit "improved_regs" (R.controlFor scene),emit "improved_mul" M.circuit,
-  emit "improved_execute" (E.configured machine scene),emit "improved_control" (F.configured machine scene)]
-  + (if machine then [emit "rv_machine" Mc.circuit] else Nil) + [shellConfigured machine scene]).
+  emit "improved_execute" (E.configured machine scene),emit "improved_control" (F.measured machine scene perf)]
+  + (if machine then [emit "rv_machine" (csrFile perf)] else Nil)
+  + (if machine and perf then [emit "improved_perf" P.circuit] else Nil) + [shellMeasured machine scene perf]).
 main = print (modules Base.emit).

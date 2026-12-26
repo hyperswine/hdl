@@ -66,7 +66,7 @@ addValue m (k, v) = if M.member k m then m else M.insert k v m.
 lookupBits : M.SortedMap String Bt.Bits -> String -> Int -> Bt.Bits .
 lookupBits vals name w = case M.get name vals of
     O.Some v -> v
-  | O.None -> Bt.zero w.
+  | O.None -> Bt.zero (Bt.clampWidth w).
 
 dumpNamed : List (String, Int, String) -> List (String, Bt.Bits) -> List String .
 dumpNamed sigs vals = dumpIn sigs (valueMap vals).

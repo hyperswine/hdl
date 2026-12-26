@@ -1,5 +1,19 @@
+// PINS_REGISTERED: the design samples the data pins through its own register,
+// on the port dq_pad.
+`ifdef PINS_REGISTERED
+`define DQ_PORT dq_pad
+`else
+`define DQ_PORT dq_in
+`endif
 // Run the probe through the real CPU, fabric, peripherals and GPU. Only
 // replace the boot contents, HDMI PHY and external SDRAM chip.
+// The chip answers a READ after the CAS latency: `stage` then `dq` is
+// latency 2. Building with CAS3 adds one more clock through `late`.
+`ifdef CAS3
+`define READ_STAGE late
+`else
+`define READ_STAGE stage
+`endif
 module mpu_tb;
     reg clk=0, rst=1;
     always #1 clk=!clk;
@@ -8,11 +22,36 @@ module mpu_tb;
     wire [10:0] ma;
     wire [31:0] dout;
     reg [31:0] dq=0,stage=0,word=0;
+    reg [31:0] late=0;
+    always @(posedge clk) late<=stage;
     reg [10:0] row;
     system dut(.clk(clk),.rst(rst),.uart_rx(1'b1),.sd_dat0(1'b1),.clk_27m(1'b0),
         .O_sdram_ras_n(cmd[2]),.O_sdram_cas_n(cmd[1]),.O_sdram_wen_n(cmd[0]),
-        .O_sdram_ba(bank),.O_sdram_addr(ma),.dq_out(dout),.dq_in(dq));
+        .O_sdram_ba(bank),.O_sdram_addr(ma),.dq_out(dout),.`DQ_PORT(dq));
     integer traps=0,sleeping=0,claims=0,stores=0;
+`ifdef PERF
+    // The bench's own tallies of what the core's counters count
+    // (components/improved-rv32imac/perf.fpr), kept from signals outside
+    // the counter module.
+    integer fetching=0,fetch_fills=0,data_fills=0,fills=0,accesses=0,branches=0,jumps=0,indirect=0;
+    reg filling=0;
+    always @(posedge clk) if(!dut.cpu_rst) begin
+        if(dut.bus_fetch) fetching<=fetching+1;
+        if(dut.cpu.retire) case(dut.instruction[6:0])
+            7'h63: branches<=branches+1;
+            7'h6f: jumps<=jumps+1;
+            7'h67: indirect<=indirect+1;
+            default: ;
+        endcase
+        filling<=dut.fill_req;
+        if(dut.fill_req && !filling) begin
+            fills<=fills+1;
+        end
+        if(dut.perf_miss) begin
+            if(dut.bus_fetch) fetch_fills<=fetch_fills+1; else data_fills<=data_fills+1;
+        end
+    end
+`endif
     initial begin
         force dut.pix=clk;
         force dut.video_reset=rst;
@@ -24,7 +63,7 @@ module mpu_tb;
         $fatal(1,"timeout pc=%h traps=%d",dut.pc,traps);
     end
     always @(posedge clk) if(!rst) begin
-        dq<=stage;
+        dq<=`READ_STAGE;
         if(cmd==3) row<=ma;
         if(cmd==4 || cmd==5) begin
             // One word is in use. A cache fill also reads the rest of its line.
@@ -46,6 +85,22 @@ module mpu_tb;
             if(dut.io_wdata!==32'h5555 || traps!=10 || claims!=2 || sleeping<400 ||
                stores!=3 || word!==24) $fatal(1,"exit=%h traps=%d claims=%d sleep=%d stores=%d",
                     dut.io_wdata,traps,claims,sleeping,stores);
+`ifdef PERF
+            // This is the clock of the exit store: the counters hold what
+            // happened before it, the tallies one clock less of this access.
+            if(dut.cpu.hpm3!==fetching || dut.cpu.hpm6!==fetch_fills || dut.cpu.hpm7!==data_fills ||
+               dut.cpu.hpm6+dut.cpu.hpm7!==fills || fills==0 || dut.cpu.hpm10!==sleeping ||
+               dut.cpu.hpm9==0 || dut.cpu.hpm8<stores || dut.cpu.hpm4<2*dut.cpu.hpm8 || dut.cpu.hpm5<3 ||
+               dut.cpu.hpm11!==branches || dut.cpu.hpm13!==jumps || dut.cpu.hpm14!==indirect ||
+               dut.cpu.hpm12>dut.cpu.hpm11 || dut.cpu.hpm12==0)
+                $fatal(1,"counters: fetch %0d/%0d fills %0d+%0d/%0d sleep %0d/%0d split %0d access %0d data %0d long %0d",
+                    dut.cpu.hpm3,fetching,dut.cpu.hpm6,dut.cpu.hpm7,fills,dut.cpu.hpm10,sleeping,
+                    dut.cpu.hpm9,dut.cpu.hpm8,dut.cpu.hpm4,dut.cpu.hpm5);
+            $display("PASS kinds: %0d branches (%0d taken), %0d direct and %0d indirect jumps",
+                dut.cpu.hpm11,dut.cpu.hpm12,dut.cpu.hpm13,dut.cpu.hpm14);
+            $display("PASS counters: fetch %0d clocks, %0d+%0d fills, %0d accesses in %0d clocks, %0d long, %0d asleep",
+                dut.cpu.hpm3,dut.cpu.hpm6,dut.cpu.hpm7,dut.cpu.hpm8,dut.cpu.hpm4,dut.cpu.hpm5,dut.cpu.hpm10);
+`endif
             $display("PASS spectre-mpu RV32IMAC, CSRs, traps, CLINT, WFI, UART PLIC and GPU");
             $finish;
         end

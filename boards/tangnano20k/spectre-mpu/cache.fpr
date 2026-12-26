@@ -35,7 +35,11 @@ circuit =
   addr = H.input32 "bus_addr";
   word = H.slice 22 2 addr;
   # Before a fetch the bus is idle for the retire clock. Look ahead then.
-  look = mux request word (H.slice 22 2 (H.input32 "fetch_pc"));
+  # The choice is by the bus's registered valid, not by `request`: that one
+  # passes through the address decode and the protection check, and this
+  # address goes to block RAM pins, on a path nextpnr does not time. A
+  # request for something other than SDRAM reads a line nobody uses.
+  look = mux (H.inputBool "bus_valid") word (H.slice 22 2 (H.input32 "fetch_pc"));
   seen = H.register "seen" 21 0;
   fresh = H.register "fresh" 1 0;
   target = H.register "target" 21 0;
@@ -97,13 +101,16 @@ circuit =
     ("tag_line",mux clearing (H.trunc lineBits sweep.current) (H.slice (indexBits - 1) 3 target.current)),
     ("tag_data",mux clearing (c (tagBits + 1) 0) (H.concat (c 1 1) (H.slice 20 indexBits target.current))),
     ("tag_write",either clearing last),
+    # For the processor's miss counters (improved-rv32imac/perf.fpr): one
+    # clock as a line fill starts. Nothing else reads it.
+    ("perf_miss",miss),
     ("fill_req",asking.current),
     ("mem_req",either pending.current reading.current),("mem_write",pending.current),
     ("mem_addr",H.concat (c 9 Soc.ramPrefix) (H.concat (mux pending.current heldAddr.current target.current) (c 2 0))),
     ("fill_addr",H.concat (c 9 Soc.ramPrefix) (H.concat target.current (c 2 0))),
     ("mem_wdata",heldData.current),("mem_mask",heldMask.current)].
 
-wires = Bus.nets (Buses.reply + Buses.forward + Buses.lookahead) + [
+wires = Bus.nets (Buses.reply + Buses.forward + Buses.lookahead + Buses.measure) + [
   ("read_index",indexBits),("read_line",lineBits),("write_index",indexBits),("write_data",32),("write_bytes",4),
   ("tag_line",lineBits),("tag_data",tagBits + 1),("tag_write",1),("line_data",32),("line_tag",tagBits + 1)] +
   Bus.nets ([Buses.fillReq] + Buses.beats + [Buses.fillAddr] + Buses.stores).

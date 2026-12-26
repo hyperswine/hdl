@@ -1,10 +1,32 @@
+// PINS_REGISTERED: the design samples the data pins through its own register,
+// on the port dq_pad.
+`ifdef PINS_REGISTERED
+`define DQ_PORT dq_pad
+`else
+`define DQ_PORT dq_in
+`endif
 // Integrate the streamer, real SDRAM pins, four lanes, DMA and scanout.
 // Drive just the CPU's MMIO port. Launch view 1 during view 0's raster.
+// The chip answers a READ after the CAS latency: `stage` then `dq` is
+// latency 2. Building with CAS3 adds one more clock through `late`.
+`ifdef CAS3
+`define READ_STAGE late
+`else
+`define READ_STAGE stage
+`endif
 module frame_tb;
     reg clk=0,rst=1,pix=0,wr=0;
-    always #9 clk=!clk;
-    always #10 pix=!pix;
+    // The pixel clock is 48.6 MHz with a half period of 80 units. sim.sh sets
+    // CLK_HALF from the clock under test (72 units is 54 MHz), so a display
+    // line always gets the number of system clocks it has on the board.
+`ifndef CLK_HALF
+`define CLK_HALF 72
+`endif
+    always #(`CLK_HALF) clk=!clk;
+    always #80 pix=!pix;
     reg [31:0] addr=0,data=0,dq=0,stage=0;
+    reg [31:0] late=0;
+    always @(posedge clk) late<=stage;
     reg [1:0] port=0;
     wire [2:0] cmd;
     wire [1:0] ba;
@@ -12,7 +34,7 @@ module frame_tb;
     wire [31:0] value;
     wire drive;
     system dut(.clk(clk),.rst(rst),.uart_rx(1'b1),.sd_dat0(1'b1),.clk_27m(1'b0),
-        .dq_in(dq),.dq_out(value),.dq_drive(drive),.O_sdram_ba(ba),.O_sdram_addr(ma),
+        .`DQ_PORT(dq),.dq_out(value),.dq_drive(drive),.O_sdram_ba(ba),.O_sdram_addr(ma),
         .O_sdram_ras_n(cmd[2]),.O_sdram_cas_n(cmd[1]),.O_sdram_wen_n(cmd[0]));
     reg [31:0] memory [0:2097151];
     reg [7:0] atlas [0:8191];
@@ -22,7 +44,7 @@ module frame_tb;
     always @(posedge clk) begin
         cycles<=cycles+1;
         if(cycles>10000000) $fatal(1,"frame timeout");
-        dq<=stage;
+        dq<=`READ_STAGE;
         if(cmd==3) active<=ma;
         if(cmd==5) stage<=memory[address];
         if(cmd==4) begin

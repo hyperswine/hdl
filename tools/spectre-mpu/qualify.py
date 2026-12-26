@@ -46,7 +46,7 @@ def main():
     parser.add_argument('serial')
     parser.add_argument('probe', type=Path)
     parser.add_argument('--sram', type=Path, help='load this UART ROM image into volatile SRAM first')
-    parser.add_argument('--mhz', type=int, choices=[54, 72], default=os.environ.get('SPECTRE_MHZ') or '72',
+    parser.add_argument('--mhz', type=int, choices=[54, 72, 81], default=os.environ.get('SPECTRE_MHZ') or '72',
                         help='expected QOS clock in MHz (default: SPECTRE_MHZ or 72)')
     args = parser.parse_args()
     data = args.probe.read_bytes()

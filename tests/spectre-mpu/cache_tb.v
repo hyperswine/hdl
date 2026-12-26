@@ -1,15 +1,33 @@
+// PINS_REGISTERED: the design samples the data pins through its own register,
+// on the port dq_pad.
+`ifdef PINS_REGISTERED
+`define DQ_PORT dq_pad
+`else
+`define DQ_PORT dq_in
+`endif
 // Random reads, fetches, byte stores and restarts through the real fabric,
 // cache and SDRAM controller. The scanout and two GPU readers compete for
 // the chip. Every answer must match a reference copy of memory.
 `timescale 1ns/1ps
-module cache_tb;
+// The chip answers a READ after the CAS latency: `stage` then `dq` is
+// latency 2. Building with CAS3 adds one more clock through `late`.
+`ifdef CAS3
+`define READ_STAGE late
+`else
+`define READ_STAGE stage
+`endif
+// CLOCK_MHZ sets how long the chip's 200 us start-up lasts in clocks.
+module cache_tb #(parameter integer CLOCK_MHZ = 54);
+    localparam integer STARTED = 200 * CLOCK_MHZ + 1200;
     reg clk=0,rst=1;
     always #1 clk=!clk;
     wire [2:0] cmd; wire [1:0] bank; wire [10:0] ma; wire [3:0] dqm; wire [31:0] dout; wire drive;
     reg [31:0] dq=0,stage=0;
+    reg [31:0] late=0;
+    always @(posedge clk) late<=stage;
     system dut(.clk(clk),.rst(rst),.uart_rx(1'b1),.sd_dat0(1'b1),.clk_27m(1'b0),
         .O_sdram_ras_n(cmd[2]),.O_sdram_cas_n(cmd[1]),.O_sdram_wen_n(cmd[0]),
-        .O_sdram_ba(bank),.O_sdram_addr(ma),.O_sdram_dqm(dqm),.dq_out(dout),.dq_drive(drive),.dq_in(dq));
+        .O_sdram_ba(bank),.O_sdram_addr(ma),.O_sdram_dqm(dqm),.dq_out(dout),.dq_drive(drive),.`DQ_PORT(dq));
 
     // The chip: one open row a bank, CAS latency two, precharge with A10.
     reg [31:0] chip [0:2097151]; reg [31:0] model [0:2097151];
@@ -18,7 +36,7 @@ module cache_tb;
     wire [20:0] place={bank,row[bank],ma[7:0]};
     always @(posedge clk) begin
         for(i=0;i<4;i=i+1) begin since[i]<=since[i]+1; closed[i]<=closed[i]+1; end
-        dq<=stage; stage<=32'hdeadbeef;
+        dq<=`READ_STAGE; stage<=32'hdeadbeef;
         if(!rst) case(cmd)
           3: begin
             if(open[bank]) $fatal(1,"activate on an open bank");
@@ -83,7 +101,7 @@ module cache_tb;
     always @(negedge clk) begin
         done=dut.ack; answer=dut.rdata; bad=dut.fault;
         up=up+1;
-      if(!rst && up>12000) begin
+      if(!rst && up>STARTED) begin
         vertex=vertex ? !dut.vertex_done : ($random(seed)&63)==0;
         cmdreq=cmdreq ? !(dut.cmd_valid && dut.cmd_index==19) : ($random(seed)&127)==0;
       end
@@ -118,6 +136,6 @@ module cache_tb;
                 $display("other requests took %0d clocks each",slow/(n-quick-hits+1));
                 $finish;
             end
-        end else if(up>12000) valid=1;
+        end else if(up>STARTED) valid=1;
     end end
 endmodule

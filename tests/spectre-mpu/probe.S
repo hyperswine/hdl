@@ -169,6 +169,77 @@ after_uart:
     li t0, 0x10006000
     lw t2, 0(t0)
     bnez t2, fail
+#ifdef PERF
+    /* The clock and miss counters (improved-rv32imac/perf.fpr), as a program
+     * sees them: they read through both CSR numbers, they move, and a write
+     * changes nothing. The bench checks the counts themselves. */
+    csrr t0, 0xB03              /* mhpmcounter3: clocks in a fetch */
+    beqz t0, fail
+    li t2, 0x20000000
+    csrw 0xB03, zero
+    csrr t1, 0xC03              /* hpmcounter3: the same counter */
+    bleu t1, t0, fail
+    csrr t0, 0xB08              /* data accesses started */
+    lw t2, 0(t2)
+    csrr t1, 0xB08
+    addi t0, t0, 1
+    bne t0, t1, fail
+    csrr t0, 0xB09              /* split fetches */
+    beqz t0, fail
+    csrr t0, 0xB05              /* clocks in multiply or divide */
+    li t1, 7
+    mul t2, t1, t1
+    div t2, t2, t1
+    bne t2, t1, fail
+    csrr t1, 0xB05
+    addi t0, t0, 2              /* a divide alone takes more than two */
+    bleu t1, t0, fail
+    csrr t0, 0xB0A              /* clocks asleep */
+    beqz t0, fail
+    /* What retires, by kind: 5 branches of which 4 taken, one direct and
+     * one indirect jump, counted between the two reads of each counter.
+     * The reads themselves are CSR instructions and count as none. */
+    csrr s2, 0xB0B              /* conditional branches */
+    csrr s3, 0xB0C              /* taken ones */
+    csrr s4, 0xB0D              /* direct jumps */
+    csrr s5, 0xB0E              /* indirect jumps */
+    li t0, 5
+kinds:
+    addi t0, t0, -1
+    bnez t0, kinds              /* 5 branches, 4 taken (compressed) */
+    j 1f                        /* a direct jump */
+1:  la t1, 2f
+    jr t1                       /* an indirect jump */
+2:  csrr t0, 0xB0B
+    sub t0, t0, s2
+    li t1, 5
+    bne t0, t1, fail
+    csrr t0, 0xB0C
+    sub t0, t0, s3
+    li t1, 4                    /* the bne above was not taken */
+    bne t0, t1, fail
+    csrr t0, 0xB0D
+    sub t0, t0, s4
+    li t1, 1
+    bne t0, t1, fail
+    csrr t0, 0xB0E
+    sub t0, t0, s5
+    li t1, 1
+    bne t0, t1, fail
+    /* The user-level names read the same counters. */
+    csrr t0, 0xC0B
+    csrr t1, 0xB0B
+    bne t0, t1, fail
+    csrr t0, 0xC0C
+    csrr t1, 0xB0C
+    bne t0, t1, fail
+    csrr t0, 0xC0D
+    csrr t1, 0xB0D
+    bne t0, t1, fail
+    csrr t0, 0xC0E
+    csrr t1, 0xB0E
+    bne t0, t1, fail
+#endif
     li a0, 0x5555
 finish:
     li a1, 0x00100000

@@ -1,4 +1,11 @@
 # Spectre-MPU combines machine mode with the pipelined scene extension.
 Core = use "../../../components/improved-rv32imac/core".
 Board = use "../../../components/tangnano20k/platform".
-main = print (Core.modulesConfigured True True Board.emit).
+Program = use "std/program".
+# `fpr run core.fpr perf` adds the clock and miss counters
+# (components/improved-rv32imac/perf.fpr). Without it: the qualified core.
+perf = case Program.args Unit of
+    "perf" :: _ -> True
+  | Nil -> False
+  | _ -> error "expected no argument, or perf".
+main = print (Core.modulesMeasured True True perf Board.emit).

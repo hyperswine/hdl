@@ -38,7 +38,7 @@ foldNodes nodes consts acc = case nodes of
     Nil -> L.reverse acc
   | n :: rest -> case n of
       Ir.NConst id w v ->
-        foldNodes rest (addConst id (Bt.mk w v) consts) (n :: acc)
+        foldNodes rest (addConst id (Bt.mk (Bt.clampWidth w) v) consts) (n :: acc)
     | Ir.NComb id op args w ->
         (case allConsts consts args of
             Err _ -> foldNodes rest consts (n :: acc)

@@ -61,7 +61,7 @@ readVal id vals =
   else
     (w, v1) = Vector.Lin.get (2 * id) v0;
     (x, v2) = Vector.Lin.get (2 * id + 1) v1;
-    if w == 0 then (Err "missing node value: {id}", v2) else (Ok (Bt.Bits w x), v2).
+    if w == 0 then (Err "missing node value: {id}", v2) else (Ok (Bt.Bits (Bt.clampWidth w) x), v2).
 
 writeVal : Int -> Bt.Bits -> Vector 1 Int -> Vector 1 Int .
 writeVal id (Bt.Bits w x) vals =
@@ -97,9 +97,9 @@ evalOp op vals = case op of
   | Ir.OpMux -> (case vals of sel :: t :: f :: Nil -> Ok (if Bt.toBool sel then t else f) | _ -> Err "OpMux arity")
   | Ir.OpSlice hi lo -> (case vals of a :: Nil -> Ok (Bt.bSlice hi lo a) | _ -> Err "OpSlice arity")
   | Ir.OpConcat -> (case vals of a :: b :: Nil -> Ok (Bt.bConcat a b) | _ -> Err "OpConcat arity")
-  | Ir.OpZext toW -> (case vals of a :: Nil -> Ok (Bt.bZext toW a) | _ -> Err "OpZext arity")
-  | Ir.OpSext toW -> (case vals of a :: Nil -> Ok (Bt.bSext toW a) | _ -> Err "OpSext arity")
-  | Ir.OpTrunc toW -> (case vals of a :: Nil -> Ok (Bt.bTrunc toW a) | _ -> Err "OpTrunc arity").
+  | Ir.OpZext toW -> (case vals of a :: Nil -> Ok (Bt.bZext (Bt.clampWidth toW) a) | _ -> Err "OpZext arity")
+  | Ir.OpSext toW -> (case vals of a :: Nil -> Ok (Bt.bSext (Bt.clampWidth toW) a) | _ -> Err "OpSext arity")
+  | Ir.OpTrunc toW -> (case vals of a :: Nil -> Ok (Bt.bTrunc (Bt.clampWidth toW) a) | _ -> Err "OpTrunc arity").
 
 # Evaluate every node in order into the value vector.
 evalNodes : M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits -> (nodes : List Ir.Node | measure nodes) -> Vector 1 Int -> (Result Unit String, Vector 1 Int) .
@@ -120,10 +120,10 @@ evalOneNode ins regState vals n = case n of
             if Bt.widthOf bv != w
               then (Err "input {name}: expected {w} bits, got {Bt.widthOf bv}", vals)
               else (Ok bv, vals))
-  | Ir.NConst _ w v -> (Ok (Bt.mk w v), vals)
+  | Ir.NConst _ w v -> (Ok (Bt.mk (Bt.clampWidth w) v), vals)
   | Ir.NRegOut _ name w initV ->
       (case M.get name regState of
-          O.None -> (Ok (Bt.mk w initV), vals)
+          O.None -> (Ok (Bt.mk (Bt.clampWidth w) initV), vals)
         | O.Some bv -> (Ok bv, vals))
   | Ir.NComb _ op args _ ->
       (r, v1) = readArgs args vals;
@@ -143,7 +143,7 @@ collectOutputs vals outs acc = case outs of
 initRegs : (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) .
 initRegs regs = case regs of
     Nil -> Nil
-  | Ir.RegSpec name w initV _ _ _ _ :: rest -> (name, Bt.mk w initV) :: initRegs rest.
+  | Ir.RegSpec name w initV _ _ _ _ :: rest -> (name, Bt.mk (Bt.clampWidth w) initV) :: initRegs rest.
 
 # One register's next value. ticks: its clock has an active edge this step;
 # asserted: its reset is asserted. An asynchronous reset needs no edge; a
@@ -154,12 +154,12 @@ nextRegs ticks asserted st vals regs acc = case regs of
     Nil -> (Ok (L.reverse acc), vals)
   | r :: rest ->
       Ir.RegSpec name w initV nextId dom enId _ = r;
-      held = (case M.get name st of O.Some v -> v | O.None -> Bt.mk w initV);
+      held = (case M.get name st of O.Some v -> v | O.None -> Bt.mk (Bt.clampWidth w) initV);
       resets = asserted r and (case Ir.domainReset dom of
           Ir.NoReset -> False
         | Ir.AsyncReset _ _ -> True
         | Ir.SyncReset _ _ -> ticks r);
-      if resets then nextRegs ticks asserted st vals rest ((name, Bt.mk w initV) :: acc)
+      if resets then nextRegs ticks asserted st vals rest ((name, Bt.mk (Bt.clampWidth w) initV) :: acc)
       else if not (ticks r) then nextRegs ticks asserted st vals rest ((name, held) :: acc)
       else
         (enabled, v1) = (if enId < 0 then (Ok True, vals) else

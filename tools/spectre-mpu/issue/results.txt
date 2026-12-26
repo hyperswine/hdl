@@ -1,0 +1,37 @@
+QEMU virt RV32. Each block lists single, asymmetric dual, then dual with either memory position.
+
+QOS process setup ELF SHA256 19f89fc652c7c2dd76122629df1d4612e5b623959c085197ca1e42d30671d4cb
+n=5000000 br=878774 misses=202130 indirect=140627 mem=1806433 io=2422 absent=0 other_redirect=0 unknown=0 fills=426682 div=411
+pairs=0 waits=243283 ceiling=1.0000 hot=0.8349 cache4=0.6497 cache8=0.5318 cache16=0.3902 shared=0.4461
+pairs=784424 waits=259104 ceiling=1.1861 hot=0.9578 cache4=0.7218 cache8=0.5791 cache16=0.4150 shared=0.4789
+pairs=833658 waits=258989 ceiling=1.2001 hot=0.9670 cache4=0.7270 cache8=0.5825 cache16=0.4167 shared=0.4812
+
+QOS process test ELF SHA256 19f89fc652c7c2dd76122629df1d4612e5b623959c085197ca1e42d30671d4cb
+n=2000000000 br=323700527 misses=1018340 indirect=891358 mem=35812946 io=88516 absent=0 other_redirect=0 unknown=0 fills=3501148 div=16156903
+pairs=0 waits=19163177 ceiling=1.0000 hot=0.7922 cache4=0.7878 cache8=0.7835 cache16=0.7750 shared=0.7727
+pairs=185584310 waits=20048860 ceiling=1.1023 hot=0.8547 cache4=0.8497 cache8=0.8446 cache16=0.8348 shared=0.8320
+pairs=186912562 waits=20008468 ceiling=1.1031 hot=0.8552 cache4=0.8501 cache8=0.8451 cache16=0.8352 shared=0.8325
+
+QOS ABI check ELF SHA256 a3d773ecd015da239a08e14f49150ffa2315f0c02204557743d40ce0a9840a6c
+n=28643468 br=5874406 misses=327439 indirect=230341 mem=9224533 io=7645 absent=0 other_redirect=0 unknown=0 fills=1107741 div=1283
+pairs=0 waits=940769 ceiling=1.0000 hot=0.9287 cache4=0.8121 cache8=0.7214 cache16=0.5898 shared=0.5854
+pairs=5201320 waits=970009 ceiling=1.2219 hot=1.1159 cache4=0.9516 cache8=0.8295 cache16=0.6601 shared=0.6546
+pairs=5281576 waits=969591 ceiling=1.2261 hot=1.1194 cache4=0.9542 cache8=0.8314 cache16=0.6613 shared=0.6558
+
+FP-RISC classifier ELF SHA256 d03c889f733576dac5a77a035ccafa833b86228a0f03b382a29d362a6a3afee5
+n=2000000000 br=230606185 misses=32648028 indirect=48722326 mem=605956636 io=4450 absent=0 other_redirect=0 unknown=0 fills=61381065 div=263586
+pairs=0 waits=46794475 ceiling=1.0000 hot=0.9018 cache4=0.8119 cache8=0.7383 cache16=0.6250 shared=0.6034
+pairs=343573346 waits=55934282 ceiling=1.2074 hot=1.0620 cache4=0.9395 cache8=0.8423 cache16=0.6980 shared=0.6711
+pairs=372434978 waits=55934282 ceiling=1.2288 hot=1.0785 cache4=0.9524 cache8=0.8527 cache16=0.7051 shared=0.6776
+
+FP-RISC collections ELF SHA256 ee3ef3dfc5ca39d9d1a9112828a276817926486228c4d6b9248e7f6b0be78d12
+n=12402366 br=1431584 misses=30506 indirect=35131 mem=1140024 io=395 absent=0 other_redirect=0 unknown=0 fills=72317 div=82
+pairs=0 waits=468912 ceiling=1.0000 hot=0.9537 cache4=0.9329 cache8=0.9130 cache16=0.8757 shared=0.8423
+pairs=1249063 waits=488302 ceiling=1.1120 hot=1.0532 cache4=1.0280 cache8=1.0039 cache16=0.9590 shared=0.9191
+pairs=1260611 waits=488302 ceiling=1.1131 hot=1.0543 cache4=1.0290 cache8=1.0049 cache16=0.9599 shared=0.9199
+
+FP-RISC numeric ELF SHA256 baf07e29130f34a7f5ad16cfe094d5e2d818e1422fc86efecbdcfef9488e7ffb
+n=106717 br=13896 misses=2308 indirect=2579 mem=25475 io=297 absent=0 other_redirect=0 unknown=0 fills=3598 div=1489
+pairs=0 waits=2923 ceiling=1.0000 hot=0.6445 cache4=0.5930 cache8=0.5491 cache16=0.4782 shared=0.4854
+pairs=18063 waits=3433 ceiling=1.2037 hot=0.7210 cache4=0.6571 cache8=0.6036 cache16=0.5191 shared=0.5276
+pairs=19113 waits=3433 ceiling=1.2182 hot=0.7261 cache4=0.6614 cache8=0.6072 cache16=0.5217 shared=0.5303

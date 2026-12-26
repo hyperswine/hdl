@@ -1,0 +1,62 @@
+# Intent: say where the clocks of the multicycle core go, so that the choice
+# between a pipeline and a bigger cache rests on a measurement (the pipeline
+# proposal of 26 December 2026 argued from the state list; the QOS run of
+# 25 December measured 6.4 to 7.3 clocks an instruction and had no miss
+# counter). Twelve 32-bit counters, each one clock or one event at a time,
+# read through the machine CSR file as mhpmcounter3..14 (0xB03..0xB0E) and
+# hpmcounter3..14 (0xC03..0xC0E). They run from reset, cannot be written and
+# wrap; software takes differences. With mcycle and minstret:
+#
+#   3  clocks in a fetch (both halves of a split one)
+#   4  clocks in a data access (load, store, both steps of an AMO)
+#   5  clocks in multiply or divide
+#   6  cache misses on a fetch            (a line fill started)
+#   7  cache misses on a data read        (stores never miss: they wait in the
+#                                          one-entry buffer, which shows in 4)
+#   8  data accesses started
+#   9  split fetches (a 32-bit instruction across two words)
+#  10  clocks asleep in WFI
+#  11  conditional branches retired
+#  12  conditional branches retired that were taken
+#  13  direct jumps retired (JAL, and the compressed forms that expand to it)
+#  14  indirect jumps retired (JALR: returns and calls through a register)
+#
+# 11 to 14 are what a pipeline would have to predict: the proposal's
+# predictor is worth what these say (added after the first board run).
+#
+# Clocks in decode, operand, execute, retire and trap entry are mcycle less
+# 3, 4, 5 and 10. A fetch that hits the looked-up line is one clock, so
+# counter 3 less (minstret + counter 9) is the clocks fetches waited.
+#
+# Not part of the qualified build: boards/tangnano20k/spectre-mpu/core.fpr
+# emits it only when asked.
+H = use "../../hdl".
+S = use "../rv32imac/signals".
+both = S.both.
+
+first = 3.
+count = 12.
+numbers = List.map (fn k -> first + k) [0,1,2,3,4,5,6,7,8,9,10,11].
+port n = "hpm{n}".
+wires = List.map (fn n -> (port n,32)) numbers.
+# What the control stage reports, one bit each, besides bus_fetch.
+events = ["perf_data","perf_long","perf_access","perf_split","perf_sleep",
+  "perf_branch","perf_taken","perf_jump","perf_indirect"].
+
+circuit =
+  fetch = H.inputBool "bus_fetch";
+  miss = H.inputBool "perf_miss";
+  steps = [(3,fetch),(4,H.inputBool "perf_data"),(5,H.inputBool "perf_long"),(6,both miss fetch),
+    (7,both miss (S.inv fetch)),(8,H.inputBool "perf_access"),(9,H.inputBool "perf_split"),
+    (10,H.inputBool "perf_sleep"),(11,H.inputBool "perf_branch"),(12,H.inputBool "perf_taken"),
+    (13,H.inputBool "perf_jump"),(14,H.inputBool "perf_indirect")];
+  # Each event waits one clock in a register of its own before it is counted,
+  # so a counter's adder starts at a register. Without that, the miss signal
+  # ran from the cache's tag RAM through the tag compare into 32 counter bits
+  # in one clock: the worst path of the build in Gowin's timing (26 December
+  # 2026), and one nextpnr does not time. A count is one clock late.
+  kept = List.map (fn p -> case p of (n,step) -> (n,step,H.register "seen{n}" 1 0,H.register "count{n}" 32 0)) steps;
+  H.elaborateSeq
+    (List.map (fn e -> case e of (_,step,seen,_) -> seen.bindNext step) kept
+     + List.map (fn e -> case e of (_,_,seen,r) -> r.bindNextEn seen.current (H.add r.current (H.const32 1))) kept)
+    (List.map (fn e -> case e of (n,_,_,r) -> (port n,r.current)) kept).

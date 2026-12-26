@@ -112,6 +112,101 @@ The fabric rejects atomic bus requests outside the supported ranges before
 any peripheral side effects. Keep CPU synchronization words separate from
 the scene payload, monitor and vertex data in the low SDRAM region.
 
+### Clock, miss and branch counters (build option, 2026-12-26)
+
+`SPECTRE_PERF=1` builds the processor with twelve 32-bit counters that say
+where its clocks go ([perf.fpr](../../../components/improved-rv32imac/perf.fpr)).
+They exist to settle, by measurement, how much of the 6.4 to 7.3 clocks an
+instruction of a QOS desktop is the state machine and how much is waiting for
+memory, before a pipeline is built
+([proposal](../../../docs/2026-12-26-SPECTRE-MPU-PIPELINE-PROPOSAL.md)).
+Without the option the build is the qualified one, with one unused input pin
+(`perf_miss`) on the processor.
+
+| CSR | Also | Counts |
+| --- | --- | --- |
+| `0xB03` | `0xC03` | clocks in a fetch, both halves of a split one |
+| `0xB04` | `0xC04` | clocks in a data access (load, store, both steps of an AMO) |
+| `0xB05` | `0xC05` | clocks in multiply or divide |
+| `0xB06` | `0xC06` | cache misses on a fetch (a line fill starts) |
+| `0xB07` | `0xC07` | cache misses on a data read |
+| `0xB08` | `0xC08` | data accesses started |
+| `0xB09` | `0xC09` | split fetches |
+| `0xB0A` | `0xC0A` | clocks asleep in WFI |
+| `0xB0B` | `0xC0B` | conditional branches retired |
+| `0xB0C` | `0xC0C` | conditional branches retired that were taken |
+| `0xB0D` | `0xC0D` | direct jumps retired (JAL and its compressed forms) |
+| `0xB0E` | `0xC0E` | indirect jumps retired (JALR: returns, calls through a register) |
+
+The last four were added on 27 December: they are what a pipeline has to
+predict. A taken branch or a jump is a redirect for a front end that
+fetches straight on.
+
+* They run from reset, wrap, and cannot be written (a write is accepted and
+  changes nothing). Software takes differences; at 72 MHz a clock counter
+  wraps after 59 seconds.
+* The clocks in decode, operand, execute, retire and trap entry are `mcycle`
+  less counters 3, 4, 5 and 10. A fetch that hits the looked-up line takes
+  one clock, so counter 3 less (`minstret` + counter 9) is what fetches
+  waited. Counter 4 less twice counter 8 is what data accesses waited beyond
+  a hit.
+* A store never counts as a miss: it waits in the one-entry buffer, and that
+  wait is in counter 4. Reads of the uncached part of bank 3 are not misses
+  either and show only as clocks.
+* Each count is one clock late: an event waits in a register before it is
+  counted. Without that register the miss signal ran from the cache's tag
+  RAM into the counters in one clock, and Gowin's slow-corner median fell
+  from 71.6 to 68.2 MHz.
+
+```sh
+SPECTRE_PERF=1 sh boards/tangnano20k/spectre-mpu/build.sh sim
+SPECTRE_PERF=1 SPECTRE_BUILD=perf-72 sh boards/tangnano20k/spectre-mpu/build.sh qos
+```
+
+| QOS profile, 72 MHz, seed 3, yosys 0.72 | Qualified (`cut5-72`) | Eight counters | Twelve (`perf-72`) |
+| --- | ---: | ---: | ---: |
+| LUT4 after packing | 10,983 | 11,861 | 12,791 |
+| ALU | 3,264 | 3,544 | 3,680 |
+| Block RAM | 42 | 42 | 42 |
+| nextpnr estimate | 91.51 MHz | 104.78 MHz | 109.75 MHz |
+| Gowin slow corner, five placements, median | 71.63 MHz | 71.70 MHz | 72.05 MHz |
+| Gowin slow corner, worst and best | 65.94, 72.37 | 70.08, 72.35 | 63.77, 72.13 |
+
+One of the five Gowin placements of the twelve-counter build misses 72 MHz
+by a wide margin (63.77); the qualified build has one such placement too
+(65.94). The twelve-counter build passed `diag.py` three times and two
+four-script desktop runs on the board (27 December), one with a plain
+kernel and one that reads the counters.
+
+The simulation suite passes both ways. With the option the probe reads the
+counters through both CSR numbers and the bench compares fetch clocks, fills
+and sleep clocks with tallies it keeps itself.
+
+On the board (26 December 2026) `perf-72` passed `diag.py` three times and
+the four QOS `retained-test` scripts with zero scan misses. The counters
+say, over 17.6 s of desktop work at 6.38 clocks an instruction:
+
+| Where | Clocks an instruction | Share |
+| --- | ---: | ---: |
+| Decode, operand, execute, retire | 4.00 | 63% |
+| Fetch | 1.29 | 20% |
+| Data access | 0.86 | 13% |
+| Multiply, divide | 0.04 | 1% |
+| Asleep | 0.19 | 3% |
+
+Waiting on a fetch miss is 4.1% of clocks and waiting in data accesses at
+most 7.1%. App code reaches 7.2 to 7.5 clocks an instruction through more
+fetch misses (28 to 44 per 1,000 instructions against 5 to 13 in the
+kernel) and split fetches (8 to 12% of instructions). The record, with the
+per-actor and per-stage tables, is in QOS:
+`docs/2026-12-26-SPECTRE-MPU-WHERE-CLOCKS-GO.md`.
+
+What retires (27 December, QOS main, same four scripts): the three apps
+run 159 to 172 conditional branches per 1,000 instructions, 42 to 46% of
+them taken, with 36 to 48 direct and 56 to 70 indirect jumps. That is 175
+to 183 redirects per 1,000 instructions for a front end that fetches
+straight on.
+
 ## Verification
 
 From the HDL root, run `fpr run tests/interfaces.fpr` and
@@ -144,6 +239,121 @@ At 81 MHz two routes passed internal timing but failed on the board.
 Reclocking the 72 MHz placement to 81 MHz passed the memory checks and loaded
 the kernel, then stalled before the desktop. A clean build of the 72 MHz
 default reproduced the tested bitstream byte for byte.
+
+### Clock trials, 2026-12-25
+
+The system PLL now runs its phase detector at 9 MHz (72 MHz: IDIV_SEL 2,
+FBDIV_SEL 7, ODIV_SEL 8), in place of the 3 MHz of the trial above. Gowin's
+tools give 3 MHz as the lowest legal value. The SDRAM pins are set to
+`DRIVE=8`. With these two changes alone the placement was the one qualified
+on 2026-12-24, and it passed the diagnostic below. The processor cuts
+described at the end of this section came later and change the placement.
+
+[diag.py](../../../tools/spectre-mpu/diag.py) uploads
+[firmware/diag.c](firmware/diag.c) through the UART ROM and reports one line
+per part: CPU, multiplier and fast RAM without SDRAM; pairs of compressed
+instructions; SDRAM patterns through
+the cache and past it; the display reading a known page (frame signature and
+missed lines); SDRAM patterns while the display runs; and one tile copy. It
+does not touch the SD card.
+
+```sh
+python3 tools/spectre-mpu/diag.py 2025030317 --sram build/spectre-mpu/qos/scene.fs \
+    --quiet build/spectre-mpu/quiet.fs --runs 3
+```
+
+Trial settings of `build.sh`, none of them qualified: `SPECTRE_MHZ` 81, 90
+or 99; `SPECTRE_CAS=3` (SDRAM CAS latency); `SPECTRE_PSDA` (SDRAM clock
+phase); `SPECTRE_PINS=registered` (one register between the SDRAM data pins
+and the logic, each way; reads take one more clock); `SPECTRE_SEED`
+(placement seed); `SPECTRE_BUILD` (output folder under `build/spectre-mpu`).
+`sim` accepts the same settings.
+
+Diagnostic results on the board, three runs each unless noted:
+
+| Build | Clock | nextpnr estimate | Result |
+| --- | --- | --- | --- |
+| Committed design, seed 3 | 72 MHz | 83.35 MHz | pass (two runs) |
+| New PLL dividers, seed 3 | 72 MHz | 83.35 MHz | pass |
+| New PLL dividers, seeds 1, 2 | 72 MHz | 82.28, 85.23 MHz | pass (two runs) |
+| New PLL dividers and `DRIVE=8`, seed 3 (the default build) | 72 MHz | 83.35 MHz | pass |
+| New PLL dividers and registered multiplier outputs, seed 3, with and without `DRIVE=8` | 72 MHz | 87.94 MHz | fails: stops at the first SDRAM pattern with the display on |
+| New PLL dividers and registered multiplier outputs, seeds 1, 2 | 72 MHz | 89.62, 85.02 MHz | pass (two runs) |
+| Registered pins, `DRIVE=8` and registered multiplier outputs, seed 3 | 72 MHz | 80.76 MHz | pass |
+| The same | 81 MHz | 85.84 MHz | fails: the uploaded program prints nothing |
+| The same | 90 MHz | 90.81 MHz | fails: the uploaded program prints nothing |
+| Direct pins, CAS 3, `DRIVE=8`, registered multiplier outputs | 81 MHz | 100.90 MHz | fails: the ROM rejects the upload |
+
+So a placement, not the logic, decides whether 72 MHz works, the estimate
+does not predict which, and at 81 and 90 MHz the machine fails before it
+touches SDRAM. Registered multiplier outputs are not in the build: with the
+default seed they gave the failing placement.
+
+The estimate leaves these paths out, each checked with a small design:
+
+* Paths that start or end at a block RAM pin. nextpnr reports "no interior
+  timing paths" for a block RAM feeding forty levels of logic. The register
+  file, boot ROM, fast RAM, cache and line buffers are block RAMs.
+* Paths through a MULT18X18. Gowin's figure for one is 3.63 ns.
+* Paths to and from pads. With direct pins the SDRAM write data passes three
+  levels of logic after its register (6.2 to 7.4 ns to the pad buffer across
+  four placements, against about 7.2 ns allowed at 72 MHz and 6.2 ns at
+  81 MHz). `SPECTRE_PINS=registered` removes that logic.
+
+Gowin's own place and route of that 72 MHz netlist closes at 59 to 70 MHz
+for the core clock at its slow corner, across its five placements.
+[gowin_timing.py](../../../tools/spectre-mpu/gowin_timing.py) runs this check
+on any build folder:
+
+```sh
+python3 tools/spectre-mpu/gowin_timing.py build/spectre-mpu/qos --mhz 81
+```
+
+It named three paths in the processor, which were then cut without adding a
+clock to any instruction: the bus address now comes from registers, the
+register file is written from a registered value in the clock after
+retirement, and the store-conditional check no longer passes through the
+address adder. With them Gowin closes 72 MHz on all five placements and
+reaches about 80 MHz when asked for more. nextpnr estimates 105.46 MHz for
+the 72 MHz build (seed 3), 92.11 MHz for an 81 MHz build and 99.93 MHz for
+a 90 MHz one.
+
+With the cuts the board passes the diagnostic at 72 MHz (seeds 1, 2, 3),
+at 81 MHz and at 90 MHz (13 runs each, direct pins, CAS latency 2), and
+fails at 99 MHz before it touches SDRAM. A registered-pins placement passes
+at 81 MHz and fails at 90 MHz.
+
+The QOS desktop was then tried at 81 MHz on three placements. The
+registered-pins one (seed 1) passed all nine slot 2 scripts twice with zero
+scan misses in 192 reports. A second booted to the desktop. The third, which
+had passed the diagnostic 13 times, boots the kernel and then refuses the
+first app image every time. So 81 MHz works on a tested bitstream but is not
+the default: 72 MHz stays.
+
+The third placement's fault was a compressed branch reading the wrong
+register after a compressed move or load: the register file's block RAM
+address came through the compressed expander, on a path nextpnr does not
+time. The register file is now distributed RAM read from the instruction
+register, the cache picks its look-ahead address without the address decode,
+and the diagnostic has a stage for compressed pairs. Three 81 MHz placements
+(seeds 1, 2, 3) then passed the diagnostic and all nine desktop scripts.
+Gowin still closes only 60 to 75 MHz on its own placements when asked for
+81, so the default has not moved.
+
+The 90 MHz trial was repeated with the distributed register file and the
+cache look-ahead change. Seed 2 passes the diagnostic three times; seed 1
+fails the first `shared` sweep (the SDRAM pattern with the display
+scanning) on all three runs; seed 3 prints nothing after the upload.
+nextpnr rates all three at 104.5 to 108.3 MHz. Before those two cuts
+`cut2-90` passed the diagnostic 13 times, so the cuts did not extend the
+90 MHz ceiling: 90 MHz is still placement-dependent and 72 MHz stays the
+default. At 72 MHz the same sources (seed 3, 91.51 MHz) pass the
+diagnostic three times, 39 of 39 lines each.
+
+[hidden_paths.py](../../../tools/spectre-mpu/hidden_paths.py) lists the
+logic in front of and behind every block RAM and multiplier in a build,
+which are the paths nextpnr leaves out. The full record is in
+[2026-12-25-SPECTRE-MPU-CLOCK-CEILING.md](../../../docs/2026-12-25-SPECTRE-MPU-CLOCK-CEILING.md).
 
 ### QOS profile with the cache, 2026-12-22
 

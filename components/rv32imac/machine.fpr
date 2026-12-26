@@ -28,7 +28,11 @@ counter name =
     [low.bindNext (mux writeLow value (mux step (H.add low.current (w 1)) low.current)),
      high.bindNext (mux writeHigh value (mux wraps (H.add high.current (w 1)) high.current))] }.
 
-circuit =
+circuit = circuitWith Nil.
+# `counters`: CSR numbers that read a 32-bit input of the same module, for
+# counters kept elsewhere (improved-rv32imac/perf.fpr). A write to one is
+# accepted and changes nothing.
+circuitWith counters =
   i = H.input32 "instruction";
   a = H.input32 "a";
   exec = H.inputBool "exec";
@@ -71,7 +75,8 @@ circuit =
     (834,S.pack [interrupt.current,c 27 0,cause.current]),(835,tval.current),(836,spread pending),
     (2816,cyc.low),(3072,cyc.low),(2944,cyc.high),(3200,cyc.high),
     (2818,ret.low),(3074,ret.low),(2946,ret.high),(3202,ret.high),
-    (3857,w 0),(3858,w 0),(3859,w 0),(3860,w 0),(3861,w 0)];
+    (3857,w 0),(3858,w 0),(3859,w 0),(3860,w 0),(3861,w 0)]
+    + List.map (fn pair -> case pair of (n,name) -> (n,H.input32 name)) counters;
   old = S.decode addr known S.zero;
   value = S.choose [(is (H.slice 1 0 f) 1,operand),(is (H.slice 1 0 f) 2,H.bitOr old operand)] (H.bitAnd old (H.bitNot operand));
   valid = both (S.anyOf addr (List.map (fn pair -> case pair of (n,_) -> n) known)) (S.inv (both writes readOnly));

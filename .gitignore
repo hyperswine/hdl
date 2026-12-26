@@ -8,3 +8,4 @@ build/
 __pycache__/
 tools/pnr/_astar_core.dylib
 tools/pnr/_astar_core.so
+NOTES.txt

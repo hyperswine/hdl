@@ -18,14 +18,46 @@ Pipe = use "gpu/pipeline".
 Vertex = use "gpu/shader".
 
 # build.sh selects 72 MHz for QOS. Keep standalone generation at 54 MHz.
+# Arguments: MHz, then the SDRAM clock phase PSDA_SEL (4 bits, 22.5-degree
+# steps, default "1010" = 225 degrees), then the SDRAM CAS latency (default 2).
+# Only 54 and 72 MHz at the defaults are proven on a board.
+parseMhz s = case s of
+    "54" -> 54
+  | "72" -> 72
+  | "81" -> 81
+  | "90" -> 90
+  | "99" -> 99
+  | _ -> error "expected 54, 72, 81, 90 or 99 MHz".
 mhz = case Program.args Unit of
-    ["72"] -> 72
-  | ["54"] -> 54
+    [s] -> parseMhz s
+  | [s,_] -> parseMhz s
+  | [s,_,_] -> parseMhz s
+  | [s,_,_,_] -> parseMhz s
   | Nil -> 54
-  | _ -> error "expected 54 or 72 MHz".
-# Both PLLs here use the 27 MHz reference divided by 9. The 72 MHz
-# route passed the desktop replay with ODIV 8. ODIV 12 gave no ROM reply.
-systemPll = if mhz == 72 then Board.pllWith 23 8 else Board.pll 2.
+  | _ -> error "usage: system.fpr [mhz [psda [cas [pins]]]]".
+psda = case Program.args Unit of
+    [_,p] -> p
+  | [_,p,_] -> p
+  | [_,p,_,_] -> p
+  | _ -> "1010".
+cas = case Program.args Unit of
+    [_,_,"3"] -> 3
+  | [_,_,"2"] -> 2
+  | [_,_,"3",_] -> 3
+  | [_,_,"2",_] -> 2
+  | [_,_,_] -> error "expected CAS latency 2 or 3"
+  | [_,_,_,_] -> error "expected CAS latency 2 or 3"
+  | _ -> 2.
+# "registered" puts one register between the SDRAM data pins and the logic,
+# each way. A trial setting: "direct" is the board-proven wiring.
+pinned = case Program.args Unit of
+    [_,_,_,"registered"] -> True
+  | [_,_,_,"direct"] -> False
+  | [_,_,_,_] -> error "expected pins direct or registered"
+  | _ -> False.
+dqPort = if pinned then "dq_pad" else "dq_in".
+# High-PFD rPLL configurations (9 or 27 MHz PFD) for lower jitter.
+systemPll = Board.pllForMHz mhz psda.
 uartDivider = (mhz * 1000000 + 57600) / 115200.
 
 names ports = List.map (fn pair -> case pair of (n,_) -> n) ports.
@@ -34,7 +66,7 @@ devices = [("serial","uart",Serial.circuit uartDivider),("sd","spi",Spi.circuit)
 memoryConfig : Ram.Config .
 memoryConfig = {
   geometry = True, cacheFills = True, scale = 2,
-  video = True, pipelined = True, clockMHz = mhz
+  video = True, pipelined = True, clockMHz = mhz, casLatency = cas, registeredPins = pinned
 }.
 memory = Ram.configured memoryConfig.
 inputs = [("uart_rx",1),("sd_dat0",1)].
@@ -68,15 +100,15 @@ system words =
       + (if name == "pins" then [("point",T.ref "cpu_point")] else Nil)
       + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
   master = [
-    T.instanceOf "rv32imac" "cpu" Nil (Mpu.cpuPins (extra + [("fetch_pc",32)])),
+    T.instanceOf "rv32imac" "cpu" Nil (Mpu.cpuPins (extra + [("fetch_pc",32),("perf_miss",1)])),
     T.graphInstance "shader" "vertex" shader Mpu.restart];
   localMemory = [
     T.syncRom "boot_rom" 10 32 words "clk" (T.select "bus_addr" 11 2) "boot_data",
     I.connect (T.ref "short_addr") (T.select "fast_addr" 11 0),
     T.syncRam "fast_ram" 12 32 "clk" "short_addr" "bus_wdata" "fast_write" "fast_data"];
-  T.moduleText "system" ([("clk",1),("rst",1),("dq_in",32)] + inputs + [("clk_27m",1)])
+  T.moduleText "system" ([("clk",1),("rst",1),(dqPort,32)] + inputs + [("clk_27m",1)])
     (outputs + Board.split + videoPads) Nil
-    (wires + Bus.wires Buses.scanline + pipeWires + Bus.wires Buses.tile + videoWires) (
+    ((if pinned then [("dq_in",32)] else Nil) + wires + Bus.wires Buses.scanline + pipeWires + Bus.wires Buses.tile + videoWires) (
     master + [T.graphInstance "fabric" "bus" Mpu.fabric (Mpu.restart + Bus.overrides "fabric" Mpu.fabric (Buses.fabric blocks) + [
        ("ram_done","1'0"),("ram_data","32'" + strJoin "" (List.map (fn _ -> "0") (L.range 1 32)))]),
      T.graphInstance "sdram" "memory" memory (Bus.overrides "memory" memory Buses.sdram)]
@@ -90,7 +122,7 @@ top =
     [("IO_sdram_dq",32)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32)] + Board.split)
     [systemPll,Board.resetPipe,T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
      I.connect (T.ref "led") "6'111111",I.connect (T.ref "O_sdram_cke") "1'1",I.connect (T.ref "O_sdram_cs_n") "1'0",
-     T.instanceOf "system" "soc" Nil (T.pins (["clk","dq_in"] + names (inputs + outputs + Board.split) + ["clk_27m","hdmi_p","hdmi_n"]) + [("rst",T.select "reset_pipe" 2 2)])].
+     T.instanceOf "system" "soc" Nil (T.pins ["clk"] + [(dqPort,T.ref "dq_in")] + T.pins (names (inputs + outputs + Board.split) + ["clk_27m","hdmi_p","hdmi_n"]) + [("rst",T.select "reset_pipe" 2 2)])].
 
 main = case File.readBytes "boot.bin" of
     Err msg -> error msg
