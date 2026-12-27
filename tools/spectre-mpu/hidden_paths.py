@@ -1,7 +1,7 @@
 """List the logic that stands before and after block RAMs and multipliers.
 
 nextpnr's timing estimate covers register-to-register paths only. A path that
-ends at a block RAM or multiplier pin, or starts at one, is placed and routed
+ends at a block RAM, distributed RAM or multiplier pin, or starts at one, is placed and routed
 without a timing goal and is left out of the estimate, so it can be the
 slowest path of a build that "passes". This tool counts the logic levels on
 those paths in the synthesised netlist. It gives no delays: a deep path here
@@ -20,7 +20,11 @@ import re
 from pathlib import Path
 
 HARD = {'SP', 'SPX9', 'DPB', 'DPX9B', 'SDPB', 'SDPX9B', 'MULT18X18', 'MULT9X9', 'MULT36X36',
-        'MULTALU18X18', 'MULTADDALU18X18', 'ALU54D', 'pROM', 'pROMX9'}
+        'MULTALU18X18', 'MULTADDALU18X18', 'ALU54D', 'pROM', 'pROMX9',
+        # Distributed RAM too (found 2026-12-27 with a probe design: a
+        # register, a RAM16SDP4 read and a LUT in front of a register did
+        # not appear in nextpnr's report at all).
+        'RAM16SDP1', 'RAM16SDP2', 'RAM16SDP4', 'RAM16S1', 'RAM16S2', 'RAM16S4', 'ROM16'}
 CLOCKS = {'CLK', 'CLKA', 'CLKB'}
 
 

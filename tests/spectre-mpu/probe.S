@@ -199,6 +199,12 @@ after_uart:
     /* What retires, by kind: 5 branches of which 4 taken, one direct and
      * one indirect jump, counted between the two reads of each counter.
      * The reads themselves are CSR instructions and count as none. */
+    /* A count is one clock late (perf.fpr), and a processor that takes two
+     * clocks an instruction reads a counter in the clock after the
+     * instruction before it retired. So the branch above must not be the
+     * instruction before the first read. */
+    nop
+    nop
     csrr s2, 0xB0B              /* conditional branches */
     csrr s3, 0xB0C              /* taken ones */
     csrr s4, 0xB0D              /* direct jumps */
@@ -226,6 +232,11 @@ kinds:
     sub t0, t0, s5
     li t1, 1
     bne t0, t1, fail
+    /* The last four read; the bench checks what they hold. */
+    csrr t0, 0xB11
+    csrr t0, 0xB12
+    csrr t0, 0xC0F
+    csrr t0, 0xC10
     /* The user-level names read the same counters. */
     csrr t0, 0xC0B
     csrr t1, 0xB0B

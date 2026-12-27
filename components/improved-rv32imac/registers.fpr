@@ -38,13 +38,15 @@ controlFor pipeline =
     [("a",x.value),("bdata",y.value),("write",write)].
 
 # One copy: written at `rd`, read at `addr` with no clock.
-bank name addr q =
+bank name addr q = bankAt name addr q (T.select "instruction" 11 7).
+# The same, written at `rd`.
+bankAt name addr q rd =
   enable = (String.fromCode 123) + " " + strJoin " " (List.map (fn _ -> T.ref "write") (L.range 0 31)) + " " + (String.fromCode 125);
   dims = [("MEMID","\"$" + name + "\""),("WIDTH","32"),("SIZE","32"),("ABITS","5"),("OFFSET","0"),
     ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","32'x"),("RD_ARST_VALUE","32'x"),("RD_SRST_VALUE","32'x"),("INIT","1024'x")];
   ones = ["WR_CLK_ENABLE","WR_CLK_POLARITY"];
   zeros = ["RD_CLK_ENABLE","RD_CLK_POLARITY","RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
-  ports = [("RD_ADDR",T.ref addr),("WR_ADDR",T.select "instruction" 11 7),("RD_DATA",T.ref q),("WR_DATA",T.ref "wb"),
+  ports = [("RD_ADDR",T.ref addr),("WR_ADDR",rd),("RD_DATA",T.ref q),("WR_DATA",T.ref "wb"),
     ("RD_CLK","1'x"),("WR_CLK",T.ref "clk"),("RD_EN","1'1"),("WR_EN",enable),("RD_ARST","1'0"),("RD_SRST","1'0")];
   strJoin "\n" (["  attribute " + T.ref "ram_style" + " \"distributed\"","  cell $mem_v2 " + T.ref name] + T.lines "parameter" dims
     + T.lines "parameter" (List.map (fn n -> (n,"1'1")) ones) + T.lines "parameter" (List.map (fn n -> (n,"1'0")) zeros)

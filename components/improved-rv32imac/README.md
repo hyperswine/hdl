@@ -30,8 +30,8 @@ are in the [experiment index](../../docs/2026-12-21-EXPERIMENTS.md).
 
 ## Clock and miss counters
 
-[perf.fpr](perf.fpr) adds twelve counters that say where the clocks go and what kind
-of branch or jump retires, read as `mhpmcounter3` to `mhpmcounter14`. `Core.modulesMeasured machine scene True`
+[perf.fpr](perf.fpr) adds sixteen counters that say where the clocks go, what kind
+of branch or jump retires, how long a cache fill waits for SDRAM and how reads and writes differ, read as `mhpmcounter3` to `mhpmcounter18`. `Core.modulesMeasured machine scene True`
 emits a core with them; `modulesConfigured` is the core without. The board's
 [README](../../boards/tangnano20k/spectre-mpu/README.md) lists what each
 counts and what they cost.

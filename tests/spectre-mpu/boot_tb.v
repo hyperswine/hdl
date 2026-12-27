@@ -26,6 +26,14 @@ module boot_tb;
     wire ready=delay==4;
     // One cache fill: accepted after four clocks, then eight words.
     reg taken=0,beat=0; reg [2:0] word=0; integer hold=0,fills=0;
+    // Fast RAM starts as the bitstream leaves it, all zero, not unknown. A
+    // processor that reads ahead and guesses looks at words past the end of
+    // the uploaded program, and an unknown word there would make the bench's
+    // fetch unit unknown, which no board's can be.
+    integer place;
+    initial for (place=0; place<4096; place=place+1) begin
+        dut.\$fast_ram_0 [place]=0; dut.\$fast_ram_1 [place]=0; dut.\$fast_ram_2 [place]=0; dut.\$fast_ram_3 [place]=0;
+    end
     initial begin
         $readmemh("upload.hex",payload);
         // The UART stub must not issue a break or a spurious interrupt.

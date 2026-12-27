@@ -23,7 +23,7 @@ DEVICE = 'set_device -name GW2AR-18C GW2AR-LV18QN88C8/I7'
 SOURCES = 'scene_mul.v output.v wide_scanout.v triangle_stream.v'
 # The passes after synth_gowin put the netlist in the shape Gowin reads:
 # constants on VCC/GND cells, one bit per net, plain assignments.
-SYNTH = ('read_rtlil cpu.il board.il; read_verilog -sv ' + SOURCES + '; synth_gowin -nodsp -top top; '
+SYNTH = ('read_rtlil cpu.il board.il; read_verilog -sv ' + SOURCES + '; {before} synth_gowin -nodsp -top top; '
          'setundef -zero; hilomap -singleton -hicell VCC V -locell GND G; splitnets; opt_clean -purge; '
          'write_verilog -simple-lhs -noattr -defparam {out}')
 
@@ -152,6 +152,8 @@ def main():
     ap.add_argument('--mhz', type=float, default=72, help='core clock to ask for')
     ap.add_argument('--places', default='0,1,2,3,4', help='Gowin placement options to try')
     ap.add_argument('--groups', type=int, default=14, help='path groups to print')
+    ap.add_argument('--before', default='', help='yosys commands to run before synthesis, as build.sh does for a\n'
+                    'build option (two-way cache: \'setattr -set ram_style "distributed" system/c:other_tags;\')')
     ap.add_argument('--show', type=int, default=0, help='also print this many worst paths stage by stage')
     args = ap.parse_args()
     if not os.path.exists(IDE + '/bin/gw_sh'): sys.exit(f'no Gowin IDE at {IDE} (set GOWIN_IDE)')
@@ -159,7 +161,7 @@ def main():
     work = os.path.join(build, 'gowin')
     os.makedirs(work, exist_ok=True)
     net = os.path.join(work, 'top.vg')
-    run = subprocess.run(['yosys', '-q', '-l', os.path.join(work, 'synth.log'), '-p', SYNTH.format(out=net)], cwd=build, capture_output=True, text=True)
+    run = subprocess.run(['yosys', '-q', '-l', os.path.join(work, 'synth.log'), '-p', SYNTH.format(out=net, before=args.before)], cwd=build, capture_output=True, text=True)
     if run.returncode: sys.exit('yosys failed:\n' + run.stderr[-2000:])
     adapt(net)
     here = os.path.dirname(os.path.abspath(__file__))

@@ -2,9 +2,9 @@
 # between a pipeline and a bigger cache rests on a measurement (the pipeline
 # proposal of 26 December 2026 argued from the state list; the QOS run of
 # 25 December measured 6.4 to 7.3 clocks an instruction and had no miss
-# counter). Twelve 32-bit counters, each one clock or one event at a time,
-# read through the machine CSR file as mhpmcounter3..14 (0xB03..0xB0E) and
-# hpmcounter3..14 (0xC03..0xC0E). They run from reset, cannot be written and
+# counter). Sixteen 32-bit counters, each one clock or one event at a time,
+# read through the machine CSR file as mhpmcounter3..18 (0xB03..0xB12) and
+# hpmcounter3..18 (0xC03..0xC12). They run from reset, cannot be written and
 # wrap; software takes differences. With mcycle and minstret:
 #
 #   3  clocks in a fetch (both halves of a split one)
@@ -21,6 +21,17 @@
 #  13  direct jumps retired (JAL, and the compressed forms that expand to it)
 #  14  indirect jumps retired (JALR: returns and calls through a register)
 #
+#  15  clocks a fetch's line fill waited for SDRAM to accept it
+#  16  the same for a data read's fill
+#  17  clocks in a data access that writes (store, SC, the write of an AMO)
+#  18  instructions retired that wrote memory (store, AMO, SC that succeeded)
+#
+# 15 and 16 say how much of a miss is waiting behind scanout, the graphics
+# engines, a buffered store or a refresh, and how much is the burst itself.
+# 17 and 18 split counters 4 and 8 into reads and writes (27 December 2026:
+# a fetch miss cost 25 clocks and a data access 4.4 where a hit takes 2, and
+# the first twelve counters could not say why).
+#
 # 11 to 14 are what a pipeline would have to predict: the proposal's
 # predictor is worth what these say (added after the first board run).
 #
@@ -35,21 +46,31 @@ S = use "../rv32imac/signals".
 both = S.both.
 
 first = 3.
-count = 12.
-numbers = List.map (fn k -> first + k) [0,1,2,3,4,5,6,7,8,9,10,11].
+count = 16.
+numbers = List.map (fn k -> first + k) [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15].
 port n = "hpm{n}".
 wires = List.map (fn n -> (port n,32)) numbers.
 # What the control stage reports, one bit each, besides bus_fetch.
 events = ["perf_data","perf_long","perf_access","perf_split","perf_sleep",
-  "perf_branch","perf_taken","perf_jump","perf_indirect"].
+  "perf_branch","perf_taken","perf_jump","perf_indirect","perf_write","perf_store"].
 
-circuit =
+circuit = circuitFor False.
+# `ahead`: for the core that fetches ahead (components/pipelined-rv32imac),
+# where a fetch overlaps the instruction before it. Counter 3 is then the
+# clocks with nothing to run (`perf_starve`: the fetch unit had not
+# delivered), and counter 9 (`perf_split`) the times the fetch unit was
+# emptied: redirects and traps. The others mean the same; a fill for a
+# fetch on the wrong path counts in 6 and 15.
+circuitFor ahead =
   fetch = H.inputBool "bus_fetch";
   miss = H.inputBool "perf_miss";
-  steps = [(3,fetch),(4,H.inputBool "perf_data"),(5,H.inputBool "perf_long"),(6,both miss fetch),
+  wait = H.inputBool "perf_wait";
+  steps = [(3,if ahead then H.inputBool "perf_starve" else fetch),(4,H.inputBool "perf_data"),(5,H.inputBool "perf_long"),(6,both miss fetch),
     (7,both miss (S.inv fetch)),(8,H.inputBool "perf_access"),(9,H.inputBool "perf_split"),
     (10,H.inputBool "perf_sleep"),(11,H.inputBool "perf_branch"),(12,H.inputBool "perf_taken"),
-    (13,H.inputBool "perf_jump"),(14,H.inputBool "perf_indirect")];
+    (13,H.inputBool "perf_jump"),(14,H.inputBool "perf_indirect"),
+    (15,both wait fetch),(16,both wait (S.inv fetch)),
+    (17,H.inputBool "perf_write"),(18,H.inputBool "perf_store")];
   # Each event waits one clock in a register of its own before it is counted,
   # so a counter's adder starts at a register. Without that, the miss signal
   # ran from the cache's tag RAM through the tag compare into 32 counter bits

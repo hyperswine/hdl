@@ -66,6 +66,15 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
     integer n=0,hits=0,quick=0,waited=0,launches=0,seed=1,gap=0,restarts=0,slow=0;
     reg [31:0] pc=32'h80001000; reg [31:0] hot;
     integer kind;
+    // Reads answered while a line fill is still in flight: from another set,
+    // from the arriving line's written words, or as a word arrives.
+    // `inflight` runs from the miss to the last word; the request that
+    // missed is not counted.
+    integer during=0,missed=-1; reg inflight=0;
+    always @(negedge clk) begin
+        if(dut.perf_miss) begin inflight=1; missed=n; end
+        else if(dut.fill_valid && dut.fill_col==7) inflight=0;
+    end
     // Settled in the middle of the clock, used just after its end.
     reg done=0,bad=0; reg [31:0] answer; integer up=0;
     initial begin
@@ -74,12 +83,18 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
         force dut.pix=clk; force dut.video_reset=rst;
         force dut.bus_valid=valid; force dut.bus_write=write; force dut.bus_addr=addr;
         force dut.bus_wdata=wdata; force dut.bus_mask=mask; force dut.bus_fetch=fetch;
-        force dut.bus_atomic=1'b0; force dut.pc=ahead; force dut.fetch_pc=ahead; force dut.cpu_rst=rst;
+        force dut.bus_atomic=1'b0; force dut.pc=ahead; force dut.fetch_pc=ahead; force dut.bus_ahead=1'b0; force dut.cpu_rst=rst;
         force dut.vertex_req=vertex; force dut.vertex_addr=32'h80123450; force dut.cmd_req=cmdreq; force dut.cmd_addr=16'h4321;
         repeat(4) @(negedge clk); rst=0;
         repeat(6000000) @(negedge clk);
         $fatal(1,"timeout after %d",n);
     end
+    // A B A C A B map to one set. The third access must protect A
+    // from C. Check the fill pulse rather than assuming a hit latency.
+`ifdef CACHE_TWO_WAY
+    integer fills=0;
+    always @(negedge clk) if(!rst && dut.perf_miss) fills=fills+1;
+`endif
     task choose; begin
         kind=$random(seed)&15;
         hot=32'h80001000+(($random(seed)&3)*32'h2000)+(($random(seed)&1023)<<2);
@@ -115,10 +130,23 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
                     for(i=0;i<4;i=i+1) if(mask[i]) model[addr[22:2]][8*i+:8]=wdata[8*i+:8];
                 end else if(answer!==model[addr[22:2]])
                     $fatal(1,"%d: %h read %h, expected %h",n,addr,answer,model[addr[22:2]]);
+                if(!write && inflight && n!=missed) during=during+1;
                 if(waited==0) quick=quick+1; else if(waited==1) hits=hits+1; else slow=slow+waited+1;
             end else if(addr[28] && !addr[29] && dut.mem_req && dut.mem_write) $fatal(1,"device passed a buffered store");
             valid=0; n=n+1; waited=0; gap=$random(seed)&3;
-            choose; ahead=fetch ? addr : $random(seed);
+`ifdef CACHE_TWO_WAY
+            if(n==1) fills=0;
+            if(n>=2 && n<=7 && fills != (n==2 ? 1 : n<=4 ? 2 : n<=6 ? 3 : 4))
+                $fatal(1,"LRU request %d unexpected fill count %d",n-1,fills);
+            if(n==7) $display("PASS two-way A B A C A B, four fills");
+            if(n<=6) begin
+                addr=32'h80002000 + (n==2 || n==6 ? 4096 : n==4 ? 8192 : 0);
+                write=0; fetch=1; gap=40;
+            end else choose;
+`else
+            choose;
+`endif
+            ahead=fetch ? addr : $random(seed);
             if(n==60000) gap=400;
         end else if(valid) begin
             waited=waited+1;
@@ -134,6 +162,8 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
                 for(i=0;i<2097152;i=i+1) if(chip[i]!==model[i]) $fatal(1,"memory differs at %h",i);
                 $display("PASS cache: %0d requests, %0d one-clock, %0d two-clock, %0d device launches, %0d restarts",n,quick,hits,launches,restarts);
                 $display("other requests took %0d clocks each",slow/(n-quick-hits+1));
+                if(during<1000) $fatal(1,"only %0d reads were answered during a burst",during);
+                $display("PASS %0d reads answered while a line was arriving",during);
                 $finish;
             end
         end else if(up>STARTED) valid=1;

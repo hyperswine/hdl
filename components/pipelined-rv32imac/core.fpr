@@ -1,0 +1,50 @@
+# Intent: the Spectre-MPU processor (machine mode, scene extension) with the
+# fetch unit of control.fpr. Same ports as improved-rv32imac's core for that
+# profile, so the board builds either. Expansion, execute, multiply, divide
+# and the CSR file are the multicycle core's.
+Ports = use "../improved-rv32imac/ports".
+Base = use "../rv32imac/core".
+Mc = use "../rv32imac/machine".
+C = use "../rv32imac/compressed".
+D = use "../rv32imac/divide".
+E = use "../improved-rv32imac/execute".
+M = use "../improved-rv32imac/multiply".
+F = use "control".
+P = use "../improved-rv32imac/perf".
+R = use "registers".
+T = use "../../src/structural".
+L = use "std/list".
+shell = shellMeasured False.
+# `deep`: with the decode slot (control.fpr): two clocks an instruction.
+# `perf`: with the counters of improved-rv32imac/perf.fpr, as that core has them.
+csrFile perf = if perf then Mc.circuitWith (L.fold (fn acc n -> acc + [(2816 + n,P.port n),(3072 + n,P.port n)]) Nil P.numbers) else Mc.circuit.
+shellMeasured perf = shellBuilt perf False.
+shellBuilt perf deep = shellWith perf deep False.
+# `predict`: with the branch predictor (control.fpr).
+shellWith perf deep predict =
+  wires = [("rs1",5),("rs2",5),("wr_rd",5),("halfword",16),("mask",4)]
+    + List.map (fn n -> (n,32)) ["rs1_q","rs2_q","wb_now","expanded","memory_word","effective","next_pc","alu_result",
+        "bdata","wb","load_data","amo_data","store_data","div_result","mul_result"]
+    + Base.systemWires True
+    + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op",
+        "div_start","div_done","write_rd","rf_write","write","mul_op","redirect","take"]
+    + (if perf then P.wires + List.map (fn n -> (n,1)) (["perf_starve"] + P.events) else Nil);
+  T.moduleText "rv32imac" (Ports.inputs True True) (Ports.outputs True True) Nil wires ([
+    T.graphInstance "rv_expand" "expand" C.circuit Nil,
+    T.graphInstance "pipe_regs" "regs" (R.controlFor deep) [("rd",T.select "instruction" 11 7)],
+    R.bank "operand_a" "rs1" "rs1_q", R.bank "operand_b" "rs2" "rs2_q",
+    T.graphInstance "rv_divide" "divide" D.circuit [("start",T.ref "div_start"),("funct",T.select "instruction" 14 12),
+      ("b",T.ref "bdata"),("done",T.ref "div_done"),("result",T.ref "div_result")],
+    T.graphInstance "improved_mul" "multiply" M.circuit Nil,
+    T.graphInstance "pipe_execute" "execute" (E.configuredWith True True True) [("result",T.ref "alu_result"),("addr",T.ref "effective")],
+    T.graphInstance "pipe_control" "control" (F.buildWith perf deep predict) Nil,
+    T.graphInstance "rv_machine" "machine" (csrFile perf) Nil]
+    + (if perf then [T.graphInstance "improved_perf" "perf" (P.circuitFor True) Nil] else Nil)).
+modules = modulesMeasured False.
+modulesMeasured perf = modulesBuilt perf False.
+modulesBuilt perf deep = modulesWith perf deep False.
+modulesWith perf deep predict emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
+  emit "pipe_regs" (R.controlFor deep),emit "improved_mul" M.circuit,
+  emit "pipe_execute" (E.configuredWith True True True),emit "pipe_control" (F.buildWith perf deep predict),
+  emit "rv_machine" (csrFile perf)]
+  + (if perf then [emit "improved_perf" (P.circuitFor True)] else Nil) + [shellWith perf deep predict]).

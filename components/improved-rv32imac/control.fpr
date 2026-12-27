@@ -31,7 +31,7 @@ circuit = circuitFor False.
 circuitFor = configured False.
 # Machine mode keeps the scene pipeline cuts, restores A/C and vectors traps.
 configured machine scene = measured machine scene False.
-# `perf` adds the nine event bits that perf.fpr counts. Machine mode only.
+# `perf` adds the eleven event bits that perf.fpr counts. Machine mode only.
 measured machine scene perf =
   compact = scene and not machine;
   savedAddr = H.register "saved_addr" 32 0;
@@ -190,5 +190,11 @@ measured machine scene perf =
         ("perf_taken",both (both retire (is (H.trunc 7 insn.current) 99))
           (S.inv (H.eq target.current (H.add pc.current (mux short (H.const32 2) (H.const32 4)))))),
         ("perf_jump",both retire (is (H.trunc 7 insn.current) 111)),
-        ("perf_indirect",both retire (is (H.trunc 7 insn.current) 103))] else Nil)
-    + (if scene then [("ext_retire",retire)] + (if machine then [("fetch_pc",target.current)] else Nil) else Nil)).
+        ("perf_indirect",both retire (is (H.trunc 7 insn.current) 103)),
+        # The writing part of counters 4 and 8.
+        ("perf_write",both (either data modify) savedWrite.current),
+        # Counted as it retires, from registers: the next-state choice is the
+        # deepest logic here and a counter should not hang another load on it.
+        ("perf_store",both retire (either store (both atomic (both (S.inv lr)
+          (S.inv (both sc scFailure.current))))))] else Nil)
+    + (if scene then [("ext_retire",retire)] + (if machine then [("fetch_pc",target.current),("bus_ahead",H.constBool False)] else Nil) else Nil)).

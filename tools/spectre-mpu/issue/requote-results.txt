@@ -1,0 +1,67 @@
+requote.py 8 16 25 over the four result files, 2026-12-27 (IPC of the replay model at 8,
+16 and 25 clocks a cache fill; 8 is what replay.cpp assumed).
+
+results.txt
+  workload | instructions | fills per 1,000 | single IPC at 8 | single IPC at 16 | single IPC at 25 | dual IPC at 8 | dual IPC at 16 | dual IPC at 25
+  QOS process setup | 5,000,000 | 85.3 | 0.532 | 0.390 | 0.300 | 0.579 | 0.415 | 0.315
+  QOS process test | 2,000,000,000 | 1.8 | 0.784 | 0.775 | 0.766 | 0.845 | 0.835 | 0.824
+  QOS ABI check | 28,643,468 | 38.7 | 0.721 | 0.590 | 0.489 | 0.830 | 0.660 | 0.537
+  FP-RISC classifier | 2,000,000,000 | 30.7 | 0.738 | 0.625 | 0.533 | 0.842 | 0.698 | 0.585
+  FP-RISC collections | 12,402,366 | 5.8 | 0.913 | 0.876 | 0.837 | 1.004 | 0.959 | 0.913
+  FP-RISC numeric | 106,717 | 33.7 | 0.549 | 0.478 | 0.418 | 0.604 | 0.519 | 0.448
+rv32-fields.txt
+  workload | instructions | fills per 1,000 | single IPC at 8 | single IPC at 16 | single IPC at 25 | dual IPC at 8 | dual IPC at 16 | dual IPC at 25
+  QOS first 5M off | 5,000,000 | 85.3 | 0.532 | 0.390 | 0.300 | 0.579 | 0.415 | 0.315
+  QOS first 5M on | 5,000,000 | 79.6 | 0.547 | 0.406 | 0.315 | 0.598 | 0.433 | 0.330
+  QOS process test off | 3,125,942,007 | 1.5 | 0.781 | 0.773 | 0.766 | 0.836 | 0.828 | 0.819
+  QOS process test on | 3,126,172,976 | 1.4 | 0.781 | 0.774 | 0.767 | 0.836 | 0.829 | 0.820
+  QOS ABI check off | 28,630,610 | 38.6 | 0.722 | 0.590 | 0.490 | 0.830 | 0.660 | 0.537
+  QOS ABI check on | 28,622,470 | 37.9 | 0.725 | 0.594 | 0.494 | 0.834 | 0.665 | 0.542
+  Classifier ×10 off | 2,065,990,563 | 28.2 | 0.747 | 0.639 | 0.550 | 0.856 | 0.717 | 0.607
+  Classifier ×10 on | 2,065,990,563 | 28.2 | 0.747 | 0.639 | 0.550 | 0.856 | 0.717 | 0.607
+  Collections off | 10,849,154 | 6.9 | 0.901 | 0.858 | 0.814 | 0.958 | 0.909 | 0.860
+  Collections on | 10,849,154 | 6.9 | 0.901 | 0.858 | 0.814 | 0.958 | 0.909 | 0.860
+  Numeric off | 100,180 | 32.3 | 0.544 | 0.477 | 0.419 | 0.597 | 0.517 | 0.450
+  Numeric on | 100,180 | 32.3 | 0.544 | 0.477 | 0.419 | 0.597 | 0.517 | 0.450
+  One-field record off | 6,425,262 | 10.9 | 0.834 | 0.778 | 0.722 | 0.958 | 0.884 | 0.813
+  One-field record on | 452,737 | 0.3 | 0.994 | 0.992 | 0.989 | 1.065 | 1.062 | 1.059
+  Three-field record off | 6,675,743 | 10.3 | 0.835 | 0.781 | 0.728 | 0.954 | 0.884 | 0.817
+  Three-field record on | 512,229 | 0.3 | 0.995 | 0.993 | 0.991 | 1.080 | 1.077 | 1.075
+  Meters constructor off | 12,596,644 | 12.4 | 0.824 | 0.762 | 0.702 | 0.948 | 0.867 | 0.790
+  Meters constructor on | 6,464,781 | 11.7 | 0.825 | 0.766 | 0.709 | 0.945 | 0.868 | 0.795
+  QOS ABI check repeat 2 off, same disk and ELF | 28,628,501 | 38.6 | 0.722 | 0.590 | 0.490 | 0.830 | 0.660 | 0.537
+  QOS ABI check repeat 2 on, same disk and ELF | 28,626,029 | 37.9 | 0.725 | 0.594 | 0.494 | 0.834 | 0.665 | 0.542
+  QOS ABI check repeat 3 off, same disk and ELF | 28,626,259 | 38.6 | 0.722 | 0.590 | 0.490 | 0.830 | 0.660 | 0.537
+  QOS ABI check repeat 3 on, same disk and ELF | 28,626,194 | 37.9 | 0.725 | 0.594 | 0.494 | 0.834 | 0.666 | 0.542
+rv32-optimizer.txt
+  workload | instructions | fills per 1,000 | single IPC at 8 | single IPC at 16 | single IPC at 25 | dual IPC at 8 | dual IPC at 16 | dual IPC at 25
+  QOS first 5M | 5,000,000 | 73.5 | 0.562 | 0.422 | 0.330 | 0.615 | 0.452 | 0.348
+  QOS process test | 3,126,171,153 | 2.3 | 0.777 | 0.766 | 0.754 | 0.831 | 0.819 | 0.806
+  QOS ABI check | 28,620,892 | 37.7 | 0.725 | 0.595 | 0.495 | 0.835 | 0.667 | 0.544
+  Classifier ×10 | 2,065,990,563 | 27.3 | 0.751 | 0.645 | 0.557 | 0.861 | 0.725 | 0.615
+  Collections | 10,849,154 | 6.9 | 0.901 | 0.858 | 0.814 | 0.958 | 0.909 | 0.860
+  Numeric | 100,180 | 32.2 | 0.544 | 0.477 | 0.419 | 0.597 | 0.518 | 0.450
+  One-field record | 452,737 | 0.3 | 0.994 | 0.992 | 0.989 | 1.065 | 1.062 | 1.059
+  Three-field record | 512,229 | 0.3 | 0.995 | 0.993 | 0.991 | 1.080 | 1.077 | 1.075
+  Meters constructor | 6,464,781 | 11.7 | 0.825 | 0.766 | 0.709 | 0.945 | 0.868 | 0.795
+  Conditional pair, local products disabled | 6,434,793 | 10.4 | 0.842 | 0.787 | 0.733 | 0.968 | 0.896 | 0.827
+  Conditional pair, local products enabled | 552,188 | 0.2 | 0.978 | 0.977 | 0.975 | 1.043 | 1.041 | 1.039
+rv32-qos-native.txt
+  workload | instructions | fills per 1,000 | single IPC at 8 | single IPC at 16 | single IPC at 25 | dual IPC at 8 | dual IPC at 16 | dual IPC at 25
+  base image | 3,126,386,839 | 1.5 | 0.781 | 0.774 | 0.766 | 0.836 | 0.828 | 0.819
+  base width | 28,691,494 | 38.1 | 0.724 | 0.593 | 0.493 | 0.832 | 0.664 | 0.541
+  base desktop | 2,700,745,955 | 5.2 | 0.951 | 0.915 | 0.878 | 1.074 | 1.028 | 0.981
+  opt image | 3,126,488,758 | 1.3 | 0.781 | 0.775 | 0.767 | 0.836 | 0.829 | 0.821
+  opt width | 28,832,615 | 38.0 | 0.724 | 0.593 | 0.493 | 0.832 | 0.664 | 0.541
+  opt desktop | 2,698,546,726 | 7.4 | 0.935 | 0.886 | 0.836 | 1.053 | 0.991 | 0.930
+  smallrun desktop | 2,698,300,669 | 13.9 | 0.892 | 0.811 | 0.737 | 0.999 | 0.899 | 0.808
+
+Spread over 256 placements of the code against fixed data (placement.cpp), same five
+traces as fetch-results.txt; single-issue IPC = n / (n/hot + cost*fills):
+
+workload | fills per 1,000: as linked, least, median, most | IPC at 25: as linked, best, median, worst | IPC at 16: as linked, best, median, worst
+numeric | 33.7, 28.8, 34.7, 49.9 | 0.418, 0.440, 0.414, 0.357 | 0.478, 0.497, 0.475, 0.425
+collections | 5.8, 4.6, 7.0, 23.0 | 0.837, 0.859, 0.817, 0.616 | 0.876, 0.891, 0.861, 0.706
+classifier | 30.3, 27.5, 34.1, 65.3 | 0.535, 0.556, 0.509, 0.365 | 0.627, 0.645, 0.604, 0.464
+width | 33.3, 32.3, 33.5, 38.6 | 0.527, 0.535, 0.526, 0.493 | 0.627, 0.633, 0.625, 0.595
+image | 7.8, 7.4, 7.7, 16.3 | 0.753, 0.758, 0.753, 0.648 | 0.795, 0.798, 0.795, 0.717

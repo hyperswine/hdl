@@ -33,7 +33,7 @@ module mpu_tb;
     // The bench's own tallies of what the core's counters count
     // (components/improved-rv32imac/perf.fpr), kept from signals outside
     // the counter module.
-    integer fetching=0,fetch_fills=0,data_fills=0,fills=0,accesses=0,branches=0,jumps=0,indirect=0;
+    integer fetching=0,fetch_fills=0,data_fills=0,fills=0,accesses=0,branches=0,jumps=0,indirect=0,waiting=0;
     reg filling=0;
     always @(posedge clk) if(!dut.cpu_rst) begin
         if(dut.bus_fetch) fetching<=fetching+1;
@@ -43,6 +43,7 @@ module mpu_tb;
             7'h67: indirect<=indirect+1;
             default: ;
         endcase
+        if(dut.fill_req) waiting<=waiting+1;
         filling<=dut.fill_req;
         if(dut.fill_req && !filling) begin
             fills<=fills+1;
@@ -52,6 +53,8 @@ module mpu_tb;
         end
     end
 `endif
+`include "trace.vh"
+    reg was_valid=0;
     initial begin
         force dut.pix=clk;
         force dut.video_reset=rst;
@@ -71,13 +74,16 @@ module mpu_tb;
             if(cmd==4) begin word<=dout; stores<=stores+1; end
             else stage<=ma[2:0]==0 ? word : 0;
         end
+        was_valid<=dut.bus_valid;
         if(dut.cpu.trap_enter) begin
             $display("trap irq=%b cause=%d pc=%h value=%h",dut.cpu.trap_interrupt,
                 dut.trap_cause,dut.pc,dut.cpu.trap_value);
             traps<=traps+1;
         end
         if(dut.instruction==32'h10500073 && dut.cpu.exec && !dut.cpu.irq_wake) begin
-            if(dut.bus_valid || dut.ext_retire) $fatal(1,"WFI issued a transaction");
+            // Asleep, the processor starts nothing. A core that fetches
+            // ahead may still be waiting for a fetch it began before.
+            if((dut.bus_valid && (!was_valid || !dut.bus_fetch)) || dut.ext_retire) $fatal(1,"WFI issued a transaction");
             sleeping<=sleeping+1;
         end
         if(dut.select_irqctrl && dut.io_addr==32'h0c200004 && !dut.io_write) claims<=claims+1;
@@ -88,16 +94,28 @@ module mpu_tb;
 `ifdef PERF
             // This is the clock of the exit store: the counters hold what
             // happened before it, the tallies one clock less of this access.
-            if(dut.cpu.hpm3!==fetching || dut.cpu.hpm6!==fetch_fills || dut.cpu.hpm7!==data_fills ||
+            // In the core that fetches ahead, counter 3 is clocks with
+            // nothing to run and counter 9 the times its fetch unit was
+            // emptied: at least once a trap.
+`ifdef PIPE
+            if(dut.cpu.hpm3==0 || dut.cpu.hpm3>=fetching+sleeping+3000 || dut.cpu.hpm9<traps ||
+               dut.cpu.hpm6!==fetch_fills || dut.cpu.hpm7!==data_fills ||
+`else
+            if(dut.cpu.hpm3!==fetching || dut.cpu.hpm9==0 || dut.cpu.hpm6!==fetch_fills || dut.cpu.hpm7!==data_fills ||
+`endif
                dut.cpu.hpm6+dut.cpu.hpm7!==fills || fills==0 || dut.cpu.hpm10!==sleeping ||
-               dut.cpu.hpm9==0 || dut.cpu.hpm8<stores || dut.cpu.hpm4<2*dut.cpu.hpm8 || dut.cpu.hpm5<3 ||
+               dut.cpu.hpm8<stores || dut.cpu.hpm4<2*dut.cpu.hpm8 || dut.cpu.hpm5<3 ||
                dut.cpu.hpm11!==branches || dut.cpu.hpm13!==jumps || dut.cpu.hpm14!==indirect ||
-               dut.cpu.hpm12>dut.cpu.hpm11 || dut.cpu.hpm12==0)
+               dut.cpu.hpm12>dut.cpu.hpm11 || dut.cpu.hpm12==0 ||
+               dut.cpu.hpm15+dut.cpu.hpm16!==waiting || waiting==0 ||
+               dut.cpu.hpm18==0 || dut.cpu.hpm18>dut.cpu.hpm8 || dut.cpu.hpm17<dut.cpu.hpm18 || dut.cpu.hpm17>dut.cpu.hpm4)
                 $fatal(1,"counters: fetch %0d/%0d fills %0d+%0d/%0d sleep %0d/%0d split %0d access %0d data %0d long %0d",
                     dut.cpu.hpm3,fetching,dut.cpu.hpm6,dut.cpu.hpm7,fills,dut.cpu.hpm10,sleeping,
                     dut.cpu.hpm9,dut.cpu.hpm8,dut.cpu.hpm4,dut.cpu.hpm5);
             $display("PASS kinds: %0d branches (%0d taken), %0d direct and %0d indirect jumps",
                 dut.cpu.hpm11,dut.cpu.hpm12,dut.cpu.hpm13,dut.cpu.hpm14);
+            $display("PASS waits: %0d+%0d clocks for SDRAM to accept a fill; %0d writing accesses in %0d clocks",
+                dut.cpu.hpm15,dut.cpu.hpm16,dut.cpu.hpm18,dut.cpu.hpm17);
             $display("PASS counters: fetch %0d clocks, %0d+%0d fills, %0d accesses in %0d clocks, %0d long, %0d asleep",
                 dut.cpu.hpm3,dut.cpu.hpm6,dut.cpu.hpm7,dut.cpu.hpm8,dut.cpu.hpm4,dut.cpu.hpm5,dut.cpu.hpm10);
 `endif

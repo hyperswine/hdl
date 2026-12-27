@@ -1,0 +1,93 @@
+{
+  "Direct": {
+    "fmax": {
+      "clk": {
+        "achieved": 93.9584732055664,
+        "constraint": 72
+      },
+      "soc.phy.lanes[0].encode.pix": {
+        "achieved": 144.8855438232422,
+        "constraint": 72
+      }
+    },
+    "utilization": {
+      "LUT4": {
+        "available": 20736,
+        "used": 10856
+      },
+      "DFF": {
+        "available": 15552,
+        "used": 4976
+      },
+      "BSRAM": {
+        "available": 46,
+        "used": 42
+      },
+      "MULT18X18": {
+        "available": 48,
+        "used": 13
+      }
+    },
+    "simulation": [
+      "PASS cache: 60000 requests, 15713 one-clock, 7403 two-clock, 3784 device launches, 106 restarts",
+      "other requests took 10 clocks each"
+    ],
+    "warnings": [
+      "Warning: Failed to route net 'soc.phy.lanes[0].encode.pix' from X28Y0/CLKDIV_HCLK1_SECT0_CLKOUT to X23Y51/B0 using dedicated routing."
+    ]
+  },
+  "Two-way": {
+    "fmax": {
+      "clk": {
+        "achieved": 110.46061706542969,
+        "constraint": 72
+      },
+      "soc.phy.lanes[0].encode.pix": {
+        "achieved": 154.36862182617188,
+        "constraint": 72
+      }
+    },
+    "utilization": {
+      "LUT4": {
+        "available": 20736,
+        "used": 11432
+      },
+      "DFF": {
+        "available": 15552,
+        "used": 4999
+      },
+      "BSRAM": {
+        "available": 46,
+        "used": 46
+      },
+      "MULT18X18": {
+        "available": 48,
+        "used": 13
+      }
+    },
+    "simulation": [
+      "PASS cache: 60000 requests, 20065 one-clock, 10445 two-clock, 3744 device launches, 98 restarts",
+      "other requests took 9 clocks each"
+    ],
+    "warnings": [
+      "Warning: Failed to route net 'soc.phy.lanes[0].encode.pix' from X0Y27/CLKDIV_HCLK1_SECT0_CLKOUT to X25Y53/B1 using dedicated routing."
+    ]
+  },
+  "directed": [
+    "PASS two-way A B A C A B, four fills",
+    "PASS cache: 60000 requests, 19731 one-clock, 10649 two-clock, 3800 device launches, 94 restarts",
+    "other requests took 9 clocks each"
+  ],
+  "renderer": [
+    "pad=0 predicted_fills=13550192",
+    "n=43034542 br=3691770 misses=4895 indirect=0 mem=11673939 io=1 absent=0 other_redirect=0 unknown=0 fills=13550192 div=0",
+    "pairs=0 waits=614630 ceiling=1.0000 hot=0.9857 cache4=0.4398 cache8=0.2830 cache16=0.1652 shared=0.2628 cycles8=152060498",
+    "pairs=3691970 waits=614630 ceiling=1.0938 hot=1.0768 cache4=0.4570 cache8=0.2901 cache16=0.1676 shared=0.2689 cycles8=148368528",
+    "pairs=4306372 waits=614630 ceiling=1.1112 hot=1.0936 cache4=0.4600 cache8=0.2913 cache16=0.1680 shared=0.2699 cycles8=147754126",
+    "pad=320 predicted_fills=33397",
+    "n=43034542 br=3691770 misses=4895 indirect=0 mem=11673939 io=1 absent=0 other_redirect=0 unknown=0 fills=33397 div=0",
+    "pairs=0 waits=614630 ceiling=1.0000 hot=0.9857 cache4=0.9827 cache8=0.9797 cache16=0.9738 shared=0.7740 cycles8=43926138",
+    "pairs=3691970 waits=614630 ceiling=1.0938 hot=1.0768 cache4=1.0732 cache8=1.0696 cache16=1.0625 shared=0.8291 cycles8=40234168",
+    "pairs=4306372 waits=614630 ceiling=1.1112 hot=1.0936 cache4=1.0899 cache8=1.0862 cache16=1.0789 shared=0.8390 cycles8=39619766"
+  ]
+}

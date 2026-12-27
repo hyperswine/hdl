@@ -1,0 +1,50 @@
+# Intent: where a JAL or a conditional branch goes, read straight from the
+# word at the head of the fetch queue, compressed or not, without waiting
+# for the expander. The fetch unit (control.fpr) adds the offset to the
+# instruction's address as the instruction leaves the queue, so the guess a
+# clock later needs no adder.
+#
+# The guess is trusted: an instruction guessed to jump whose jump is taken
+# is not checked against the guessed address. So this must give the offset
+# the expander and the execute unit give, for every word.
+# tests/spectre-mpu/target_tb.v checks all 65,536 halfwords against the
+# expander, and random four-byte words against the two formats.
+H = use "../../hdl".
+S = use "../rv32imac/signals".
+C = use "../rv32imac/compressed".
+is = S.is.
+both = S.both.
+either = S.either.
+mux = H.mux.
+c = H.constBits.
+
+# (JAL, branch, offset) of a word whose lower half is the first halfword.
+decode w =
+  long = is (H.trunc 2 w) 3;
+  quadrant = both (inv (H.bit 1 w)) (H.bit 0 w);
+  kind = H.slice 15 13 w;
+  # C.J and, on RV32, C.JAL: offset[11|4|9:8|10|6|7|3:1|5] in bits 12 to 2.
+  shortJal = both quadrant (either (is kind 5) (is kind 1));
+  # C.BEQZ and C.BNEZ: offset[8|4:3] in bits 12 to 10, [7:6|2:1|5] in 6 to 2.
+  shortBranch = both quadrant (either (is kind 6) (is kind 7));
+  jal = mux long (is (H.trunc 7 w) 111) shortJal;
+  branch = mux long (is (H.trunc 7 w) 99) shortBranch;
+  longJal = H.sext 32 (H.concat (H.concat (H.bit 31 w) (H.slice 19 12 w))
+    (H.concat (H.concat (H.bit 20 w) (H.slice 30 21 w)) (c 1 0)));
+  longBranch = H.sext 32 (H.concat (H.concat (H.bit 31 w) (H.bit 7 w))
+    (H.concat (H.concat (H.slice 30 25 w) (H.slice 11 8 w)) (c 1 0)));
+  jump = H.sext 32 (H.concat (H.concat (H.concat (H.bit 12 w) (H.bit 8 w)) (H.concat (H.slice 10 9 w) (H.bit 6 w)))
+    (H.concat (H.concat (H.concat (H.bit 7 w) (H.bit 2 w)) (H.concat (H.bit 11 w) (H.slice 5 3 w))) (c 1 0)));
+  hop = H.sext 32 (H.concat (H.concat (H.bit 12 w) (H.slice 6 5 w))
+    (H.concat (H.concat (H.bit 2 w) (H.slice 11 10 w)) (H.concat (H.slice 4 3 w) (c 1 0))));
+  (jal,branch,mux long (mux (is (H.trunc 7 w) 111) longJal longBranch) (mux shortJal jump hop)).
+inv = S.inv.
+
+# For the bench: the decoder beside the expander.
+circuit =
+  w = H.input32 "word";
+  case decode w of (jal,branch,offset) ->
+    H.elaborate [("jal",jal),("branch",branch),("offset",offset),("expanded",C.expand (H.trunc 16 w))].
+
+Board = use "../tangnano20k/platform".
+main = print (Board.emit "rv_target" circuit).

@@ -30,7 +30,11 @@ systemCode = 115.
 
 circuit = circuitFor False.
 circuitFor = configured False.
-configured machine scene =
+configured machine scene = configuredWith machine scene False.
+# `pipe`: also say whether the address after this instruction is not the one
+# that follows it in memory, for a processor that fetches ahead
+# (components/pipelined-rv32imac).
+configuredWith machine scene pipe =
   compact = scene and not machine;
   i = H.input32 "instruction";
   pc = H.input32 "pc";
@@ -107,8 +111,9 @@ configured machine scene =
   modified = S.decode amo [(0,H.add old rt),(4,H.bitXor old rt),(8,H.bitOr old rt),(12,H.bitAnd old rt),
     (16,minimum (S.signedLess old rt)),(20,maximum (S.signedLess old rt)),
     (24,minimum (H.ult old rt)),(28,maximum (H.ult old rt))] rt;
-  H.elaborate [("valid",valid),("next_pc",target),("result",result),("addr",address),
+  H.elaborate ([("valid",valid),("next_pc",target),("result",result),("addr",address),
     ("load_op",memLoad),("store_op",memStore),("lr",lr),("sc",sc),("atomic_op",atomic),
     ("divide_op",both mext (b 2 f)),("write_rd",S.anyOf op [loadCode,immCode,auipcCode,atomicCode,regCode,luiCode,jalrCode,jalCode,systemCode]),
     ("misaligned",misaligned),("mask",mask),("store_data",H.shl rt byteShift),
-    ("load_data",loadResult),("amo_data",modified)].
+    ("load_data",loadResult),("amo_data",modified)]
+    + (if pipe then [("redirect",either (S.anyOf op [jalCode,jalrCode,systemCode,fenceCode]) (both (is op branchCode) branch))] else Nil)).

@@ -269,6 +269,375 @@ ROWS=40000000000 sh tools/spectre-mpu/issue/run.sh windows.elf -m 8M -icount shi
   -drive file=windows.img,if=none,format=raw,snapshot=on,id=hd0 -device virtio-blk-device,drive=hd0
 ```
 
+## What a cache fill costs, and the tables at that cost (2026-12-27)
+
+The replay tables above charge eight clocks a fill. Four more counters on
+the current core ([board README](../boards/tangnano20k/spectre-mpu/README.md))
+measured the parts on the board, one run of the four desktop scripts on the
+sixteen-counter build at 72 MHz
+([QOS page](https://github.com/hyperswine/qos/blob/main/docs/2026-12-26-SPECTRE-MPU-WHERE-CLOCKS-GO.md)).
+For Main, per 1,000 instructions (7,100 clocks):
+
+| Main, clocks per 1,000 instructions | Clocks | Share of all clocks |
+| --- | ---: | ---: |
+| Fetches waiting beyond one clock each (30.0 fills) | 771 | 10.9% |
+| of which a fetch fill waiting for SDRAM to accept it (7.5 clocks each) | 225 | 3.2% |
+| Data reads waiting beyond two clocks each (18.6 fills) | 317 | 4.5% |
+| of which a data fill waiting for SDRAM to accept it (9.0 clocks each) | 167 | 2.4% |
+| Data writes waiting beyond two clocks each (97 writes, 5.90 clocks each) | 380 | 5.4% |
+
+What the 25.7 clocks a fetch fill is made of:
+
+* **7.5 clocks before SDRAM accepts the fill.** An idle SDRAM accepts in one
+  clock (the simulation counts exactly one). The rest is SDRAM busy with a
+  scanout row, a graphics engine, a store on its way out or a refresh. The
+  counters do not say which.
+* **About 8 clocks from acceptance to the wanted word.** Not counted
+  directly: a missing data read costs Main 17 clocks beyond a hit, 9.0 of
+  them waiting, and a load ends when its word arrives.
+* **The rest, about 10 clocks, is fetches that wait for a burst to end.**
+  The cache answers no lookup from the miss until the eight-word burst and
+  its two closing clocks are over. After a fetch fill the next fetch comes
+  about four clocks later and waits about five. After a data fill the next
+  fetch comes at once and waits for nearly the whole tail, and those clocks
+  are counted as fetch clocks. This split is read from the RTL and the two
+  figures above, not counted.
+
+So for a pipeline, which asks for the next word at once, a fill costs about
+**25 clocks as the cache is built** (wait, first word, blocked tail) and
+about **16** if the cache answered words as they arrive. The cheapest gain
+on the current core is that change: about 0.3 clocks an instruction in Main
+(4%), with no pipeline. Writes are the next: a write takes 5.90 clocks
+against a two-clock minimum because it waits for the one-entry store buffer.
+
+[requote.py](../tools/spectre-mpu/issue/requote.py) restates every result
+file at another fill cost from the fill counts they keep
+([all rows](../tools/spectre-mpu/issue/requote-results.txt)). Single issue:
+
+| Workload | Fills per 1,000 | IPC at 8 | IPC at 16 | IPC at 25 |
+| --- | ---: | ---: | ---: | ---: |
+| QOS first 5M | 85.3 | 0.532 | 0.390 | 0.300 |
+| QOS process test | 1.8 | 0.784 | 0.775 | 0.766 |
+| QOS ABI check | 38.7 | 0.721 | 0.590 | 0.489 |
+| FP-RISC classifier | 30.7 | 0.738 | 0.625 | 0.533 |
+| FP-RISC collections | 5.8 | 0.913 | 0.876 | 0.837 |
+| FP-RISC numeric | 33.7 | 0.549 | 0.478 | 0.418 |
+| QOS desktop, base | 5.2 | 0.951 | 0.915 | 0.878 |
+| QOS desktop, optimizer on | 7.4 | 0.935 | 0.886 | 0.836 |
+| QOS desktop, small-run | 13.9 | 0.892 | 0.811 | 0.737 |
+
+Dual issue keeps less of its lead as fills cost more: on the classifier it
+is 14% ahead at 8 clocks and 10% at 25; on the desktop 13% and 12%. The
+ordering of the three desktop builds is unchanged and their gaps widen
+(the small-run build is 6% behind base at 8 clocks, 16% at 25).
+
+**Spread over placements.** The fill count of one link is one sample. For
+256 rotations of the code against fixed data
+([placement.cpp](../tools/spectre-mpu/issue/placement.cpp)), single issue
+at 25 clocks a fill:
+
+| Trace | Fills per 1,000: as linked, least, median, most | IPC: as linked, best, median, worst |
+| --- | --- | --- |
+| numeric | 33.7, 28.8, 34.7, 49.9 | 0.418, 0.440, 0.414, 0.357 |
+| collections | 5.8, 4.6, 7.0, 23.0 | 0.837, 0.859, 0.817, 0.616 |
+| classifier, first 200M | 30.3, 27.5, 34.1, 65.3 | 0.535, 0.556, 0.509, 0.365 |
+| QOS width test | 33.3, 32.3, 33.5, 38.6 | 0.527, 0.535, 0.526, 0.493 |
+| QOS image test, first 200M | 7.8, 7.4, 7.7, 16.3 | 0.753, 0.758, 0.753, 0.648 |
+
+Best to median is 1% to 9%; the worst placement is 6% to 28% below the median. A
+difference between two builds smaller than that is not evidence. The three
+QOS desktop traces were not rebuilt for this sweep: their ELFs from the
+earlier session are gone, and the desktop rows above are requoted from
+their one link each.
+
+### The cache change, built and measured (2026-12-27)
+
+`cache.fpr` now answers a read of the arriving line as soon as its word has
+been written (a bit per word of the line, `got`; the answer comes one clock
+after the word, from the cache RAM as for any hit). A read of another set
+is answered during a burst as well. Stores, a second miss and other lines
+of the arriving set wait for the burst end as before.
+
+Simulation: the suite passes plain, two-way, with counters, at CAS 3 and at
+72 MHz. In the cache bench's 60,000 random requests the one-clock answers
+went from 15,687 to 21,293, and 7,182 reads were answered while a line was
+arriving. The probe's retirement trace is unchanged.
+
+Board, 72 MHz, 16 counters, the four desktop scripts, runs in the order
+new, old, old, new (plus one earlier old run), every run 21 reports with no
+missed frame:
+
+| | Old cache (3 runs) | Streaming (2 runs) | Change |
+|---|---:|---:|---:|
+| Main, ms | 2,815 to 2,817 | 2,727 | -3.2% |
+| Main, clocks an instruction | 7.10 | 6.85 | |
+| Main, clocks a fetch miss | 25.7 | 17.8 | |
+| Files, ms | 187.5 to 187.6 | 182.3 to 182.4 | -2.8% |
+| Clock, ms | 49.3 to 49.5 | 47.3 to 47.4 | -4.1% |
+| Graphics service, clocks an instruction | 6.54 to 6.57 | 6.45 to 6.46 | |
+| Graphics service, clocks a fetch miss | 26.7 to 27.3 | 14.8 to 15.0 | |
+| Everything, clocks an instruction | 5.98 | 5.94 | |
+
+The fetch miss fell by 8 to 12 clocks, as the split above said it would;
+the whole of Main gained 3.2% where 4% was estimated. The cycle model's 9%
+was for traces that miss far more often than the desktop does.
+
+Route with counters (`perf16s`): nextpnr 94.35 MHz; Gowin slow corner 64.30,
+72.07, 72.07, 72.00 and 72.08 MHz over its five placements, so one placement
+misses 72 where the old cache had none below 72.11. Board diagnostic on
+that bitstream: 39 PASS in three runs. The default build without counters
+has not been routed again with this cache, so `cut5-72` (the old cache) is
+still the qualified bitstream.
+
+## Milestone 1 started (2026-12-27)
+
+**Retirement trace and comparator.** `mpu_tb` writes, with `+trace=FILE`,
+each retired instruction (PC, length, instruction, register written and
+its value), each data read, write and fault, and each trap, in order and
+without times. [trace_compare.py](../tools/spectre-mpu/trace_compare.py)
+compares two traces after hiding what depends on speed: counter reads,
+reads of `mtime`, and values computed from them (the probe sets its timer
+to `mtime` plus a constant). The plain probe's trace is kept as
+`tests/spectre-mpu/probe.trace` (308 retired, 22 reads, 26 writes, 2
+faults, 10 traps, 4 hidden values) and the simulation suite compares
+against it. The direct cache, the two-way cache and CAS latency 3 all
+reproduce it; a changed register value, a removed store and a malformed
+line are each reported.
+
+Not done for milestone 1: the probe's three interrupts are taken out of
+WFI, so their place does not depend on speed. A ROM that takes an
+interrupt while running needs the bench to raise it at the retirement
+index the reference gives (`trace_compare.py --interrupts` lists them);
+that driver is not written. No second bare-metal binary has a reference
+trace yet.
+
+**Fetch path model.** [fetch.cpp](../tools/spectre-mpu/issue/fetch.cpp)
+follows the cache's own timing clock by clock on the replay traces, with
+the board's waits, for a front end that wants one instruction a clock and
+has no predictor (a taken branch or jump costs two clocks). Clocks an
+instruction ([all rows](../tools/spectre-mpu/issue/fetch-results.txt)):
+
+| Trace | As built | Words answered as they arrive | and four stores buffered | and two-way | and SDRAM never busy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| numeric | 2.355 | 2.136 | 1.949 | 1.779 | 1.621 |
+| collections | 1.413 | 1.371 | 1.317 | 1.276 | 1.249 |
+| classifier, first 200M | 2.370 | 2.165 | 1.916 | 1.711 | 1.582 |
+| QOS width test | 2.266 | 2.041 | 1.989 | 1.886 | 1.679 |
+| QOS image test, first 200M | 1.420 | 1.367 | 1.353 | 1.328 | 1.280 |
+
+On the three miss-heavy traces memory delivers one instruction every 2.3
+clocks as built, and about one of those clocks is waiting for memory.
+Answering words as they arrive is worth about 9% there, a four-entry
+store buffer up to 12% more (classifier), the two-way cache 5% to 11%
+more. The last column is the bound if scanout and
+the graphics engines never held a fill.
+
+The model is not checked against the RTL cycle for cycle. Its three
+timing constants come from the board (the two waits) and from one derived
+figure (eight clocks to the first word); a store's six clocks to drain are
+read from the RTL. It leaves out wrong-path fetches, interrupts, load-use
+and multiply or divide waits, and treats the waits as an average, where on
+the board they come in bursts behind a scanout row.
+
+## Milestones 2 and 3 built and measured (2026-12-27)
+
+`components/pipelined-rv32imac` is the sequential pipeline, in three steps
+that are three build options of the board (`SPECTRE_CPU`): `pipe` reads
+ahead into a queue of four halfwords (three clocks an instruction), `pipe2`
+adds a decode slot whose instruction reads its operands while the one
+before retires (two clocks), and `pipe3` adds the guess. Its README says
+what each does and which bus rules the fetch unit keeps. It is not the
+single-issue pipeline with separate D, X and W stages drawn above: execute
+and retire are still two clocks of one instruction, so there is no load-use
+stall to get wrong and one forwarding path (the value on its way into the
+register file).
+
+### Agreement (milestone 2's gate)
+
+* `tests/spectre-mpu/trace_tb.v` runs any program on the whole system with
+  a full SDRAM model and writes the retirement trace of milestone 1. It
+  raises an interrupt after chosen numbers of retired instructions, so each
+  processor takes it after the same instruction. Unwritten SDRAM holds
+  noise, as on a board.
+* `tests/spectre-mpu/torture.py` writes random programs that do what the
+  gate lists (the component's README has the list), and one directed
+  program for the predictor: a long taken loop, a short loop entered thirty
+  times, alternating outcomes, two branches 128 bytes apart that share a
+  counter, compressed branches and jumps, calls and returns, a loop with
+  loads, stores, a divide and an atomic before its branch, a learned branch
+  replaced by another instruction, and a guessed jump to memory nobody
+  wrote.
+* `sh tests/spectre-mpu/pipe-compare.sh` compares the multicycle core with
+  each step. Ten random programs (10,288 to 17,543 instructions, 103 to 126
+  interrupts, 18 to 37 faults and 238 to 423 traps each) and the directed
+  program: every trace equal, for all three steps.
+* Three deliberate faults in the fetch unit were each reported by the
+  comparison: no refill after a store into fetched code, keeping the answer
+  of a fetch from before a redirect, and taking a wrong-path fetch fault at
+  once.
+* The board's whole simulation suite passes on each step, plain and with
+  counters, and on `pipe3` with the two-way cache and at CAS 3: boot ROM and
+  UART upload, the arbiter and cache bench, the display and the eight GPU
+  views. The probe's trace equals the multicycle reference each time.
+
+Not asserted by a bench of its own: "one side effect per accepted
+operation". The traces show each device access once, and the bus rules are
+kept by construction.
+
+### Speed on the board (milestone 3's A/B)
+
+Same binaries, clock (72 MHz), cache (streaming, direct-mapped) and card
+slot; the four `retained-test` scripts; sixteen counters. The baseline is
+the multicycle core with the same cache.
+
+| | Multicycle | `pipe` | `pipe2` | `pipe3` |
+|---|---:|---:|---:|---:|
+| Files: ms for 1.92 million instructions | 182.3 | 140.7 | 123.5 | 121.1 |
+| Files: throughput against multicycle | 1.00 | 1.30 | 1.48 | 1.51 |
+| Main: clocks an instruction | 6.85 | 5.21 | 4.58 | 4.43 |
+| Main: throughput against multicycle | 1.00 | 1.31 | 1.50 | 1.55 |
+| Everything: clocks an instruction | 5.94 | 4.47 | 4.22 | 3.86 |
+| Instructions a clock (Everything) | 0.168 | 0.224 | 0.237 | 0.259 |
+| Main: redirects per 1,000 instructions | 176 | 176 | 177 | 177 |
+| Main: fetch unit emptied per 1,000 | | 182 | 182 | 102 |
+| Everything: redirects per 1,000 | 196 | 211 | 207 | 216 |
+| Everything: fetch unit emptied per 1,000 | | 212 | 208 | 25 |
+| Main: clocks with nothing to run, an instruction | | 0.72 | 1.13 | 1.00 |
+| Main: data clocks an instruction | 1.19 | 1.47 | 1.43 | 1.41 |
+
+Against the gate:
+
+* **1.5 times baseline throughput on CPU-bound jobs:** met by `pipe3` on
+  Files (1.51) and Main (1.55); `pipe2` is at 1.48 and 1.50. Against the
+  qualified build with the old cache (Main 7.10) `pipe3` is 1.60.
+* **At least 5% fewer cycles with prediction on the branch-heavy
+  workload:** Everything is the branch-heavy one (207 redirects per 1,000,
+  88% of branches taken, mostly kernel loops): 4.22 to 3.86 clocks an
+  instruction, 8.5% fewer. The applications gain 2% (Files) to 3.3% (Main):
+  their branches are taken 42 to 45% of the time and 56 to 70 instructions
+  per 1,000 are returns and indirect calls, which are not guessed.
+* **Drop the predictor if application time regresses:** it does not.
+* In simulation the directed program takes 33,854, 29,001, 27,550 and
+  26,258 clocks on the four processors (10,800 of each are SDRAM start-up).
+* Not run: a classifier and a graphics job as separate workloads.
+
+Where it differs from the "Two-bit prediction" section: the counter is read
+when the instruction enters the decode slot, not forwarded from an update in
+the same clock, so a guess can be one outcome behind. Direction misses are
+not counted on their own: the counter of fetch-unit refills holds them
+together with indirect jumps, traps and returns.
+
+What is left in `pipe3` on Main, of 4.43 clocks an instruction: 2.00 in
+execute and retire, 1.00 with nothing to run, 1.41 in data accesses. The
+fetch unit delivers one word every two clocks at best (request, then the
+idle clock the fabric needs), so a run of four-byte instructions keeps it
+exactly level and any miss or refill starves it. A data access costs a
+clock more than before because it waits for the fetch on the bus. Those two
+are the next things to measure, before a target cache or a return stack.
+
+### Board qualification so far (milestone 4)
+
+| | `pipe2` | `pipe3` |
+|---|---|---|
+| Routes at 72 MHz | seed 3 | seeds 3, 1 and 2 |
+| nextpnr estimate, MHz | 87.80 | 85.59, 86.38, 83.30 |
+| LUT4 / DFF after packing, with counters | 13,560 / 5,982 | 13,392 / 6,176 |
+| Board diagnostic, three runs a placement | 39 PASS | 39 PASS on each |
+| Desktop scripts (four) | 2 runs, clean | 1 run a placement, clean |
+| Gowin slow corner, five placements, MHz | 70.06, 70.58, 72.01, 72.02, 72.02 | 58.91, 65.15, 65.15, 66.35, 71.99 |
+
+Physical passes and timing closure, separately as the gate asks: every
+placement loaded passes on the board at room temperature except one, and
+neither core closes 72 MHz on all of Gowin's placements; `pipe3` closes on
+none. The one failure was the first `pipe3` bitstream, which failed the
+diagnostic's upload step. Its cause was not proven. The next netlist (the
+counter read one clock earlier) passes on three seeds and every simulation
+passes on both, so it is taken for a timing fault of that placement.
+
+Unconstrained paths: nextpnr does not time what starts at a block RAM. From
+the cache's tag RAM through the hit and the acknowledge into the fetch unit
+there are 15 to 19 LUT levels ending at 100 to 220 registers in these cores
+(14 to 16 levels and about 130 registers in the qualified one). Gowin does
+time them, and they are among its worst paths. Cutting that path (the cache
+could answer a fetch from a register) is what closure needs first.
+
+Not done: boot from the card's own ROM, the other five desktop scripts, a
+long HDMI soak. The old default is kept: nothing here changes which
+processor a plain build makes.
+
+### Capacity against the pipeline (milestone 5, size check only)
+
+The capacity experiment above was repeated with `pipe3` as the main
+processor and the multicycle core as the worker (same probe: the worker,
+4 KiB of private RAM, no mailbox, no boot, no second cache), seed 3,
+72 MHz, no counters.
+
+| Resource | Device | Qualified | `pipe3` | `pipe3` + worker |
+|---|---:|---:|---:|---:|
+| LUT4 | 20,736 | 10,983 | 13,013 | 18,044 |
+| ALU | 15,552 | 3,264 | 3,376 | 4,214 |
+| DFF | 15,552 | 5,168 | 5,648 | 6,905 |
+| nextpnr at 72 MHz | | 91.51 MHz | 106.81 MHz | no legal placement |
+
+**A second existing processor does not fit beside `pipe3`.** nextpnr stops
+with "Unable to find legal placement for all cells, design is probably at
+utilisation limit": LUT4 and ALU cells share the same sites, and 18,044 +
+4,214 is more than the device's 20,736, where the first experiment's
+16,600 + 4,114 just fitted. That is one seed, but the count does not depend
+on the seed. So by this page's own rule the remaining logic goes to the
+measured bottleneck, which is instruction delivery (previous section), and
+a worker would first need the pipeline to shrink: the decode slot step costs
+about 1,300 LUT4 (12,281 to 13,560 with counters), more than its registers
+and muxes explain, and that has not been looked into.
+
+The rest of milestone 5 (real boot, mailbox and data transfer, a job timed
+end to end) was not started.
+
+
+## The tag path cut and fetch starvation reduced (2026-12-27)
+
+Asked for after the section above: its two findings were that nextpnr does
+not time the path from the cache's tag RAM into the fetch unit, and that of
+Main's 4.43 clocks an instruction 1.00 was the fetch unit having nothing to
+deliver.
+
+Built: tags in distributed RAM, read a clock ahead into a register and
+compared between registers; in `pipe3`, no idle clock after an answer, a
+lookup of the next fetch while the present one is answered, a fetch behind
+a fetch, and a word past the queue into the slot. The board README
+("Tags out of block RAM, and sooner delivery in `pipe3`") has the table.
+
+* Everything: 3.87 to 3.25 clocks an instruction. Main: 4.43 to 4.16.
+  Files: 121.1 to 113.5 ms. Against the multicycle core Main is now 1.65
+  times as fast (was 1.55), everything 1.83 times.
+* Starvation: 0.97 to 0.25 clocks an instruction over everything, 1.00 to
+  0.75 in Main. What is left in Main is mostly cache fills (32.7 fetch
+  misses per 1,000 instructions), which no delivery rule removes.
+* Data accesses still wait 1.39 clocks an instruction in Main. That is now
+  the largest single item and was not attacked.
+* Three placements of each core pass the diagnostic three times and the
+  four desktop scripts. Before that, three intermediate designs failed on
+  the board on most placements, and the multicycle core with them; the
+  cause each time was logic beside a memory that nextpnr does not time.
+  The final design has a register on both sides of every memory.
+* The slow corner is not closed: `pipe3` with counters 61.18 to 67.01 MHz
+  over five Gowin placements, about where it was. Milestone 4's gate
+  (72 MHz at the slow corner) stays open, and the default stays
+  `multicycle`.
+* Size: `pipe3` with counters 14,460 LUT4 (was 13,392); the multicycle
+  core with the new cache 12,586 (was 11,995), the tags as distributed RAM
+  being most of that.
+
+Also new: `tests/spectre-mpu/target_tb.v` checks the guess's decoder
+against every halfword and two million words; `trace_tb.v` takes `+uart=1`
+and `+clock=1` so that the QOS kernel itself runs in simulation, where both
+cores retire the same 1.9 million instructions up to the SD card's
+initialisation (the bench has no card).
+
+Not done: the simulation of the kernel past the card, builds without
+counters on the board, the two-way cache on the board, boot from the
+card's ROM, 81 MHz.
+
 ## What to measure before choosing a second CPU
 
 Record `mcycle` and `minstret` deltas around the same useful work, check output digests and separate CPU time from display waits. At 72 MHz, 60 Hz gives 1.2 million clocks per frame and 30 Hz gives 2.4 million. A frame that spends most of its time waiting for SDRAM or the GPU is a poor candidate for another CPU sharing those resources. Compare the fraction of cycles spent preparing commands with the time the GPU is idle waiting for them.
@@ -287,7 +656,9 @@ A peer QOS hart is a separate milestone. Provide unique `mhartid`, a parked seco
 4. **Board qualification.** Route seeds 1–3 at 72 MHz, retain resource and worst-path reports, cross-check Gowin slow-corner results and flag unconstrained paths. Run three 39-line diagnostics per placement, SD boot, all nine desktop scripts and sustained HDMI scanout. Report physical passes and timing closure separately. Keep the old default on any corruption.
 5. **Capacity decision.** Re-run the worker probe against the winning pipeline, then include real boot, mailbox and data transfer logic. Require three routable placements, the same board checks and at least 20% lower end-to-end job time with identical results. If it misses, spend remaining logic on the measured bottleneck, such as instruction delivery or a dedicated transform unit.
 
-These thresholds are proposed engineering decisions. No pipeline or worker performance has been measured on the board.
+Status on 2026-12-27 (section "Milestones 2 and 3 built and measured"): milestones 1 to 3 are done except the workloads named there; milestone 4 has physical passes on three placements and no timing closure; milestone 5 has only the size check. No worker has been run.
+
+These thresholds are proposed engineering decisions. When this list was written no pipeline or worker performance had been measured on the board. Milestone 1 was started (section above): the trace, the comparator and a reference for the probe exist; the interrupt driver and a second binary do not.
 
 ## Reproducing the capacity probe
 

@@ -40,8 +40,8 @@ case "${1:-build}" in
         # SPECTRE_BUILD names the output folder, so trials can sit side by side.
         dir=${SPECTRE_BUILD:-qos}
         mkdir -p "$dir"; cd "$dir" ;;
-    build|sim) mhz=${SPECTRE_MHZ:-54} ;;
-    *) echo "Usage: $0 [build|app|sim|sd|qos|quiet]" >&2; exit 2 ;;
+    build|sim|torture) mhz=${SPECTRE_MHZ:-54} ;;
+    *) echo "Usage: $0 [build|app|sim|torture|sd|qos|quiet]" >&2; exit 2 ;;
 esac
 if [ "${1:-}" != sd ]; then sh "$here/firmware/build.sh" boot; fi
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$tools" python3 -c 'from verify import palette; print("\n".join(c.hex() for c in palette()))' >palette.hex
@@ -57,21 +57,44 @@ fi
 psda=${SPECTRE_PSDA:-1010}
 cas=${SPECTRE_CAS:-2}
 pins=${SPECTRE_PINS:-direct}
-"${FPR:-fpr}" run "$here/system.fpr" "$mhz" "$psda" "$cas" "$pins" >board.il
+case "${SPECTRE_CACHE:-direct}" in
+    direct) cache_arg=; cache_map= ;;
+    # Both tag banks in BSRAM would require 47 blocks on a 46-block part.
+    two) cache_arg=two; cache_map='setattr -set ram_style "distributed" system/c:other_tags;' ;;
+    *) echo "expected SPECTRE_CACHE=direct or two" >&2; exit 1 ;;
+esac
+"${FPR:-fpr}" run "$here/system.fpr" "$mhz" "$psda" "$cas" "$pins" $cache_arg >board.il
 # SPECTRE_PERF=1: the core with clock and miss counters, read as
 # mhpmcounter3..10 (components/improved-rv32imac/perf.fpr). For measuring,
 # not qualified on a board.
 perf=${SPECTRE_PERF:-0}
-if [ "$perf" = 1 ]; then
+# SPECTRE_CPU=pipe: the core that fetches ahead
+# (components/pipelined-rv32imac), three clocks an instruction.
+# SPECTRE_CPU=pipe2: the same with a decode slot, two clocks.
+# SPECTRE_CPU=pipe3: pipe2 with the branch predictor.
+cpu=${SPECTRE_CPU:-multicycle}
+case "$cpu" in
+    multicycle|pipe|pipe2|pipe3) ;;
+    *) echo "expected SPECTRE_CPU=multicycle, pipe, pipe2 or pipe3" >&2; exit 1 ;;
+esac
+if [ "$cpu" != multicycle ]; then
+    if [ "$perf" = 1 ]; then "${FPR:-fpr}" run "$here/core.fpr" "$cpu" perf >cpu.il
+    else "${FPR:-fpr}" run "$here/core.fpr" "$cpu" >cpu.il; fi
+elif [ "$perf" = 1 ]; then
     "${FPR:-fpr}" run "$here/core.fpr" perf >cpu.il
 else
     "${FPR:-fpr}" run "$here/core.fpr" >cpu.il
 fi
+# torture: random programs through this core, their traces left here for
+# tests/spectre-mpu/pipe-compare.sh.
+if [ "${1:-}" = torture ]; then
+    CAS=$cas PINS=$pins CPU=${SPECTRE_CPU:-multicycle} exec sh "$root/tests/spectre-mpu/torture.sh"
+fi
 if [ "${1:-}" = sim ]; then
     sh "$here/firmware/build.sh" scene
-    CAS=$cas MHZ=$mhz PINS=$pins PERF=$perf exec sh "$root/tests/spectre-mpu/sim.sh"
+    CAS=$cas MHZ=$mhz PINS=$pins PERF=$perf CPU=${SPECTRE_CPU:-multicycle} exec sh "$root/tests/spectre-mpu/sim.sh"
 fi
-yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv scene_mul.v output.v wide_scanout.v triangle_stream.v; synth_gowin -nodsp -top top -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count '"$dsp"' t:MULT18X18' >/dev/null
+yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv scene_mul.v output.v wide_scanout.v triangle_stream.v; '"$cache_map"' synth_gowin -nodsp -top top -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count '"$dsp"' t:MULT18X18' >/dev/null
 if grep -Eq "implicitly declared|used but has no driver" synth.log; then echo "Unconnected net in synth.log" >&2; exit 1; fi
 apy_py="${OSS_CAD_SUITE:-/Users/jasonqin/Documents/Libs/oss-cad-suite}/libexec/python3.11"
 if [ ! -x "$apy_py" ]; then apy_py=python3; fi

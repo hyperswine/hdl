@@ -100,7 +100,11 @@ SPI and PLIC. The timer, graphics engines and SDRAM controller keep running.
 
 [cache.fpr](cache.fpr) puts 8 KiB between the processor and SDRAM, shared by
 instructions and data, in 256 direct-mapped lines of eight words. A miss
-reads the line in one burst with the wanted word first. Stores go through to
+reads the line in one burst with the wanted word first, and a read of a word
+of that line is answered as soon as the word has arrived (since 27 December
+2026; before, every lookup waited for the end of the burst). A store, a
+second miss and a read of another line of the same set still wait for the
+end. Stores go through to
 SDRAM from a one-entry buffer that drains before any device access. The GPU
 pages and commands in the top 2 MiB are not cached, except 0x806b0000 through
 0x806fffff, where nothing is scanned or drawn. Do not let a GPU engine write
@@ -114,14 +118,14 @@ the scene payload, monitor and vertex data in the low SDRAM region.
 
 ### Clock, miss and branch counters (build option, 2026-12-26)
 
-`SPECTRE_PERF=1` builds the processor with twelve 32-bit counters that say
+`SPECTRE_PERF=1` builds the processor with sixteen 32-bit counters that say
 where its clocks go ([perf.fpr](../../../components/improved-rv32imac/perf.fpr)).
 They exist to settle, by measurement, how much of the 6.4 to 7.3 clocks an
 instruction of a QOS desktop is the state machine and how much is waiting for
 memory, before a pipeline is built
 ([proposal](../../../docs/2026-12-26-SPECTRE-MPU-PIPELINE-PROPOSAL.md)).
 Without the option the build is the qualified one, with one unused input pin
-(`perf_miss`) on the processor.
+(`perf_miss`, `perf_wait`) on the processor.
 
 | CSR | Also | Counts |
 | --- | --- | --- |
@@ -137,10 +141,17 @@ Without the option the build is the qualified one, with one unused input pin
 | `0xB0C` | `0xC0C` | conditional branches retired that were taken |
 | `0xB0D` | `0xC0D` | direct jumps retired (JAL and its compressed forms) |
 | `0xB0E` | `0xC0E` | indirect jumps retired (JALR: returns, calls through a register) |
+| `0xB0F` | `0xC0F` | clocks a fetch's line fill waited for SDRAM to accept it |
+| `0xB10` | `0xC10` | clocks a data read's line fill waited for SDRAM to accept it |
+| `0xB11` | `0xC11` | clocks in a data access that writes (part of `0xB04`) |
+| `0xB12` | `0xC12` | instructions retired that wrote memory (store, AMO, SC that succeeded) |
 
 The last four were added on 27 December: they are what a pipeline has to
 predict. A taken branch or a jump is a redirect for a front end that
-fetches straight on.
+fetches straight on. Counters `0xB0F` to `0xB12`, added later that day,
+split a fill into waiting for SDRAM (behind scanout, a graphics engine, a
+store on its way out or a refresh) and the burst itself, and split data
+accesses into reads and writes. An idle SDRAM accepts a fill in one clock.
 
 * They run from reset, wrap, and cannot be written (a write is accepted and
   changes nothing). Software takes differences; at 72 MHz a clock counter
@@ -163,14 +174,20 @@ SPECTRE_PERF=1 sh boards/tangnano20k/spectre-mpu/build.sh sim
 SPECTRE_PERF=1 SPECTRE_BUILD=perf-72 sh boards/tangnano20k/spectre-mpu/build.sh qos
 ```
 
-| QOS profile, 72 MHz, seed 3, yosys 0.72 | Qualified (`cut5-72`) | Eight counters | Twelve (`perf-72`) |
-| --- | ---: | ---: | ---: |
-| LUT4 after packing | 10,983 | 11,861 | 12,791 |
-| ALU | 3,264 | 3,544 | 3,680 |
-| Block RAM | 42 | 42 | 42 |
-| nextpnr estimate | 91.51 MHz | 104.78 MHz | 109.75 MHz |
-| Gowin slow corner, five placements, median | 71.63 MHz | 71.70 MHz | 72.05 MHz |
-| Gowin slow corner, worst and best | 65.94, 72.37 | 70.08, 72.35 | 63.77, 72.13 |
+| QOS profile, 72 MHz, seed 3, yosys 0.72 | Qualified (`cut5-72`) | Eight counters | Twelve (`perf-72`) | Sixteen (`perf16`) |
+| --- | ---: | ---: | ---: | ---: |
+| LUT4 after packing | 10,983 | 11,861 | 12,791 | 13,178 |
+| ALU | 3,264 | 3,544 | 3,680 | not read |
+| Block RAM | 42 | 42 | 42 | 42 |
+| nextpnr estimate | 91.51 MHz | 104.78 MHz | 109.75 MHz | 99.26 MHz |
+| Gowin slow corner, five placements, median | 71.63 MHz | 71.70 MHz | 72.05 MHz | 72.16 MHz |
+| Gowin slow corner, worst and best | 65.94, 72.37 | 70.08, 72.35 | 63.77, 72.13 | 72.11, 72.46 |
+
+The sixteen-counter build passed `diag.py` three times (39 PASS lines) and a
+four-script desktop run that reads all sixteen. A first version counted
+writing accesses from the state machine's next-state choice, the deepest
+logic in the core: Gowin's five placements then gave 55.5 to 69.8 MHz. The
+count now comes from registers at retirement.
 
 One of the five Gowin placements of the twelve-counter build misses 72 MHz
 by a wide margin (63.77); the qualified build has one such placement too
@@ -207,6 +224,125 @@ them taken, with 36 to 48 direct and 56 to 70 indirect jumps. That is 175
 to 183 redirects per 1,000 instructions for a front end that fetches
 straight on.
 
+### Processors that fetch ahead (build option, 2026-12-27)
+
+`SPECTRE_CPU` picks the processor. The default, `multicycle`, is the
+qualified one. `pipe`, `pipe2` and `pipe3` are the three steps of
+[pipelined-rv32imac](../../../components/pipelined-rv32imac/README.md): a
+fetch queue (three clocks an instruction), a decode slot (two clocks), and a
+guess for JAL and branches. They have the same ports, run the same programs
+and can be combined with `SPECTRE_PERF=1`, `SPECTRE_CACHE` and the clock
+knobs.
+
+```sh
+SPECTRE_CPU=pipe3 sh boards/tangnano20k/spectre-mpu/build.sh sim
+SPECTRE_CPU=pipe3 SPECTRE_PERF=1 SPECTRE_BUILD=pipe3 sh boards/tangnano20k/spectre-mpu/build.sh qos
+sh tests/spectre-mpu/pipe-compare.sh
+```
+
+`build.sh torture` runs random programs on the chosen processor and leaves
+their retirement traces in the build folder; `pipe-compare.sh` does that for
+all four and requires the traces to be equal.
+
+Board, 72 MHz, sixteen counters, the QOS desktop from card slot 4, the four
+`retained-test` scripts. Every run: 21 or 22 reports, no missed frame.
+
+| | `multicycle` | `pipe` | `pipe2` | `pipe3` |
+| --- | ---: | ---: | ---: | ---: |
+| Runs | 2 | 1 | 2 | 3 (seeds 3, 1, 2) |
+| Files, ms (1.92 million instructions) | 182.3 | 140.7 | 123.5 | 121.1 |
+| Files, clocks an instruction | 6.82 | 5.26 | 4.62 | 4.53 |
+| Main, clocks an instruction | 6.85 | 5.21 | 4.58 | 4.43 |
+| Clock, clocks an instruction | 7.09 | 5.55 | 4.90 | 4.81 |
+| Everything, clocks an instruction | 5.94 | 4.47 | 4.22 | 3.86 |
+| Main: clocks with nothing to run, an instruction | (fetch 1.64) | 0.72 | 1.13 | 1.00 |
+| Main: fetch unit emptied, per 1,000 instructions | | 182 | 182 | 102 |
+| Everything: fetch unit emptied, per 1,000 | | 212 | 208 | 25 |
+| Main: clocks a data access | 4.72 | 5.83 | 5.67 | 5.62 |
+| Board diagnostic, three runs a placement | 39 PASS | 39 PASS | 39 PASS | 39 PASS on each of 3 |
+| LUT4 after packing (seed 3) | 11,995 | 12,281 | 13,560 | 13,392 |
+| nextpnr estimate, MHz | 94.35 | 102.28 | 87.80 | 85.59, 86.38, 83.30 |
+| Gowin slow corner, five placements, MHz | 64.30 to 72.08, median 72.07 | 71.73 to 72.03, median 72.00 | 70.06 to 72.02, median 72.01 | 58.91 to 71.99, median 65.15 |
+
+Read with care:
+
+* None of these is qualified. `pipe2` and `pipe3` do not close 72 MHz at
+  Gowin's slow corner on every placement, and `pipe3` closes on none.
+  They pass on the board at room temperature.
+* The first `pipe3` bitstream (seed 3, before its counter was read a clock
+  early) failed the board diagnostic at the upload step. The cause was not
+  proven. The same logic passes every simulation, and the next netlist
+  passes on three seeds, so it is taken for a timing fault of that
+  placement. nextpnr does not time the path from the cache's tag RAM
+  through the hit and the acknowledge into the fetch unit: 15 to 19 LUT
+  levels ending at 100 to 220 registers in these cores, against 14 to 16
+  levels ending at about 130 in the qualified one
+  (`tools/spectre-mpu/hidden_paths.py`).
+* The `pipe` column was measured before one late change (the atomic flag
+  for the bus comes from a register); its clocks are not affected.
+* A data access costs about one clock more than in `multicycle`: it waits
+  for a fetch that is on the bus, and then for the idle clock between
+  requests.
+* Without counters `pipe3` takes 13,013 LUT4 (the qualified build 10,983)
+  and nextpnr estimates 106.81 MHz. A second multicycle core no longer fits
+  beside it: 18,044 LUT4 and 4,214 ALU, no legal placement.
+* Not run on these: boot from the card's own ROM (`build.sh sd`), the other
+  five desktop scripts, and a long HDMI soak. The diagnostic's scan-out
+  stage is the only display check.
+
+#### Tags out of block RAM, and sooner delivery in `pipe3` (2026-12-27)
+
+Two changes, measured together on three placements each.
+
+The cache's tags are distributed RAM, read without a clock in the clock of
+the lookup and kept in a register; the comparison is made in the clock of
+the answer between registers. The path that nextpnr did not time (tag RAM,
+comparison, acknowledge, fetch unit: 15 to 19 levels) is gone, and the
+longest logic behind any memory output is 11 or 12 levels (boot ROM and
+cache data into the processor). `hidden_paths.py` now counts distributed
+RAM as a memory too: nextpnr times nothing through a `RAM16SDP4` either.
+
+`pipe3` has the delivery rules of the component README ("Delivery"): no idle
+clock after an answer, the cache looks up the next fetch while the present
+one is answered (`bus_ahead`), a fetch may follow a fetch, and a word may go
+past the queue.
+
+| 72 MHz, sixteen counters, seeds 1, 2, 3 | `multicycle` | `pipe3` before | `pipe3` |
+| --- | ---: | ---: | ---: |
+| Everything, clocks an instruction | 5.94 | 3.87 | 3.22 to 3.25 |
+| Main, clocks an instruction | 6.85 | 4.43 | 4.16 |
+| Files, clocks an instruction | 6.82 | 4.53 | 4.25 |
+| Files, ms | 182.3 | 121.1 | 113.5 |
+| Clock, clocks an instruction | 7.09 | 4.80 | 4.53 to 4.56 |
+| Main: clocks with nothing to run, an instruction | 1.64 | 1.00 | 0.75 |
+| Everything: the same | 1.17 | 0.97 | 0.25 |
+| Main: clocks a data access | 4.72 | 5.62 | 5.55 |
+| Desktop scripts, each placement | 21 reports, none missed | | 21 or 22, none missed |
+| Board diagnostic, three runs a placement | 39 PASS on each | | 39 PASS on each |
+| LUT4 after packing | 12,586 (was 11,995) | 13,392 | 14,460 |
+| nextpnr estimate, MHz | 119 to 126 (was 94) | 83 to 86 | 95 to 99 |
+| Gowin slow corner, five placements, MHz | 69.17 to 72.09, median 72.06 | 58.91 to 71.99, median 65.15 | 61.18 to 67.01, median 65.02 |
+
+Read with care:
+
+* The multicycle core's speed is unchanged, as it should be; its numbers
+  are the check that the cache change alone costs nothing.
+* Data accesses were not made faster. In Main they still wait 1.39 clocks
+  an instruction; over half of what is left of "nothing to run" there is
+  cache lines being filled.
+* `pipe3` still misses 72 MHz at Gowin's slow corner on every placement,
+  now by ordinary register-to-register paths (10 to 12 levels from the
+  program counter and inside the control unit), not by a hidden one.
+* Three designs on the way passed every simulation and failed on the board
+  at 72 MHz on most placements, the multicycle core included, while nextpnr
+  estimated 80 to 100 MHz. Two failing placements booted with nothing
+  changed but the PLL at 54 MHz. Each had logic nextpnr does not time:
+  first the lookup address through the tag RAM and a comparison into a
+  one-bit register, then 9 to 11 levels in front of the address pins of the
+  tag RAM and the cache's data RAM. The rule that came out: a register on
+  both sides of every memory, and at most a multiplexer or two in between.
+  Run `hidden_paths.py` on a build before it goes to the board.
+
 ## Verification
 
 From the HDL root, run `fpr run tests/interfaces.fpr` and
@@ -223,6 +359,18 @@ restarts through the fabric, cache and controller while the display and GPU
 readers compete, and compares every answer and the final memory. The regular
 scene tests separately check the real loader, DMA arbitration, geometry,
 and both full framebuffers against the reference renderer.
+
+The bench also writes what the processor did, in order and without times
+(`vvp mpu_test +trace=FILE`): each retired instruction with its PC, length
+and register write, each data read, write and fault, and each trap. The
+plain probe's trace is kept as [probe.trace](../../../tests/spectre-mpu/probe.trace)
+and the suite compares every run against it with
+[trace_compare.py](../../../tools/spectre-mpu/trace_compare.py), which hides
+the values that depend on speed (counter reads, `mtime`, and what is
+computed from them). It is the reference a pipelined processor has to
+reproduce on the same ROM. The direct cache, the two-way cache and CAS
+latency 3 give the same trace; a changed value, a missing store and a
+malformed line are each reported.
 
 ### QOS desktop clock trial, 2026-12-24
 

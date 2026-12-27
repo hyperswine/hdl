@@ -17,10 +17,11 @@ payload = [Bus.direct "bus_write" 1,Bus.direct "bus_addr" 32,
            Bus.direct "bus_wdata" 32,Bus.direct "bus_mask" 4].
 request = [Bus.direct "bus_valid" 1] + payload.
 decode = [Bus.direct "bus_fetch" 1,Bus.direct "bus_atomic" 1,Bus.direct "pc" 32].
-lookahead = [Bus.direct "fetch_pc" 32].
+lookahead = [Bus.direct "fetch_pc" 32,Bus.direct "bus_ahead" 1].
 answer = [Bus.direct "ack" 1,Bus.direct "rdata" 32].
-# A line fill starts: for the processor's miss counters.
-measure = [Bus.direct "perf_miss" 1].
+# A line fill starts, and a fill waits for SDRAM to accept it: for the
+# processor's counters.
+measure = [Bus.direct "perf_miss" 1,Bus.direct "perf_wait" 1].
 fault = [Bus.direct "fault" 1].
 forward = [Bus.link "fabric_valid" 1 "fabric_valid" "bus_valid"].
 reply = [Bus.link "fabric_ack" 1 "ack" "fabric_ack",Bus.link "fabric_rdata" 32 "rdata" "fabric_rdata"].

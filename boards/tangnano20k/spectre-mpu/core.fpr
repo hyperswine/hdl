@@ -4,8 +4,16 @@ Board = use "../../../components/tangnano20k/platform".
 Program = use "std/program".
 # `fpr run core.fpr perf` adds the clock and miss counters
 # (components/improved-rv32imac/perf.fpr). Without it: the qualified core.
-perf = case Program.args Unit of
-    "perf" :: _ -> True
-  | Nil -> False
-  | _ -> error "expected no argument, or perf".
-main = print (Core.modulesMeasured True True perf Board.emit).
+# `fpr run core.fpr pipe` emits the core that fetches ahead
+# (components/pipelined-rv32imac) in its place.
+Pipe = use "../../../components/pipelined-rv32imac/core".
+main = case Program.args Unit of
+    "perf" :: _ -> print (Core.modulesMeasured True True True Board.emit)
+  | ["pipe"] -> print (Pipe.modules Board.emit)
+  | ["pipe","perf"] -> print (Pipe.modulesMeasured True Board.emit)
+  | ["pipe2"] -> print (Pipe.modulesBuilt False True Board.emit)
+  | ["pipe2","perf"] -> print (Pipe.modulesBuilt True True Board.emit)
+  | ["pipe3"] -> print (Pipe.modulesWith False True True Board.emit)
+  | ["pipe3","perf"] -> print (Pipe.modulesWith True True True Board.emit)
+  | Nil -> print (Core.modulesMeasured True True False Board.emit)
+  | _ -> error "expected no argument, perf, or pipe, pipe2 or pipe3 with or without perf".

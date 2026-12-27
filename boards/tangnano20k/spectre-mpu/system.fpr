@@ -28,19 +28,22 @@ parseMhz s = case s of
   | "90" -> 90
   | "99" -> 99
   | _ -> error "expected 54, 72, 81, 90 or 99 MHz".
-mhz = case Program.args Unit of
+boardArgs = case Program.args Unit of
+    [m,p,l,d,"two"] -> [m,p,l,d]
+  | args -> args.
+mhz = case boardArgs of
     [s] -> parseMhz s
   | [s,_] -> parseMhz s
   | [s,_,_] -> parseMhz s
   | [s,_,_,_] -> parseMhz s
   | Nil -> 54
   | _ -> error "usage: system.fpr [mhz [psda [cas [pins]]]]".
-psda = case Program.args Unit of
+psda = case boardArgs of
     [_,p] -> p
   | [_,p,_] -> p
   | [_,p,_,_] -> p
   | _ -> "1010".
-cas = case Program.args Unit of
+cas = case boardArgs of
     [_,_,"3"] -> 3
   | [_,_,"2"] -> 2
   | [_,_,"3",_] -> 3
@@ -50,7 +53,7 @@ cas = case Program.args Unit of
   | _ -> 2.
 # "registered" puts one register between the SDRAM data pins and the logic,
 # each way. A trial setting: "direct" is the board-proven wiring.
-pinned = case Program.args Unit of
+pinned = case boardArgs of
     [_,_,_,"registered"] -> True
   | [_,_,_,"direct"] -> False
   | [_,_,_,_] -> error "expected pins direct or registered"
@@ -100,7 +103,7 @@ system words =
       + (if name == "pins" then [("point",T.ref "cpu_point")] else Nil)
       + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
   master = [
-    T.instanceOf "rv32imac" "cpu" Nil (Mpu.cpuPins (extra + [("fetch_pc",32),("perf_miss",1)])),
+    T.instanceOf "rv32imac" "cpu" Nil (Mpu.cpuPins (extra + [("fetch_pc",32),("bus_ahead",1),("perf_miss",1),("perf_wait",1)])),
     T.graphInstance "shader" "vertex" shader Mpu.restart];
   localMemory = [
     T.syncRom "boot_rom" 10 32 words "clk" (T.select "bus_addr" 11 2) "boot_data",

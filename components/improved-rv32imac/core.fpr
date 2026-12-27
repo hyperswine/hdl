@@ -14,7 +14,7 @@ L = use "std/list".
 shell = shellFor False.
 shellFor = shellConfigured False.
 shellConfigured machine scene = shellMeasured machine scene False.
-# `perf`: with the clock and miss counters of perf.fpr, read as mhpmcounter3..14.
+# `perf`: with the clock and miss counters of perf.fpr, read as mhpmcounter3..18.
 csrFile perf = if perf then Mc.circuitWith (L.fold (fn acc n -> acc + [(2816 + n,P.port n),(3072 + n,P.port n)]) Nil P.numbers) else Mc.circuit.
 shellMeasured machine scene perf =
   counted = machine and perf;

@@ -1,0 +1,43 @@
+# Intent: the register file of improved-rv32imac for a core whose next
+# instruction is already in the instruction register one clock after a
+# retirement.
+#
+# There the write happens in the clock after retirement at the address the
+# instruction register gives, and the next instruction reads a clock later
+# still. Here the next instruction may read in the very clock of the write,
+# and the instruction register has moved on. So the destination is kept
+# beside the value, and a read of the register being written takes the value
+# on its way in, even while the validity bitmap still reads zero.
+H = use "../../hdl".
+S = use "../rv32imac/signals".
+R = use "../improved-rv32imac/registers".
+T = use "../../src/structural".
+control = controlFor False.
+# `deep`: the operands are read from the decode slot in the clock before the
+# instruction is taken, and held from then (`take`). That clock can be the
+# retire clock of the instruction before, whose value is still on its way
+# to the register that holds it for the write (`wb_now`): it is forwarded
+# too, and wins over the write in progress, which is older.
+controlFor deep =
+  we = H.inputBool "rf_write";
+  rd = H.inputBits "rd" 5;
+  valid = H.register "written" 32 0;
+  retiring = H.register "retiring" 1 0;
+  kept = H.register "rd_q" 5 0;
+  write = S.both retiring.current (S.inv (S.is kept.current 0));
+  bitFor = fn index -> H.shl (H.const32 1) (H.zext 32 index);
+  seen = fn index -> S.inv (S.is (H.bitAnd valid.current (bitFor index)) 0);
+  port = fn name ->
+    index = H.inputBits name 5;
+    operand = H.register (name + "_operand") 32 0;
+    stored = H.mux (seen index) (H.input32 (name + "_q")) S.zero;
+    written = H.mux (S.both write (H.eq kept.current index)) (H.input32 "wb") stored;
+    arriving = S.both (S.both we (S.inv (S.is rd 0))) (H.eq rd index);
+    value = if deep then H.mux arriving (H.input32 "wb_now") written else written;
+    { stage = if deep then operand.bindNextEn (H.inputBool "take") value else operand.bindNext value, value = operand.current };
+  x = port "rs1";
+  y = port "rs2";
+  H.elaborateSeq [x.stage,y.stage,retiring.bindNext we,kept.bindNextEn we rd,
+    valid.bindNext (H.mux write (H.bitOr valid.current (bitFor kept.current)) valid.current)]
+    [("a",x.value),("bdata",y.value),("write",write),("wr_rd",kept.current)].
+bank name addr q = R.bankAt name addr q (T.ref "wr_rd").
