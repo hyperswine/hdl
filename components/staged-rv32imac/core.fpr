@@ -1,0 +1,94 @@
+# Intent: the Spectre-MPU processor (machine mode, scene extension) with the
+# staged front and back end of control.fpr, steps S3 and S4 of
+# docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md. Same ports as the
+# other two cores for that profile, so the board builds any of them.
+# Expansion, execute, divide and the CSR file are the multicycle core's; the
+# multiplier and the register file's control are inside control.fpr, because
+# both now run in step with the stages. A second copy of the execute unit
+# (`predecode`) reads the slot's instruction: only its decoder is used, and
+# synthesis drops the rest.
+#
+# `perf`: with the counters of improved-rv32imac/perf.fpr, wired as the
+# pipelined core wires them.
+Ports = use "../improved-rv32imac/ports".
+Base = use "../rv32imac/core".
+Mc = use "../rv32imac/machine".
+C = use "../rv32imac/compressed".
+D = use "../rv32imac/divide".
+E = use "../improved-rv32imac/execute".
+F = use "control".
+T = use "../../src/structural".
+P = use "../improved-rv32imac/perf".
+L = use "std/list".
+
+# One copy of the 32 registers in distributed RAM, read without a clock at
+# `addr` (a field of the slot's register) and written from W's registers:
+# improved-rv32imac/registers.fpr's `bankAt` with the write side named.
+bank name addr q =
+  enable = (String.fromCode 123) + " " + strJoin " " (List.map (fn _ -> T.ref "w_en") (L.range 0 31)) + " " + (String.fromCode 125);
+  dims = [("MEMID","\"$" + name + "\""),("WIDTH","32"),("SIZE","32"),("ABITS","5"),("OFFSET","0"),
+    ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","32'x"),("RD_ARST_VALUE","32'x"),("RD_SRST_VALUE","32'x"),("INIT","1024'x")];
+  ones = ["WR_CLK_ENABLE","WR_CLK_POLARITY"];
+  zeros = ["RD_CLK_ENABLE","RD_CLK_POLARITY","RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
+  ports = [("RD_ADDR",T.ref addr),("WR_ADDR",T.ref "w_rd"),("RD_DATA",T.ref q),("WR_DATA",T.ref "w_data"),
+    ("RD_CLK","1'x"),("WR_CLK",T.ref "clk"),("RD_EN","1'1"),("WR_EN",enable),("RD_ARST","1'0"),("RD_SRST","1'0")];
+  strJoin "\n" (["  attribute " + T.ref "ram_style" + " \"distributed\"","  cell $mem_v2 " + T.ref name] + T.lines "parameter" dims
+    + T.lines "parameter" (List.map (fn n -> (n,"1'1")) ones) + T.lines "parameter" (List.map (fn n -> (n,"1'0")) zeros)
+    + T.lines "connect" ports + ["  end"]).
+
+# One of the target table's three memories (control.fpr, F1): 64 words of
+# 32 bits in distributed RAM, read without a clock at the address being
+# fetched, written the clock after D learns a jump.
+table name q data =
+  enable = (String.fromCode 123) + " " + strJoin " " (List.map (fn _ -> T.ref "bt_wen") (L.range 0 31)) + " " + (String.fromCode 125);
+  dims = [("MEMID","\"$" + name + "\""),("WIDTH","32"),("SIZE","64"),("ABITS","6"),("OFFSET","0"),
+    ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","32'x"),("RD_ARST_VALUE","32'x"),("RD_SRST_VALUE","32'x"),("INIT","2048'x")];
+  ones = ["WR_CLK_ENABLE","WR_CLK_POLARITY"];
+  zeros = ["RD_CLK_ENABLE","RD_CLK_POLARITY","RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
+  ports = [("RD_ADDR",T.ref "bt_raddr"),("WR_ADDR",T.ref "bt_waddr"),("RD_DATA",T.ref q),("WR_DATA",T.ref data),
+    ("RD_CLK","1'x"),("WR_CLK",T.ref "clk"),("RD_EN","1'1"),("WR_EN",enable),("RD_ARST","1'0"),("RD_SRST","1'0")];
+  strJoin "\n" (["  attribute " + T.ref "ram_style" + " \"distributed\"","  cell $mem_v2 " + T.ref name] + T.lines "parameter" dims
+    + T.lines "parameter" (List.map (fn n -> (n,"1'1")) ones) + T.lines "parameter" (List.map (fn n -> (n,"1'0")) zeros)
+    + T.lines "connect" ports + ["  end"]).
+
+csrFile perf = if perf then Mc.circuitWith (L.fold (fn acc n -> acc + [(2816 + n,P.port n),(3072 + n,P.port n)]) Nil P.numbers) else Mc.circuit.
+control perf = if perf then F.measured else F.circuit.
+# The second decoder's outputs, under names of their own.
+wide = ["next_pc","result","addr","store_data","load_data","amo_data"].
+narrow = ["valid","load","store","lr","sc","atomic","divide","write","misaligned","redirect"].
+pre n = "pre_" + n.
+preOutputs = List.map (fn n -> (n,T.ref (pre n))) wide + [("mask",T.ref (pre "mask")),
+  ("valid",T.ref (pre "valid")),("load_op",T.ref (pre "load")),("store_op",T.ref (pre "store")),("lr",T.ref (pre "lr")),
+  ("sc",T.ref (pre "sc")),("atomic_op",T.ref (pre "atomic")),("divide_op",T.ref (pre "divide")),
+  ("write_rd",T.ref (pre "write")),("misaligned",T.ref (pre "misaligned")),("redirect",T.ref (pre "redirect"))].
+shell perf =
+  wires = [("rs1",5),("rs2",5),("w_rd",5),("halfword",16),("mask",4),("bt_raddr",6),("bt_waddr",6),("bt_wen",1)]
+    + List.map (fn n -> (n,32)) ["bt_tag_q","bt_raw_q","bt_target_q","bt_wtag","bt_wraw","bt_wtarget"]
+    + List.map (fn n -> (n,32)) ["rs1_q","rs2_q","w_data","x_insn","x_pc","expanded","memory_word","effective","next_pc","alu_result",
+        "bdata","wb","load_data","amo_data","store_data","div_result","a_kept","slot_insn"]
+    + List.map (fn n -> (n,32)) (List.map pre wide)
+    + Base.systemWires True
+    + List.map (fn n -> (n,1)) ["short_insn","x_short","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op",
+        "div_start","div_done","write_rd","rf_write","redirect","w_en","csr_exec"]
+    + [(pre "mask",4)] + List.map (fn n -> (n,1)) (List.map pre narrow)
+    + (if perf then P.wires + List.map (fn n -> (n,1)) (["perf_starve"] + P.events) else Nil);
+  T.moduleText "rv32imac" (Ports.inputs True True) (Ports.outputs True True) Nil wires ([
+    T.graphInstance "rv_expand" "expand" C.circuit Nil,
+    bank "operand_a" "rs1" "rs1_q", bank "operand_b" "rs2" "rs2_q",
+    table "target_tags" "bt_tag_q" "bt_wtag", table "target_insns" "bt_raw_q" "bt_wraw", table "target_addresses" "bt_target_q" "bt_wtarget",
+    T.graphInstance "rv_divide" "divide" D.circuit [("start",T.ref "div_start"),("funct",T.select "x_insn" 14 12),
+      ("b",T.ref "bdata"),("done",T.ref "div_done"),("result",T.ref "div_result")],
+    # Execute looks at X; the CSR file at `instruction`, which is X's when
+    # a CSR instruction executes (it is alone then) and M1's at retirement.
+    T.graphInstance "staged_execute" "execute" (E.configuredWith True True True) [("result",T.ref "alu_result"),("addr",T.ref "effective"),
+      ("instruction",T.ref "x_insn"),("pc",T.ref "x_pc"),("short_insn",T.ref "x_short")],
+    T.graphInstance "staged_execute" "predecode" (E.configuredWith True True True)
+      ([("instruction",T.ref "slot_insn"),("pc",T.ref "x_pc"),("short_insn",T.ref "x_short")] + preOutputs),
+    T.graphInstance "staged_control" "control" (control perf) Nil,
+    T.graphInstance "rv_machine" "machine" (csrFile perf) [("exec",T.ref "csr_exec"),("a",T.ref "a_kept")]]
+    + (if perf then [T.graphInstance "improved_perf" "perf" (P.circuitFor True) Nil] else Nil)).
+modules = modulesMeasured False.
+modulesMeasured perf emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
+  emit "staged_execute" (E.configuredWith True True True),emit "staged_control" (control perf),
+  emit "rv_machine" (csrFile perf)]
+  + (if perf then [emit "improved_perf" (P.circuitFor True)] else Nil) + [shell perf]).

@@ -625,3 +625,138 @@ MPU_RASTER offsets 32 and 36 count busy cycles and cycles requesting
 the next descriptor without a valid beat. Counters are unsigned modulo
 2^32. Wait counts include normal transfer latency. They can overlap
 useful work. MPU_SCANOUT offset 12 counts copy cycles overlapping scan.
+
+### Experimental desktop profiles (M4–M7)
+
+Use `sh boards/tangnano20k/spectre-mpu/build.sh qos` with a distinct
+`SPECTRE_BUILD` directory for each route. The qualified default remains
+multicycle. None of these experiments is a new default.
+
+| Setting | Effect |
+|---|---|
+| `SPECTRE_CPU=pipe4` | pipe3 with execute and retirement on the same edge for simple integer operations |
+| `SPECTRE_CPU=pipe5` | pipe4 with eight return addresses for x1 calls and canonical returns |
+| `SPECTRE_CPU=pipe6` | pipe5 with a registered request address and direct data-state selection |
+| `SPECTRE_CPU=pipe7` | pipe6 with a shorter arithmetic path to the forwarded operand |
+| `SPECTRE_CPU=pipe3-split`, `pipe7-split` | The same cores with fetches of cached RAM on a port of their own into the cache (45 of 46 block RAMs; not with the two-way cache). A trial: two of three placements fail at 72 MHz. See [the staged pipeline plan](../../../docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md) |
+| `SPECTRE_STORES=keep-hit` (or `keep`) | A trial: stores to cached RAM outside bank 3 stay in the cache, and a line holding them is written to SDRAM as one 8-word write when it is pushed out. `keep-hit` keeps only stores that find their line; `keep` reads the line in first. With `SPECTRE_CACHE=two` too. For `qos`, `qos-sd`, `sim` and `torture`; refused for scene bitstreams, which read vertices behind the cache. On `pipe3` with the direct cache: three placements pass at 72 MHz, 1.8% fewer clocks an instruction on the desktop. See [the staged pipeline plan](../../../docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md) |
+| `SPECTRE_CPU=staged` | A trial: a front end F1 F2 D with a table of 64 learnt jumps, and a back end of five stages (R X M1 M2 W, `components/staged-rv32imac`), one instruction a clock out of execute. Retirement traces equal the multicycle core's on 14 programs and the probe. Takes `SPECTRE_PERF=1`. Not for 72 MHz yet: Gowin's slow corner gives 57 to 63 MHz, and on the board it fails at 72 and runs the desktop scripts at 63. See [the staged pipeline plan](../../../docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md) |
+| `SPECTRE_STORES=2` | Second posted write and full-word forwarding, with either cache |
+| `SPECTRE_LOCAL_STAGE=1` | Registered boot ROM and fast RAM replies, direct cache and one store only |
+| `SPECTRE_PERF=1` | Instrumented core for QOS stage counters |
+| `SPECTRE_CUTS=16` | Experimental ABC9 priority cuts per node (4 through 64). Requires explicit `SPECTRE_MAXLUT`. Default `auto` uses the installed ABC9 script. |
+| `SPECTRE_MAXLUT=5` | Limit ABC9 to five inputs per LUT before physical mapping. Also accepts 6, 7 and the default `auto` |
+
+The `qos-sd` target uses the QOS screen-space hardware at 72 MHz and
+requires an absolute `SPECTRE_SD_ROM` path to the matching read-only
+ROM. Build a matching kernel separately. This target does not install
+a kernel or select an app pack. The older `sd` target still builds the
+54 MHz scene hardware.
+
+Reproduce checks from the repository root with the RISC-V and FPGA tools
+on PATH. The simulation uses the full scene engine. A QOS board route
+uses the smaller screen-space engine.
+
+```sh
+export SPECTRE_CPU=pipe6 SPECTRE_STORES=2 SPECTRE_MHZ=72
+sh boards/tangnano20k/spectre-mpu/build.sh sim
+TORTURE_BLOCKS=160 sh tests/spectre-mpu/pipe-compare.sh
+SPECTRE_PERF=1 SPECTRE_BUILD=return-queue sh boards/tangnano20k/spectre-mpu/build.sh qos
+python3 tools/spectre-mpu/hidden_paths.py build/spectre-mpu/return-queue
+python3 tools/spectre-mpu/gowin_timing.py build/spectre-mpu/return-queue --mhz 72 --require-timing
+```
+
+Use a fresh build directory for each mapping. On Yosys 0.72+post,
+`SPECTRE_MAXLUT=5` with the same pipe6 and counter settings above
+freed 1,948 shared LUT/ALU sites. Keep `maxlut.txt` and `cuts.txt` with
+the netlist inputs so the timing tool repeats the mapping. Missing
+settings default to `auto`. Check the mapping
+and report parser with `python3 tests/spectre-mpu/test_gowin.py`.
+
+Use `--route-option 1` to try the timing-oriented vendor router with
+the same placements. The default option 0 writes to `gowin`. Explicit
+options 1 and 2 write to `gowin-route1` and `gowin-route2` so their
+reports stay with their bitstreams and preserve the default run.
+
+The optional `--require-timing` switch rejects incomplete placement sets,
+missing setup/hold results and synchronous timing misses. It does not
+verify domain crossings or external I/O. Gowin places the design again.
+Its timing report applies to the vendor image in the same placement
+directory, not the nextpnr image in the build root.
+
+Count identical configuration payloads once when choosing independent
+vendor images for board tests. The timing report groups placements
+by payload, ignoring the header comments. Each placement still needs
+its own timing result.
+
+For the direct cache with `SPECTRE_STORES=2`, run
+`sh tests/spectre-mpu/cache-response.sh build/spectre-mpu/NAME/board.il`.
+Yosys checks the generated cache's acknowledgement and read data
+selection, including forwarded stores, line fills and shared reads.
+It assumes exclusive fabric responses and valid fill beats, and
+treats the memory inputs as arbitrary values.
+
+Run `sh tests/spectre-mpu/queue.sh` to check the pipe7 fetch queue
+against a packed halfword FIFO. The test verifies one transition from
+any state satisfying the occupancy and padding invariants, with arbitrary
+input data and fault marks. It assumes the controller’s move and refill
+decisions. It requires FP-RISC and Yosys.
+
+For a generated pipe7 build, run
+`sh tests/spectre-mpu/short-alu.sh build/spectre-mpu/NAME/cpu.il`.
+This checks the early write against the ordinary execution result for
+arbitrary operands. It requires Yosys. On a board already running the
+UART ROM, `python3 tests/spectre-mpu/forward.py SERIAL` uploads four
+small fast RAM tests. Each reports the decrement result or the path
+taken by the immediately following compressed branch. The test
+replaces the RAM program. It does not load a bitstream or use SD.
+
+Also check instruction fetches across an SDRAM line boundary. Use
+the matching 72 MHz RAM loader and UART-ROM image on the Tang Nano.
+
+```sh
+sh tests/spectre-mpu/split.sh /tmp/split.bin readback
+python3 tools/spectre-mpu/ram.py "$SERIAL" "$RAM_STAGE" /tmp/split.bin \
+  --sram "$IMAGE" --until 'SPLIT '
+```
+
+Require `SPLIT PASS`. The uploader stops on either outcome. The
+probe runs 100,000 iterations hot and another 100,000 with both
+lines evicted on the direct cache. If the known illegal instruction
+trap recurs, it also checks the two words after trap entry.
+
+Check the allocator store separately on the same UART image.
+
+```sh
+sh tests/spectre-mpu/heap.sh /tmp/heap.bin detail
+python3 tools/spectre-mpu/ram.py "$SERIAL" "$RAM_STAGE" /tmp/heap.bin \
+  --sram "$IMAGE" --until 'HEAP '
+```
+
+Require `MPU RAM OK 3f610b06` followed by `HEAP PASS`. The uploader
+also stops on failures. The detailed trap fields are mepc, mtval,
+mcause, s1, phase (0 ordinary, 1 with cache conflicts) and iterations
+remaining in hexadecimal. The plain build omits register reporting
+and has CRC 73bf6459. Keep the padding for the UART baud change.
+
+Use the UART ROM for `tools/spectre-mpu/diag.py SERIAL --sram IMAGE --soak 8`.
+It replaces the running image in volatile SRAM and checks 8,192 additional
+consecutive frames of a known page. It does not touch SD. This is a
+scanout signature test, separate from checking a physical panel.
+
+For IPC, use a matching counter-enabled QOS retained-test kernel and run
+the four scripts in order. From a fresh desktop, capture the full sequence
+with `sh tests/spectre-mpu/desktop-ipc.sh "$PORT" >capture.log 2>&1`
+and check its exit status before running
+`python3 tools/spectre-mpu/desktop_ipc.py capture.log`.
+Add `--budget` to show the cycle reduction needed for 0.5 IPC.
+Prefer a single open UART connection across
+all four actions to avoid losing records at script boundaries. Pass the
+continuous log or the ordered individual logs to
+`python3 tools/spectre-mpu/desktop_ipc.py` in launch, Files navigation,
+Clock, drag order. The tool rejects incomplete or mismatched records and
+prints weighted IPC including startup, after first presentation, and
+for Main alone. Keep the kernel, app pack, clock and cache identical
+when comparing CPU profiles. See the
+[pipeline proposal](../../../docs/2026-12-26-SPECTRE-MPU-PIPELINE-PROPOSAL.md)
+for measured limits.

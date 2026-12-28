@@ -1,6 +1,7 @@
 # Spectre-MPU. The stream engine retains its internal port names pins,
 # sound and plic for raster, scanout and geometry. The real PLIC is irqctrl.
 Soc = use "soc".
+Program = use "std/program".
 H = use "../../../hdl".
 Buses = use "buses".
 Bus = use "../../../src/interface".
@@ -18,7 +19,10 @@ scratch = Soc.decode Soc.fast.
 # descriptors and tiles above the first 512 KiB of SDRAM.
 deny addr = H.andGate (H.inputBool "bus_atomic") (H.notGate
   (H.orGate (Fabric.decodes scratch addr) (Fabric.decodes Soc.privateRam addr))).
-fabric = Fabric.mappedWithRam True (Soc.decode Soc.rom) scratch (Soc.decode Soc.ram) Soc.regions blocks deny.
+localStage = case Program.args Unit of
+    [_,_,_,_,"local-stage"] -> True
+  | _ -> False.
+fabric = Fabric.withLocalStage localStage True (Soc.decode Soc.rom) scratch (Soc.decode Soc.ram) Soc.regions blocks deny.
 devices = [("sp_supervisor","supervisor",Supervisor.circuit),("sp_plic","irqctrl",Plic.circuit)].
 wires = [("cpu_rst",1),("bus_atomic",1)] + Core.interruptInputs.
 restart = [("rst",T.ref "cpu_rst")].

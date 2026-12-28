@@ -29,10 +29,24 @@ controllerFor = geometryController False.
 geometryController geo = cachedController geo False.
 # A cache fill reads the eight-word line around fill_addr in one row, from
 # that word and wrapping. fill_ack accepts it. fill_col counts the words.
+# A line write (`lineWrites`, 2026-12-28, for a cache that keeps stores)
+# is the other direction: the eight words of the line at flush_addr, from
+# its first word, as eight back-to-back WRITEs in one open row. flush_ack
+# accepts it and flush_done ends it. The words come unasked: word n must
+# be on flush_word in clock n + 2 after the clock of flush_ack, from a
+# register. That gives the cache the clock of flush_ack to put word 0's
+# address on its block RAM and one register after the RAM, so no logic
+# of this controller stands beside that memory (a first version asked for
+# each word as the tile writer does, straight from the RAM into the
+# register behind the pins, and one placement in three failed on the board).
+# The count is fixed for two clocks from ACT to CAS, 54 to 90 MHz.
+# It yields to the processor's single accesses and to a fill, and goes
+# before the tile and bin writers.
 cachedController geo fills scale video piped = timedController geo fills scale video piped (27 * scale).
 Config = Record {
   geometry : Bool, cacheFills : Bool, scale : Int,
-  video : Bool, pipelined : Bool, clockMHz : Int, casLatency : Int, registeredPins : Bool
+  video : Bool, pipelined : Bool, clockMHz : Int, casLatency : Int, registeredPins : Bool,
+  lineWrites : Bool
 }.
 
 # Chip timing in nanoseconds, the slowest of the 64 Mbit 143 to 166 MHz
@@ -48,7 +62,8 @@ bitsFor n = L.fold (fn acc k -> if BITSHIFTL 1 k <= n then acc + 1 else acc) 0 (
 # Preserve the positional entry point for existing board descriptions.
 timedController geo fills scale video piped mhz =
   configured { geometry = geo, cacheFills = fills, scale = scale,
-               video = video, pipelined = piped, clockMHz = mhz, casLatency = 2, registeredPins = False }.
+               video = video, pipelined = piped, clockMHz = mhz, casLatency = 2, registeredPins = False,
+               lineWrites = False }.
 
 # ACT to CAS covers rowToColumnNs: one clock at 27 MHz, two from 54 to
 # 90 MHz, three at 99 MHz. The board picks the CAS latency. Refresh and
@@ -61,6 +76,11 @@ configured config =
   scale = config.scale;
   video = config.video;
   piped = config.pipelined;
+  flushes = if config.lineWrites and not (config.cacheFills and config.pipelined)
+            then error "SDRAM line writes need cache fills and the pipelined writer"
+            else if config.lineWrites and cyclesFor rowToColumnNs config.clockMHz != 2
+            then error "SDRAM line writes are timed for two clocks from ACT to CAS (54 to 90 MHz), not {config.clockMHz} MHz"
+            else config.lineWrites;
   mhz = config.clockMHz;
   casLatency = if config.casLatency == 2 or config.casLatency == 3 then config.casLatency
                else error "SDRAM CAS latency must be 2 or 3, got {config.casLatency}";
@@ -116,7 +136,12 @@ configured config =
   fillReq = if fills then H.inputBool "fill_req" else c 1 0;
   fillAddr = H.input32 "fill_addr";
   fill = both (both ordinary (S.inv demand)) fillReq;
-  save = both (both ordinary (S.inv (S.either demand fillReq))) (if geo then S.either bin (H.inputBool "tile_req") else H.inputBool "tile_req");
+  flushReq = if flushes then H.inputBool "flush_req" else c 1 0;
+  flushAddr = H.input32 "flush_addr";
+  flushing = if flushes then phase 9 else c 1 0;
+  flush = both (both ordinary (S.inv (S.either demand fillReq))) flushReq;
+  others = if flushes then S.either demand (S.either fillReq flushReq) else S.either demand fillReq;
+  save = both (both ordinary (S.inv others)) (if geo then S.either bin (H.inputBool "tile_req") else H.inputBool "tile_req");
   rowWrite = if geo then mux bin (H.slice 13 3 binSlot) (H.slice 13 3 tileAddr) else H.slice 13 3 tileAddr;
   bankWrite = if geo then mux bin (H.slice 15 14 binSlot) (c 2 3) else c 2 3;
   slotWrite = if geo then mux binOwner.current (H.trunc 3 binSlot) (H.trunc 3 tileAddr) else H.trunc 3 tileAddr;
@@ -138,6 +163,10 @@ configured config =
   beat = both loading (H.ult sample (c countWidth 20));
   fillPop = both filling (H.ult col (c countWidth 8));
   fillBeat = both filling (H.ult sample (c countWidth 8));
+  flushPush = both flushing (H.ult col (c countWidth 8));
+  # The last WRITE auto-precharges. Then the same wait as after a tile row.
+  flushDone = both flushing (tick (8 + rcd + 2));
+  flushCol = S.pack [is col 7,c 2 0,H.slice 9 5 flushAddr,H.trunc 3 col];
   fillCol = S.pack [is col 7,c 2 0,H.slice 9 5 fillAddr,H.add (H.slice 4 2 fillAddr) (H.trunc 3 col)];
   tileDone = both streaming (tick (32 + rcd + 2));
   tileCol = S.pack [is col 31,c 2 0,slotWrite,H.trunc 5 col];
@@ -146,11 +175,12 @@ configured config =
   writing = both cas write.current;
   reading = both cas (S.inv write.current);
   capture = both (at access readOffset) (S.inv write.current);
-  driveNow = if piped then S.either writing push else writing;
+  driveNow = if flushes then S.either writing (S.either push flushPush) else if piped then S.either writing push else writing;
   nextState = S.choose ([(at powerUp (200 * mhz),to configure),(at configure (12 * scale),to idle),
     (refresh,to refreshing)] + (if video then [(fetch,to 6),(both page (tick (256 + readOffset + 1)),to idle)] else Nil)
     + (if piped then [(S.either load save,to 7),(tileDone,to idle),(both loading (tick (20 + readOffset + 1)),to idle)] else Nil)
     + (if fills then [(fill,to 8),(both filling (tick (8 + readOffset + 1)),to idle)] else Nil)
+    + (if flushes then [(flush,to 9),(flushDone,to idle)] else Nil)
     + [(accept,to access),(at refreshing (4 * scale),to idle),
     (at access (readOffset + 1),to complete),(phase complete,to idle)]) state.current;
   precharge = at configure 0;
@@ -160,11 +190,13 @@ configured config =
     (if video then [(S.either accept fetch,c 3 3),(issue,c 3 5)] else [(accept,c 3 3)]) +
     (if piped then [(S.either load save,c 3 3),(push,c 3 4),(pop,c 3 5)] else Nil) +
     (if fills then [(fill,c 3 3),(fillPop,c 3 5)] else Nil) +
+    (if flushes then [(flush,c 3 3),(flushPush,c 3 4)] else Nil) +
     [(writing,c 3 4),(reading,c 3 5)]) (c 3 7);
   newAddress = S.choose ([(precharge,c 11 1024),(setMode,c 11 modeWord)] +
     (if video then [(fetch,row),(issue,pageAddr)] else Nil)
     + (if piped then [(load,H.slice 13 3 cmdAddr),(save,rowWrite),(push,tileCol),(pop,cmdCol)] else Nil)
     + (if fills then [(fill,H.slice 20 10 fillAddr),(fillPop,fillCol)] else Nil)
+    + (if flushes then [(flush,H.slice 20 10 flushAddr),(flushPush,flushCol)] else Nil)
     + [(accept,H.slice 20 10 addr),(cas,H.concat (c 3 4) column.current)]) address.current;
   # The writer answers tile_col two clocks later, when its WRITE reaches the
   # pins: ask for column `col` one clock before `push`. With two clocks from
@@ -172,21 +204,25 @@ configured config =
   tileAsk = if rcd == 2 then H.trunc 5 count.current
             else H.trunc 5 (H.sub (H.add count.current (c countWidth 2)) (c countWidth rcd));
   tileData = H.register "tile_data" 32 0;
+  # The word on its way to the pins: a tile's, a bin's or a cache line's.
+  streamWord = if flushes then mux flushing (H.input32 "flush_word") writeData else writeData;
   seen = H.register "dq_capture" 32 0;
   pins = H.register "dq_pins" 32 0;
   dqRead = if pinned then seen.current else H.input32 "dq_in";
   H.elaborateSeq ((if geo then [own.bindNextEn accept vertex,binOwner.bindNextEn save bin] else Nil) + (if piped then [store.bindNextEn (S.either save load) save,
-      tileData.bindNext writeData] else Nil)
+      tileData.bindNext streamWord] else Nil)
     # The pad is driven the clock after `push` or `writing`: load its word then.
     + (if pinned then [seen.bindNext (H.input32 "dq_pad"),
-      pins.bindNext (if piped then mux push writeData payload.current else payload.current)] else Nil) + [
+      pins.bindNext (if flushes then mux (S.either push flushPush) streamWord payload.current
+                     else if piped then mux push writeData payload.current else payload.current)] else Nil) + [
     state.bindNext nextState,
     count.bindNext (mux (H.eq state.current nextState) (H.add count.current (c countWidth 1)) (c countWidth 0)),
     age.bindNext (mux refresh (c ageWidth 0) (mux due age.current (H.add age.current (c ageWidth 1)))),
     command.bindNext cmd,address.bindNext newAddress,
     bank.bindNext (S.choose ((if video then [(fetch,c 2 3)] else Nil)
       + (if piped then [(save,bankWrite),(load,H.slice 15 14 cmdAddr)] else Nil)
-      + (if fills then [(fill,H.slice 22 21 fillAddr)] else Nil) + [(accept,H.slice 22 21 addr)]) bank.current),
+      + (if fills then [(fill,H.slice 22 21 fillAddr)] else Nil)
+      + (if flushes then [(flush,H.slice 22 21 flushAddr)] else Nil) + [(accept,H.slice 22 21 addr)]) bank.current),
     column.bindNext (mux accept (H.slice 9 2 addr) column.current),
     write.bindNext (mux accept (if geo then both (S.inv vertex) (H.inputBool "bus_write") else H.inputBool "bus_write") write.current),
     payload.bindNext (mux accept (H.input32 "bus_wdata") payload.current),
@@ -194,12 +230,14 @@ configured config =
     mask.bindNext (mux writing (H.bitNot savedMask.current) (c 4 0)),drive.bindNext driveNow,
     result.bindNext (mux capture dqRead result.current)])
     ((if fills then [("fill_ack",fill),("fill_valid",fillBeat),("fill_col",H.trunc 3 sample)] else Nil)
+     + (if flushes then [("flush_ack",flush),("flush_done",flushDone)] else Nil)
      + (if geo then [("vertex_done",both (phase complete) own.current),("bin_done",both tileDone binOwner.current)] else Nil)
      + (if piped then [("cmd_valid",beat),("cmd_index",H.trunc 5 sample),
        ("tile_col",tileAsk),("tile_done",if geo then both tileDone (S.inv binOwner.current) else tileDone)] else Nil)
      + (if video then [("line_ack",fetch),("line_valid",strobe),("line_col",H.trunc 8 sample)] else Nil)
      + (if pinned then [("dq_in",seen.current)] else Nil)
      + [("ram_done",if geo then both (phase complete) (S.inv own.current) else phase complete),("ram_data",result.current),("dq_drive",drive.current),
-     ("dq_out",if pinned then pins.current else if piped then mux streaming tileData.current payload.current else payload.current),("O_sdram_dqm",mask.current),("O_sdram_addr",address.current),
+     ("dq_out",if pinned then pins.current else if flushes then mux (S.either streaming flushing) tileData.current payload.current
+       else if piped then mux streaming tileData.current payload.current else payload.current),("O_sdram_dqm",mask.current),("O_sdram_addr",address.current),
      ("O_sdram_ba",bank.current),("O_sdram_ras_n",H.bit 2 command.current),
      ("O_sdram_cas_n",H.bit 1 command.current),("O_sdram_wen_n",H.bit 0 command.current)]).

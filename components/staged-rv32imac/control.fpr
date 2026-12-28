@@ -1,0 +1,752 @@
+# Intent: steps S3 and S4 of
+# docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md: the staged core's
+# front end F1 F2 D and back end R X M1 M2 W. One instruction can leave
+# execute every clock; `pipe3` needs two.
+#
+#   F1   the fetch address is on the bus (shared with data: no fetch port
+#        yet). The table of learnt jumps is read at that address.
+#   F2   the answer in a register (`in_word`), and whether the table says a
+#        taken jump ends in this word (`in_guessed`): if so fetch turns to
+#        the learnt target in this clock, and nothing is emptied.
+#   D    the queue (six halfwords) and F2's word are read as one row
+#        (`view`); the head is cut out, expanded and sent to the slot, or
+#        to the one behind it (`skid`) when the slot is full. So leaving
+#        the queue depends on registers only. A guess is checked here by
+#        comparing the instruction with the one the table learnt at this
+#        very place: same place, same bits, same target, no adder. What D
+#        finds wrong (a guess that does not stand, a jump the table did
+#        not know, a stale mark) turns fetch a clock later (`d_go`) and
+#        corrects the table.
+#   R    the decode slot. Both operands are read from the register file at
+#        the addresses the slot's instruction gives, and taken with the
+#        value being written in this clock.
+#   X    execute (improved-rv32imac/execute.fpr): ALU, branch decision, data
+#        address. Operands are forwarded from M1, M2 and W.
+#   M1   the instruction is on the bus if it reads or writes memory, and
+#        waits there for the answer. It retires in its last clock here: this
+#        is where the last trap of an instruction can happen, where an
+#        interrupt is taken (after the instruction that retires), and where
+#        a wrong guess, or a store into words already fetched, empties the
+#        fetch unit and the stages behind.
+#   M2   the answer is cut to bytes; a product is finished.
+#   W    the register file is written.
+#
+# Precise state. Nothing behind M1 has changed anything: an instruction in X
+# changes machine state only on the edge it moves to M1 (`fire`), and it
+# moves only when the instruction in M1 retires in that clock, or M1 is
+# empty. M2 and W cannot trap and never wait.
+#
+# Alone (`serial`): SYSTEM (CSR, MRET, WFI, ECALL, EBREAK), FENCE, the
+# atomics, and whatever the execute unit does not know (a graphics command,
+# or an illegal instruction) wait in X until M1 is empty, and nothing enters
+# X while one of them is in M1. So a CSR is read and written with every
+# older instruction retired, the system sees a graphics command and its
+# operand in `instruction` and `a` from execute to retirement as it does on
+# the other cores, and the execute unit still holds an AMO's operands when
+# its write is made up.
+#
+# Forwarding. A value made in X (ALU, link address, quotient) is taken from
+# M1 or M2. A load, a product, an atomic's or a CSR's old value exist only
+# from W on: an instruction that needs one waits in X (two clocks behind a
+# load). Where each operand comes from is chosen in R, as the plan has it:
+# the slot's register numbers are compared with the destinations in X, M1
+# and M2 in the clock the instruction moves to X, and two bits an operand
+# (`x_from_a`, `x_from_b`: 0 the operand register, 1 M1, 2 M2, 3 W) then
+# follow that producer down the pipeline. When it reaches W the operand
+# register takes the value, so an instruction that waits in X longer than
+# its sources stay in the pipeline (a divide, a serial instruction) keeps
+# what it read. The two bits go on following after the instruction has
+# left X: a serial instruction in M1 still reads its operands through them.
+#
+# Kept off `fire` (step S5; Gowin's slow corner gave 45 to 52 MHz with them
+# on it): the forwarded operands. A misaligned access goes to M1 without a
+# bus access and traps there in its first clock. A serial instruction waits
+# in X until its first operand has arrived in the operand register: the
+# reservation is compared with that register, and the CSR file reads it
+# (`a_kept`).
+#
+# What an instruction is (a load, a store, serial, which operands it
+# reads) is decoded in R, by a second copy of the execute unit's decoder
+# that reads the slot (`pre_*`; core.fpr), and kept in registers in X. And
+# a serial instruction whose validity the CSR file or the system's command
+# decoder has to give (a CSR access, a graphics command) moves only a clock
+# after it was found valid with M1 empty (`x_ok`): that runs too long to
+# sit in front of `fire`. The others are known valid from R (`x_sure`).
+#
+# The bus's answer comes late in a clock, and whether M1 retires, X moves,
+# the slot refills and the queue shifts all hang on it (16 to 17 levels in
+# Gowin's report, 42 to 50 MHz). So each of these is written as "what the
+# registers say already" or "what they say, if the answer comes now"
+# (`early`, `late`), and the queue's next state is worked out both ways
+# (`after`) and chosen last.
+#
+# Order seen from outside, which the retirement trace (tests/spectre-mpu/
+# trace.vh) and the benches rely on: `retire` is the last M1 clock, with
+# `pc`, `instruction` and `short_insn` of that instruction; `wb` carries its
+# value in the next clock; the next instruction's data access is answered
+# no sooner than that next clock. An interrupt is taken in a retire clock,
+# after the instruction that retires, as on `multicycle`. One that a device
+# access raises is already on its line in the clock that access is
+# answered (the CLINT's software interrupt: tests/spectre-mpu/torture.py,
+# `device`), so it is taken after that access here too. A first version
+# held a device access in M1 one clock more for this; no test could tell
+# the difference, and it was taken out.
+#
+# The bus side of the fetch unit (when a fetch starts, the address looked
+# up a clock ahead, a wrong-path answer thrown away) is still that of
+# pipelined-rv32imac/control.fpr with `predict`. What `waiting`, `opening`,
+# `retire` and `flush` meant there is said where each is defined here.
+# Not covered by any test program yet: a learnt jump whose instruction is
+# later overwritten (the plan page lists the five rules no program trips).
+H = use "../../hdl".
+S = use "../rv32imac/signals".
+Tg = use "../pipelined-rv32imac/target".
+L = use "std/list".
+is = S.is.
+both = S.both.
+either = S.either.
+inv = S.inv.
+mux = H.mux.
+c = H.constBits.
+all3 a b d = both a (both b d).
+
+wfiCode = 273678451.
+
+circuit = build False.
+# With the event bits that improved-rv32imac/perf.fpr counts, as the
+# pipelined core reports them (`circuitFor True` there): `perf_starve` is a
+# clock with nothing in X or M1, `perf_split` a clock the fetch unit is
+# emptied, `perf_long` a clock a divide holds X (a product costs no clock
+# of its own here).
+measured = build True.
+build perf =
+  flag = fn name -> H.register name 1 0;
+  word = fn name -> H.register name 32 0;
+  # The fetch unit: F1 (the address), F2 (the answer), the queue.
+  queueLow = word "queue_low";
+  queueHigh = word "queue_high";
+  queueTop = word "queue_top";
+  count = H.register "count" 3 0;
+  faults = H.register "faults" 6 0;
+  marked = H.register "marked" 6 0;       # the halfword a followed guess ends on
+  fetchAt = word "fetch_at";
+  onBus = word "fetch_bus";
+  ahead = flag "ahead";
+  fetchAfter = H.register "fetch_after" 32 4;
+  fetching = flag "fetching";
+  accessing = flag "accessing";
+  discard = flag "discard";
+  upper = flag "upper_only";
+  recentA = H.register "recent_a" 30 0;
+  recentB = H.register "recent_b" 30 0;
+  recentC = H.register "recent_c" 30 0;
+  recentD = H.register "recent_d" 30 0;
+  rewritten = flag "rewritten";
+  headPc = word "head_pc";
+  highA = word "taken_a";
+  highB = word "taken_b";
+  lowA = H.register "weak_a" 32 4294967295;
+  lowB = H.register "weak_b" 32 4294967295;
+  inWord = word "in_word";
+  inValid = flag "in_valid";
+  inFault = flag "in_fault";
+  inUpper = flag "in_upper";
+  inPred = flag "in_guessed";             # the table said: taken, from this word
+  inHalf = flag "in_half";                # ... by the instruction that ends in its upper half
+  pTarget = word "followed_target";
+  pRaw = word "followed_insn";
+  pPending = flag "following";
+  validA = word "known_a";
+  validB = word "known_b";
+  # D: what leaving the queue found, acted on a clock later.
+  dGo = flag "d_go";
+  dTarget = word "d_target";
+  tWrite = flag "t_write";
+  tSet = flag "t_set";
+  tWord = H.register "t_word" 30 0;
+  tHalf = flag "t_half";
+  tJal = flag "t_jal";
+  tCtr = H.register "t_counter" 6 0;
+  tRaw = word "t_insn";
+  # R: the decode slot, and one more behind it (`skid`).
+  staged = word "slot";
+  slotRaw = word "slot_raw";
+  slotPc = word "slot_pc";
+  slotAfter = H.register "slot_word_after" 30 0;   # the word its second half is in
+  slotFull = flag "slot_full";
+  slotGuess = flag "slot_guessed";
+  skid = word "skid";
+  skidRaw = word "skid_raw";
+  skidPc = word "skid_pc";
+  skidAfter = H.register "skid_word_after" 30 0;
+  skidFull = flag "skid_full";
+  skidGuess = flag "skid_guessed";
+  # X.
+  xValid = flag "x_valid";
+  xInsn = word "x_insn";
+  xRaw = word "x_raw";
+  xPc = word "x_pc";
+  xAfter = H.register "x_word_after" 30 0;
+  xGuessed = flag "x_guessed";
+  aReg = word "x_a";
+  bReg = word "x_b";
+  divRun = flag "x_dividing";
+  xSerial = flag "x_serial";
+  xLoadOp = flag "x_load";
+  xStore = flag "x_store";
+  xAtomic = flag "x_atomic";
+  xLr = flag "x_lr";
+  xSc = flag "x_sc";
+  xDiv = flag "x_divide";
+  xMul = flag "x_multiply";
+  xSystem = flag "x_system";
+  xWfi = flag "x_wfi";
+  xUsesA = flag "x_uses_a";
+  xUsesB = flag "x_uses_b";
+  xMarks = flag "x_marks";
+  xWrites = flag "x_writes";
+  xOk = flag "x_ok";
+  xSure = flag "x_sure";
+  srcA = H.register "x_from_a" 2 0;
+  srcB = H.register "x_from_b" 2 0;
+  # M1.
+  m1Valid = flag "m1_valid";
+  m1Insn = word "m1_insn";
+  m1Short = flag "m1_short";
+  m1Pc = word "m1_pc";
+  m1Target = word "m1_target";
+  m1Straight = flag "m1_straight";
+  m1Guessed = flag "m1_guessed";
+  m1Value = word "m1_value";
+  m1Fast = flag "m1_fast";
+  m1Writes = flag "m1_writes";        # writes a register other than x0
+  m1Marks = flag "m1_marks";          # the instruction names a destination (the trace's `rf_write`)
+  m1Bus = flag "m1_bus";              # an answer from the bus is still owed
+  m1Amo = flag "m1_amo";
+  m1Second = flag "m1_second";
+  m1Prep = flag "m1_prep";
+  m1Serial = flag "m1_serial";
+  m1Load = flag "m1_load";
+  m1Lr = flag "m1_lr";
+  m1Sc = flag "m1_sc";
+  m1Atomic = flag "m1_atomic";
+  m1Mul = flag "m1_mul";
+  m1System = flag "m1_system";
+  m1Store = flag "m1_store";
+  entered = flag "m1_entered";        # M1's first clock
+  touchedNew = flag "touched_new";
+  touchedOld = flag "touched_old";
+  m1Bad = flag "m1_bad";              # a misaligned access: no bus access, a trap
+  savedAddr = word "saved_addr";
+  savedMask = H.register "saved_mask" 4 0;
+  savedData = word "saved_data";
+  savedWrite = flag "saved_write";
+  old = word "old";
+  reservation = word "reservation";
+  reserved = flag "reserved";
+  scFailure = flag "sc_failure";
+  # M2.
+  m2Valid = flag "m2_valid";
+  m2Writes = flag "m2_writes";
+  m2Rd = H.register "m2_rd" 5 0;
+  m2Fast = flag "m2_fast";
+  m2Value = word "m2_value";
+  m2Load = flag "m2_load";
+  m2Mul = flag "m2_mul";
+  m2Sc = flag "m2_sc";
+  m2Old = flag "m2_old";
+  m2Failed = flag "m2_failed";
+  m2Funct = H.register "m2_funct" 3 0;
+  m2Lane = H.register "m2_lane" 2 0;
+  # W, and the bitmap that reads a register never written as zero.
+  wEn = flag "w_en";
+  wRd = H.register "w_rd" 5 0;
+  wValue = word "w_value";
+  written = word "written";
+  # Traps.
+  trapping = flag "trapping";
+  trapPc = word "trap_pc";
+  cause = H.register "cause" 4 0;
+  interrupt = flag "trap_interrupt";
+  tval = word "trap_value";
+  # The multiplier, in step with X, M1 and M2.
+  mulLL = word "ll";
+  mulLH = word "lh";
+  mulHL = word "hl";
+  mulHH = word "hh";
+  fix1 = word "correction1";
+  fix2 = word "correction2";
+  product = word "product";
+
+  ack = H.inputBool "ack";
+  fault = H.inputBool "fault";
+  rdata = H.input32 "rdata";
+  addr = H.input32 "effective";
+  known = H.inputBool "valid";
+  valid = either known (H.inputBool "ext_valid");
+  atomic = xAtomic.current;
+  lr = xLr.current;
+  sc = xSc.current;
+  store = xStore.current;
+  load = xLoadOp.current;
+  divOp = xDiv.current;
+  # The same for the instruction in the slot.
+  sOp = H.trunc 7 staged.current;
+  preSerial = either (S.anyOf sOp [115,15,47]) (inv (H.inputBool "pre_valid"));
+  preMul = all3 (is sOp 51) (is (H.slice 31 25 staged.current) 1) (inv (H.bit 14 staged.current));
+  preMarks = H.inputBool "pre_write";
+  mem = either atomic (either load store);
+  halted = trapping.current;
+
+  # ---- X: operands.
+  op = H.trunc 7 xInsn.current;
+  funct = H.slice 14 12 xInsn.current;
+  xRs1 = H.slice 19 15 xInsn.current;
+  xRs2 = H.slice 24 20 xInsn.current;
+  m1Rd = H.slice 11 7 m1Insn.current;
+  xRd = H.slice 11 7 xInsn.current;
+  usesA = xUsesA.current;
+  usesB = xUsesB.current;
+  operand = fn from kept ->
+    s = from.current;
+    # Final: not waiting for a value that exists only from W on.
+    { value = S.decode s [(1,m1Value.current),(2,m2Value.current),(3,wValue.current)] kept.current,
+      final = either (S.anyOf s [0,3]) (mux (is s 1) m1Fast.current m2Fast.current) };
+  opA = operand srcA aReg;
+  opB = operand srcB bReg;
+  a = opA.value;
+  b = opB.value;
+  ready = both (either (inv usesA) opA.final) (either (inv usesB) opB.final);
+
+  # ---- M1: the bus, retirement.
+  answered = both accessing.current ack;
+  owed = both m1Valid.current m1Bus.current;
+  okAnswer = all3 owed answered (inv fault);
+  dataFault = all3 owed answered fault;
+  firstHalf = both m1Amo.current (inv m1Second.current);
+  alignTrap = both m1Valid.current m1Bad.current;
+  # Retires without the bus, or with the answer that comes now.
+  leaving = all3 m1Valid.current (inv m1Prep.current) (inv m1Bad.current);
+  unowed = both leaving (inv m1Bus.current);
+  onAnswer = all3 leaving m1Bus.current (both accessing.current (inv firstHalf));
+  ackOk = both ack (inv fault);
+  retire = either unowed (both onAnswer ackOk);
+  irq = both retire (H.inputBool "irq_take");
+  # A store into a word that an instruction behind it was read from: the
+  # last four words that arrived (the queue and F2 hold halves of no more),
+  # or the words of the instruction in the slot, behind it or in X (by
+  # their addresses; one that is empty only costs a fetch). Those instructions are fetched again when the store retires.
+  # The comparison is made a clock ahead and kept in a register, because
+  # `fire` waits for it: in the clock the store moves to M1 with the address
+  # still in X (`touched_new`), and in every clock after with the address
+  # M1 holds (`touched_old`). Nothing is fetched while a data access is on
+  # the bus, so what is behind the store in one clock was behind it, or was
+  # the word then arriving (`fetch_at`), in the clock before.
+  storeWord = H.slice 31 2 savedAddr.current;
+  behind = fn w -> L.fold either (H.constBool False) (List.map (H.eq w) [recentA.current,recentB.current,recentC.current,recentD.current,
+    H.slice 31 2 fetchAt.current,H.slice 31 2 slotPc.current,slotAfter.current,H.slice 31 2 skidPc.current,skidAfter.current,
+    H.slice 31 2 xPc.current,xAfter.current]);
+  overwrote = all3 accessing.current savedWrite.current (mux entered.current touchedNew.current touchedOld.current);
+  stale = either rewritten.current overwrote;
+  redo = both retire (either (inv m1Straight.current) stale);
+  m1Free = either (inv m1Valid.current) retire;
+
+  # ---- X: what the instruction is, whether it may go.
+  serial = xSerial.current;
+  mulOp = xMul.current;
+  system = xSystem.current;
+  badAlign = both mem (H.inputBool "misaligned");
+  # From the operand register, not the forwarded operand: `fire` waits for
+  # the address to be there (`arrived`).
+  failed = inv (both reserved.current (H.eq aReg.current reservation.current));
+  arrived = is srcA.current 0;
+  skip = both sc failed;
+  wfi = xWfi.current;
+  alone = inv m1Valid.current;
+  here = both xValid.current ready;
+  asleep = all3 here alone (both wfi (inv (H.inputBool "irq_wake")));
+  xTrap = all3 here alone (inv valid);
+  short = inv (is (H.trunc 2 xRaw.current) 3);
+  # The queue and the word in F2, as one row of halfwords (`view`): the
+  # queue's own first, then F2's. Halves past `count` are zero in the queue.
+  halves = [H.trunc 16 queueLow.current,H.slice 31 16 queueLow.current,H.trunc 16 queueHigh.current,H.slice 31 16 queueHigh.current,
+    H.trunc 16 queueTop.current,H.slice 31 16 queueTop.current];
+  none = c 16 0;
+  never = H.constBool False;
+  half = fn n -> case List.drop n halves of h :: _ -> h | Nil -> none;
+  # A followed guess that ends in the lower half leaves the upper one out.
+  cut = both inPred.current (inv inHalf.current);
+  two = all3 inValid.current (inv inUpper.current) (inv cut);
+  inFirst = mux inUpper.current (H.slice 31 16 inWord.current) (H.trunc 16 inWord.current);
+  atCount = fn n -> both inValid.current (is count.current n);
+  afterCount = fn n -> if n == 0 then never else both two (is count.current (n - 1));
+  view = fn n -> if n > 5 then none else H.bitOr (half n)
+    (H.bitOr (mux (atCount n) inFirst none) (mux (afterCount n) (H.slice 31 16 inWord.current) none));
+  badAt = fn n -> if n > 5 then never else either (H.bit n faults.current) (both inFault.current (either (atCount n) (afterCount n)));
+  markAt = fn n -> if n > 5 then never else either (H.bit n marked.current)
+    (both inPred.current (mux (both inHalf.current (inv inUpper.current)) (afterCount n) (atCount n)));
+  total = H.add count.current (mux inValid.current (mux two (c 3 2) (c 3 1)) (c 3 0));
+  head = H.concat (view 1) (view 0);
+  headShort = inv (is (H.trunc 2 head) 3);
+  some = inv (is total 0);
+  pair = inv (S.anyOf total [0,1]);
+  firstBad = both some (badAt 0);
+  secondBad = both (both pair (inv headShort)) (badAt 1);
+  headBad = either firstBad secondBad;
+  headReady = both (either pair (both some headShort)) (inv headBad);
+  # `waiting` of the pipelined core: nothing is running, so the queue's
+  # head is where the program goes next.
+  quiet = all3 (inv xValid.current) alone (inv halted);
+  fetchTrap = all3 quiet (inv slotFull.current) headBad;
+  trapNow = either (either irq (either dataFault alignTrap)) (either xTrap fetchTrap);
+  kill = either (either redo trapNow) halted;
+  divStart = all3 here divOp (inv divRun.current);
+  longDone = either (inv divOp) (both divRun.current (H.inputBool "div_done"));
+  # `fire`: X moves to M1. Alone for a serial instruction; otherwise into
+  # an M1 that is empty, or whose instruction retires now without a wrong
+  # guess, a store into fetched words or an interrupt behind it (any of
+  # those kills X). No other trap can be found in a clock X could move.
+  pre = all3 here longDone (inv halted);
+  clean = all3 m1Straight.current (inv stale) (inv (H.inputBool "irq_take"));
+  early = both pre (mux serial (all3 alone (either xSure.current xOk.current) (both arrived (inv asleep)))
+    (either (inv m1Valid.current) (both clean unowed)));
+  late = all3 pre (inv serial) (both clean onAnswer);
+  fire = either early (both late ackOk);
+  # `opening` of the pipelined core: X takes what the slot holds. Not while
+  # a serial instruction is in M1 or on its way there.
+  taking = either (both (inv xValid.current) (inv (both m1Valid.current m1Serial.current))) (both early (inv serial));
+  xLoad = either taking (both late ackOk);
+
+  # ---- traps.
+  readOnly = either m1Load.current m1Lr.current;
+  xCause = S.choose [(is xInsn.current 115,c 4 11),(is xInsn.current 1048691,c 4 3)] (c 4 2);
+  badRaw = mux short (H.zext 32 (H.trunc 16 xRaw.current)) xRaw.current;
+  xValue = S.choose [(is xInsn.current 115,S.zero),(is xInsn.current 1048691,xPc.current)] badRaw;
+  trapCause = S.choose [(irq,H.inputBits "irq_cause" 4),(dataFault,mux readOnly (c 4 5) (c 4 7)),
+    (alignTrap,mux readOnly (c 4 4) (c 4 6)),(xTrap,xCause)] (c 4 1);
+  trapValue = S.choose [(irq,S.zero),(either dataFault alignTrap,savedAddr.current),(xTrap,xValue)]
+    (mux firstBad headPc.current (H.add headPc.current (H.const32 2)));
+  trapAt = S.choose [(irq,m1Target.current),(either dataFault alignTrap,m1Pc.current),(xTrap,xPc.current)] headPc.current;
+
+  # ---- the fetch unit.
+  fetched = both fetching.current ack;
+  entry = fn at x y -> H.bit 0 (H.shr (mux (H.bit 6 at) y.current x.current) (H.zext 32 (H.slice 5 1 at)));
+  bitOf = fn index x y -> H.bit 0 (H.shr (mux (H.bit 5 index) y.current x.current) (H.zext 32 (H.trunc 5 index)));
+  decoded = mux headShort (H.input32 "expanded") head;
+  aim = Tg.decode head;
+  headJal = case aim of (jal,_,_) -> jal;
+  headBranch = case aim of (_,branch,_) -> branch;
+  headOffset = case aim of (_,_,offset) -> offset;
+  # `flush` of the pipelined core: the queue starts again from where the
+  # program goes.
+  flush = either redo halted;
+  pcNext = mux halted (H.input32 "trap_vector") m1Target.current;
+  # D: the head leaves the queue. A mark on its last halfword says F1
+  # already went where the table said; that stands if the instruction is
+  # the one the table learnt there, bit for bit (same place, same bits:
+  # same target). A mark on the first half of a long instruction is a
+  # stale entry (`stray`): the halves behind it are not this instruction's.
+  headRaw = mux headShort (H.zext 32 (view 0)) head;
+  lastMark = mux headShort (markAt 0) (markAt 1);
+  sameInsn = H.eq headRaw pRaw.current;
+  good = both lastMark sameInsn;
+  stray = all3 some (inv headShort) (both (markAt 0) (inv firstBad));
+  strayNow = both stray (inv dGo.current);
+  dTaken = either headJal (both headBranch (entry headPc.current highA highB));
+  pop = all3 headReady (inv stray) (both (inv dGo.current) (inv skidFull.current));
+  # Fetch went the wrong way behind this instruction: a guess that does not
+  # stand, or a jump the table did not know.
+  wrong = both pop (mux lastMark (inv sameInsn) dTaken);
+  dEvent = either strayNow wrong;
+  guessed = either good dTaken;
+  seqPc = H.add headPc.current (mux headShort (H.const32 2) (H.const32 4));
+  aimPc = H.add headPc.current headOffset;
+  afterWord = H.add (H.slice 31 2 headPc.current) (H.zext 30 (H.bit 1 headPc.current));
+  # Three ways to a new fetch address. `clearing` empties the queue and F2:
+  # the back end's flush, or D's event of the clock before. `predGo` only
+  # turns fetch: the word in F2 came with a guess.
+  clearing = either flush dGo.current;
+  predGo = both inPred.current (inv clearing);
+  refill = either clearing predGo;
+  refillPc = mux flush pcNext (mux dGo.current dTarget.current pTarget.current);
+  # Without the back end's flush, which comes late in the clock and has
+  # the last word wherever a word that arrives is used.
+  arrive = all3 fetched (inv discard.current) (inv (either dGo.current inPred.current));
+  # The queue a clock on: the view, less the head if it left.
+  step = fn f n -> mux pop (mux headShort (f (n + 1)) (f (n + 2))) (f n);
+  row = fn f -> L.fold (fn acc n -> H.concat (step f n) acc) (step f 0) [1,2,3,4,5];
+  pairOf = fn n -> H.concat (step view (n + 1)) (step view n);
+  countNext = H.sub total (mux pop (mux headShort (c 3 1) (c 3 2)) (c 3 0));
+  # F1: the table (core.fpr holds its three memories), read at the address
+  # being fetched. An entry is for the word a learnt jump ends in.
+  tagQ = H.input32 "bt_tag_q";
+  tableAt = H.slice 7 2 fetchAt.current;
+  learnt = both (bitOf tableAt validA validB) (H.eq (H.trunc 24 tagQ) (H.slice 31 8 fetchAt.current));
+  endsHigh = H.bit 24 tagQ;
+  likely = either (H.bit 25 tagQ) (bitOf (H.slice 31 26 tagQ) highA highB);
+  predict = all3 (both learnt likely) (either endsHigh (inv upper.current)) (both (inv fault) (inv pPending.current));
+  follow1 = both arrive predict;
+  refillAt = H.bitAnd refillPc (H.const32 4294967292);
+  afterAt = fetchAfter.current;
+  nextAt = S.choose [(refill,refillAt),(arrive,afterAt)] fetchAt.current;
+  nextAfter = S.choose [(refill,H.add refillAt (H.const32 4)),(arrive,H.add fetchAfter.current (H.const32 4))] fetchAfter.current;
+  flight = both fetching.current (inv discard.current);
+  lookAt = mux dGo.current dTarget.current (mux inPred.current pTarget.current (mux flight afterAt fetchAt.current));
+  inFlight = both fetching.current (inv ack);
+  pending = both accessing.current (inv ack);
+  lineEnd = is (H.slice 4 2 onBus.current) 7;
+  # Room for one more word: the queue holds six halves, and what is in the
+  # queue, in F2 and on the bus must fit with it.
+  occupancy = H.add (H.zext 4 total) (mux flight (c 4 2) (c 4 0));
+  room = both (S.anyOf occupancy [0,1,2,3,4]) (either (inv fetching.current) (either discard.current (inv lineEnd)));
+  sound = both (is faults.current 0) (inv (both inValid.current inFault.current));
+  # No fetch starts while X holds WFI. A guess turns fetch but empties
+  # nothing, so its first fetch waits for room like any other.
+  want = either clearing (both (both room sound) (inv (both xValid.current wfi)));
+  starts = all3 mem (inv skip) (inv badAlign);
+  entering = both fire starts;
+  continuing = both owed (inv answered);
+  dataNext = either entering (either continuing m1Prep.current);
+  occupied = either inFlight pending;
+  begin = both (both want (inv dataNext)) (inv occupied);
+  lookedAhead = either (inv (either fetching.current accessing.current)) ahead.current;
+  aheadNext = S.choose [(begin,both lookedAhead (inv flush)),(either inFlight pending,inv ahead.current)] (H.constBool False);
+  dataIssue = both dataNext (inv inFlight);
+  requestAddress = mux inFlight onBus.current nextAt;
+  # A branch that retires teaches its counter.
+  branchDone = both retire (is (H.trunc 7 m1Insn.current) 99);
+  went = H.eq m1Guessed.current m1Straight.current;
+  at = m1Pc.current;
+  line = H.shl (H.const32 1) (H.zext 32 (H.slice 5 1 at));
+  high = entry at highA highB;
+  low = entry at lowA lowB;
+  highNext = mux went (either high low) (both high low);
+  lowNext = mux went (either high (inv low)) (both high (inv low));
+  plane = fn r top bit -> r.bindNextEn (both branchDone (H.eq (H.bit 6 at) (c 1 top)))
+    (mux bit (H.bitOr r.current line) (H.bitAnd r.current (H.bitNot line)));
+  # Which of the table's 64 entries hold something: a bit each, so that an
+  # entry never written is never believed.
+  tableLine = H.shl (H.const32 1) (H.zext 32 (H.trunc 5 tWord.current));
+  known = fn r top -> r.bindNextEn (both tWrite.current (H.eq (H.bit 5 tWord.current) (c 1 top)))
+    (mux tSet.current (H.bitOr r.current tableLine) (H.bitAnd r.current (H.bitNot tableLine)));
+
+  # ---- R: the register file read.
+  bitFor = fn index -> H.shl (H.const32 1) (H.zext 32 index);
+  read = fn index name ->
+    stored = mux (inv (is (H.bitAnd written.current (bitFor index)) 0)) (H.input32 name) S.zero;
+    mux (both wEn.current (H.eq wRd.current index)) wValue.current stored;
+  slotRs1 = H.slice 19 15 staged.current;
+  slotRs2 = H.slice 24 20 staged.current;
+  # Where an operand of the slot's instruction will be found once it is in
+  # X: behind the youngest older instruction that writes its register. The
+  # one in X now is in M1 then; the one in M1 is in M2 if it retires now;
+  # the one in M2 is in W. What W writes now, `read` takes.
+  writesRd = xWrites.current;
+  onward = mux retire (c 2 2) (c 2 1);
+  from = fn index -> S.choose [(all3 xValid.current writesRd (H.eq xRd index),c 2 1),
+    (all3 m1Valid.current m1Writes.current (H.eq m1Rd index),onward),
+    (all3 m2Valid.current m2Writes.current (H.eq m2Rd.current index),c 2 3)] (c 2 0);
+  follow = fn r -> S.decode r.current [(1,onward),(2,c 2 3)] (c 2 0);
+
+  # ---- M2: the value.
+  byteShift = H.zext 32 (H.concat m2Lane.current (c 3 0));
+  cut = H.shr old.current byteShift;
+  loadData = S.decode m2Funct.current [(0,H.sext 32 (H.slice 7 0 cut)),(1,H.sext 32 (H.slice 15 0 cut)),
+    (4,H.zext 32 (H.slice 7 0 cut)),(5,H.zext 32 (H.slice 15 0 cut))] old.current;
+  wb = S.choose [(m2Mul.current,H.sub product.current fix2.current),(m2Sc.current,H.zext 32 m2Failed.current),
+    (m2Old.current,old.current),(m2Load.current,loadData)] m2Value.current;
+
+  # ---- the multiplier: products at the end of X, sum at the end of M1.
+  lo = fn x -> H.zext 32 (H.trunc 16 x);
+  hi = fn x -> H.zext 32 (H.slice 31 16 x);
+  mid = H.add (hi mulLL.current) (H.add (lo mulLH.current) (lo mulHL.current));
+  top = H.add mulHH.current (H.add (hi mid) (H.add (hi mulLH.current) (hi mulHL.current)));
+  bottom = H.concat (H.trunc 16 mid) (H.trunc 16 mulLL.current);
+  signedA = both (S.anyOf funct [1,2]) (H.bit 31 a);
+  signedB = both (is funct 1) (H.bit 31 b);
+
+  result = mux divOp (H.input32 "div_result") (H.input32 "alu_result");
+  slow = either (either load mulOp) (either atomic system);
+  marksRd = xMarks.current;
+  ends = either retire (either dataFault alignTrap);
+  H.elaborateSeq [
+    # R to X.
+    xValid.bindNext (mux kill (H.constBool False) (mux xLoad slotFull.current (both xValid.current (inv fire)))),
+    xInsn.bindNextEn xLoad staged.current,
+    xRaw.bindNextEn xLoad slotRaw.current,
+    xPc.bindNextEn xLoad slotPc.current,
+    xAfter.bindNextEn xLoad slotAfter.current,
+    xSerial.bindNextEn xLoad preSerial,
+    xSure.bindNextEn xLoad (both (H.inputBool "pre_valid") (either (inv (is sOp 115)) (is (H.slice 14 12 staged.current) 0))),
+    xLoadOp.bindNextEn xLoad (H.inputBool "pre_load"),
+    xStore.bindNextEn xLoad (H.inputBool "pre_store"),
+    xAtomic.bindNextEn xLoad (H.inputBool "pre_atomic"),
+    xLr.bindNextEn xLoad (H.inputBool "pre_lr"),
+    xSc.bindNextEn xLoad (H.inputBool "pre_sc"),
+    xDiv.bindNextEn xLoad (H.inputBool "pre_divide"),
+    xMul.bindNextEn xLoad preMul,
+    xSystem.bindNextEn xLoad (is sOp 115),
+    xWfi.bindNextEn xLoad (is staged.current wfiCode),
+    xUsesA.bindNextEn xLoad (inv (S.anyOf sOp [55,23,111])),
+    xUsesB.bindNextEn xLoad (S.anyOf sOp [99,35,51,47]),
+    xMarks.bindNextEn xLoad preMarks,
+    xWrites.bindNextEn xLoad (both preMarks (inv (is (H.slice 11 7 staged.current) 0))),
+    xOk.bindNext (all3 xValid.current alone (both valid (inv (either kill (either fire xLoad))))),
+    xGuessed.bindNextEn xLoad slotGuess.current,
+    aReg.bindNext (mux xLoad (read slotRs1 "rs1_q") (mux (is srcA.current 3) wValue.current aReg.current)),
+    bReg.bindNext (mux xLoad (read slotRs2 "rs2_q") (mux (is srcB.current 3) wValue.current bReg.current)),
+    srcA.bindNext (mux xLoad (from slotRs1) (follow srcA)),
+    srcB.bindNext (mux xLoad (from slotRs2) (follow srcB)),
+    divRun.bindNext (both (inv (either kill (either fire xLoad))) (either divRun.current divStart)),
+    # X to M1.
+    m1Valid.bindNext (mux fire (H.constBool True) (both m1Valid.current (inv ends))),
+    m1Insn.bindNextEn fire xInsn.current,
+    m1Short.bindNextEn fire short,
+    m1Pc.bindNextEn fire xPc.current,
+    m1Target.bindNextEn fire (H.input32 "next_pc"),
+    m1Straight.bindNextEn fire (H.eq (H.inputBool "redirect") xGuessed.current),
+    m1Guessed.bindNextEn fire xGuessed.current,
+    m1Value.bindNextEn fire result,
+    m1Fast.bindNextEn fire (inv slow),
+    m1Writes.bindNextEn fire writesRd,
+    m1Marks.bindNextEn fire marksRd,
+    m1Bad.bindNextEn fire badAlign,
+    entered.bindNext fire,
+    touchedNew.bindNext (behind (H.slice 31 2 addr)),
+    touchedOld.bindNext (behind storeWord),
+    m1Bus.bindNext (S.choose [(fire,starts),(m1Prep.current,H.constBool True),(okAnswer,H.constBool False)] m1Bus.current),
+    m1Amo.bindNextEn fire (both atomic (inv (either lr sc))),
+    m1Second.bindNext (S.choose [(fire,H.constBool False),(both okAnswer firstHalf,H.constBool True)] m1Second.current),
+    m1Prep.bindNext (both okAnswer firstHalf),
+    m1Serial.bindNextEn fire serial,
+    m1Load.bindNextEn fire load,
+    m1Lr.bindNextEn fire lr,
+    m1Sc.bindNextEn fire sc,
+    m1Atomic.bindNextEn fire atomic,
+    m1Mul.bindNextEn fire mulOp,
+    m1System.bindNextEn fire system,
+    m1Store.bindNextEn fire (either store (both atomic (both (inv lr) (inv skip)))),
+    savedAddr.bindNextEn fire addr,
+    savedWrite.bindNext (S.choose [(m1Prep.current,H.constBool True),(fire,either store sc)] savedWrite.current),
+    savedMask.bindNext (S.choose [(m1Prep.current,c 4 15),(fire,H.inputBits "mask" 4)] savedMask.current),
+    savedData.bindNext (S.choose [(m1Prep.current,H.input32 "amo_data"),(fire,H.input32 "store_data")] savedData.current),
+    old.bindNextEn (both okAnswer (inv savedWrite.current)) rdata,
+    reservation.bindNextEn (both okAnswer m1Lr.current) savedAddr.current,
+    reserved.bindNext (S.choose [(either (all3 fire (inv badAlign) (either sc (either store (both atomic (inv lr))))) halted,H.constBool False),
+      (both okAnswer m1Lr.current,H.constBool True)] reserved.current),
+    scFailure.bindNextEn (both fire sc) failed,
+    rewritten.bindNext (both (inv ends) stale),
+    # M1 to M2 to W: these never wait.
+    m2Valid.bindNext retire,
+    m2Writes.bindNext m1Writes.current,
+    m2Rd.bindNext m1Rd,
+    m2Fast.bindNext m1Fast.current,
+    m2Value.bindNext (mux m1System.current (H.input32 "csr_old") m1Value.current),
+    m2Load.bindNext m1Load.current,
+    m2Mul.bindNext m1Mul.current,
+    m2Sc.bindNext m1Sc.current,
+    m2Old.bindNext (both m1Atomic.current (inv m1Sc.current)),
+    m2Failed.bindNext scFailure.current,
+    m2Funct.bindNext (H.slice 14 12 m1Insn.current),
+    m2Lane.bindNext (H.trunc 2 savedAddr.current),
+    wEn.bindNext (both m2Valid.current m2Writes.current),
+    wRd.bindNext m2Rd.current,
+    wValue.bindNext wb,
+    written.bindNextEn wEn.current (H.bitOr written.current (bitFor wRd.current)),
+    mulLL.bindNext (H.mul (lo a) (lo b)), mulLH.bindNext (H.mul (lo a) (hi b)),
+    mulHL.bindNext (H.mul (hi a) (lo b)), mulHH.bindNext (H.mul (hi a) (hi b)),
+    fix1.bindNext (H.add (mux signedA b S.zero) (mux signedB a S.zero)),
+    fix2.bindNext fix1.current,
+    product.bindNext (mux (is (H.slice 14 12 m1Insn.current) 0) bottom top),
+    # Traps: one clock of `trap_enter` after the clock that finds one.
+    trapping.bindNext trapNow,
+    trapPc.bindNextEn trapNow trapAt,
+    cause.bindNextEn trapNow trapCause,
+    interrupt.bindNextEn trapNow irq,
+    tval.bindNextEn trapNow trapValue,
+    # The slot and the one behind it. X takes the slot; the slot takes the
+    # one behind, or what leaves the queue.
+    staged.bindNext (mux xLoad (mux skidFull.current skid.current decoded) (mux slotFull.current staged.current decoded)),
+    slotRaw.bindNext (mux xLoad (mux skidFull.current skidRaw.current head) (mux slotFull.current slotRaw.current head)),
+    slotPc.bindNext (mux xLoad (mux skidFull.current skidPc.current headPc.current) (mux slotFull.current slotPc.current headPc.current)),
+    slotAfter.bindNext (mux xLoad (mux skidFull.current skidAfter.current afterWord) (mux slotFull.current slotAfter.current afterWord)),
+    slotGuess.bindNext (mux xLoad (mux skidFull.current skidGuess.current guessed) (mux slotFull.current slotGuess.current guessed)),
+    slotFull.bindNext (both (inv flush) (mux xLoad (either skidFull.current pop) (either slotFull.current pop))),
+    skid.bindNextEn (inv skidFull.current) decoded,
+    skidRaw.bindNextEn (inv skidFull.current) head,
+    skidPc.bindNextEn (inv skidFull.current) headPc.current,
+    skidAfter.bindNextEn (inv skidFull.current) afterWord,
+    skidGuess.bindNextEn (inv skidFull.current) guessed,
+    skidFull.bindNext (all3 (inv flush) (inv xLoad) (either skidFull.current (both pop slotFull.current))),
+    headPc.bindNext (S.choose [(clearing,mux flush pcNext dTarget.current),(pop,mux good pTarget.current seqPc)] headPc.current),
+    # D's event, and what the table is told the clock after.
+    dGo.bindNext (both (inv flush) dEvent),
+    dTarget.bindNextEn dEvent (mux strayNow headPc.current (mux dTaken aimPc seqPc)),
+    tWrite.bindNext dEvent,
+    tSet.bindNextEn dEvent (both (inv strayNow) dTaken),
+    tWord.bindNextEn dEvent (mux strayNow (H.slice 31 2 headPc.current)
+      (H.add (H.slice 31 2 headPc.current) (H.zext 30 (both (inv headShort) (H.bit 1 headPc.current))))),
+    tHalf.bindNextEn dEvent (mux headShort (H.bit 1 headPc.current) (inv (H.bit 1 headPc.current))),
+    tJal.bindNextEn dEvent headJal,
+    tCtr.bindNextEn dEvent (H.slice 6 1 headPc.current),
+    tRaw.bindNextEn dEvent headRaw,
+    known validA 0,known validB 1,
+    plane highA 0 highNext,plane highB 1 highNext,plane lowA 0 lowNext,plane lowB 1 lowNext,
+    # F2.
+    inWord.bindNextEn arrive rdata,
+    inFault.bindNextEn arrive fault,
+    inUpper.bindNextEn arrive upper.current,
+    inHalf.bindNextEn arrive endsHigh,
+    inValid.bindNext (both arrive (inv flush)),
+    inPred.bindNext (both follow1 (inv flush)),
+    pTarget.bindNextEn follow1 (H.input32 "bt_target_q"),
+    pRaw.bindNextEn follow1 (H.input32 "bt_raw_q"),
+    pPending.bindNext (S.choose [(clearing,never),(follow1,H.constBool True),(either (both pop lastMark) strayNow,never)] pPending.current),
+    # The queue and the bus.
+    queueLow.bindNext (mux clearing (c 32 0) (pairOf 0)),
+    queueHigh.bindNext (mux clearing (c 32 0) (pairOf 2)),
+    queueTop.bindNext (mux clearing (c 32 0) (pairOf 4)),
+    faults.bindNext (mux clearing (c 6 0) (row badAt)),
+    marked.bindNext (mux clearing (c 6 0) (row markAt)),
+    count.bindNext (mux clearing (c 3 0) countNext),
+    upper.bindNext (mux refill (H.bit 1 refillPc) (mux arrive never upper.current)),
+    fetchAt.bindNext nextAt,
+    ahead.bindNext aheadNext,
+    fetchAfter.bindNext nextAfter,
+    onBus.bindNext requestAddress,
+    recentA.bindNextEn arrive (H.slice 31 2 fetchAt.current),
+    recentB.bindNextEn arrive recentA.current,
+    recentC.bindNextEn arrive recentB.current,
+    recentD.bindNextEn arrive recentC.current,
+    fetching.bindNext (either inFlight begin),
+    accessing.bindNext dataIssue,
+    discard.bindNext (both (either discard.current refill) inFlight)]
+    ([("rs1",slotRs1),("rs2",slotRs2),("a",a),("bdata",b),
+     ("x_insn",xInsn.current),("x_pc",xPc.current),("x_short",short),
+     ("bus_valid",either fetching.current accessing.current),
+     ("bus_write",both accessing.current savedWrite.current),
+     ("bus_addr",mux accessing.current savedAddr.current onBus.current),
+     ("bus_mask",savedMask.current),("bus_wdata",savedData.current),
+     ("bus_fetch",fetching.current),("bus_atomic",both accessing.current m1Atomic.current),
+     # What the system, the CSR file and the trace look at: the instruction
+     # that retires, or with M1 empty the one in X.
+     ("instruction",mux m1Valid.current m1Insn.current xInsn.current),
+     ("pc",mux halted trapPc.current (mux m1Valid.current m1Pc.current xPc.current)),
+     ("short_insn",m1Short.current),("halfword",H.trunc 16 head),
+     ("memory_word",old.current),("div_start",divStart),
+     ("exec",both here (either (inv serial) alone)),("csr_exec",all3 early serial system),("slot_insn",staged.current),("a_kept",aReg.current),
+     ("retire",retire),("ext_retire",retire),("rf_write",both retire m1Marks.current),("wb",wb),
+     ("w_en",wEn.current),("w_rd",wRd.current),("w_data",wValue.current),
+     ("halted",H.constBool False),("trap_enter",halted),("trap_cause",cause.current),
+     ("trap_interrupt",interrupt.current),("trap_value",tval.current),
+     ("fetch_pc",lookAt),("bus_ahead",ahead.current),
+     ("bt_raddr",tableAt),("bt_waddr",H.trunc 6 tWord.current),("bt_wen",both tWrite.current tSet.current),
+     ("bt_wtag",H.concat tCtr.current (H.concat tJal.current (H.concat tHalf.current (H.slice 29 6 tWord.current)))),
+     ("bt_wraw",tRaw.current),("bt_wtarget",dTarget.current)]
+    + (if perf then [("perf_starve",quiet),("perf_data",either owed m1Prep.current),
+        ("perf_long",both here divOp),("perf_access",entering),("perf_split",flush),("perf_sleep",asleep),
+        ("perf_branch",branchDone),("perf_taken",both branchDone went),
+        ("perf_jump",both retire (is (H.trunc 7 m1Insn.current) 111)),
+        ("perf_indirect",both retire (is (H.trunc 7 m1Insn.current) 103)),
+        ("perf_write",both (either owed m1Prep.current) savedWrite.current),
+        ("perf_store",both retire m1Store.current)] else Nil)).

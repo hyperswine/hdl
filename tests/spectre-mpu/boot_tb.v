@@ -73,6 +73,22 @@ module boot_tb;
             if(hold==4) begin taken<=1; fills<=1; stores<=1; end
         end
         if(taken) begin beat<=1; word<=0; dq<=32'habcdef01; end
+`ifdef CACHE_KEEP
+        // Stores kept in the cache: the four stores land in the line the
+        // load filled and none asks for memory, so they are checked where
+        // the cache takes them.
+        if(dut.mem_req) $fatal(1,"a kept store asked for memory");
+        if(dut.bus_valid && dut.bus_write && dut.ack && dut.bus_addr[31]) begin
+            if(dut.bus_addr!==32'h80000000+4*stores || fills!=1 || dut.bus_mask!==15 || dut.vx!==48'h000d00070007 ||
+               dut.bus_wdata!==(stores==1 ? 32'habcdef01 : stores==2 ? 21 : stores==3 ? 10 : -7))
+                $fatal(1,"kept store %h at %h vector %h",dut.bus_wdata,dut.bus_addr,dut.vx);
+            stores<=stores+1;
+            if(stores==4) begin
+                $display("PASS Builtin ROM, length and CRC rejection, UART recovery, prefetch, OP-V, a stalled fill and kept stores");
+                $finish;
+            end
+        end
+`endif
         delay<=dut.mem_req && !ready ? delay+1 : 0;
         if(ready) begin
             if(!dut.mem_req || dut.mem_addr!==32'h80000000+4*stores ||

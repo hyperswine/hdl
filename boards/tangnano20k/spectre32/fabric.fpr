@@ -36,6 +36,11 @@ mapped ahead rom scratch regions responders deny =
   mappedWithRam ahead rom scratch sdram regions responders deny.
 
 mappedWithRam ahead rom scratch ram regions responders deny =
+  withLocalStage False ahead rom scratch ram regions responders deny.
+
+# Optional registered local memory replies. Hold the request for one more
+# clock, without writing twice. The device and SDRAM paths are unchanged.
+withLocalStage delayed ahead rom scratch ram regions responders deny =
   addr = H.input32 "bus_addr";
   valid = H.inputBool "bus_valid";
   wr = H.inputBool "bus_write";
@@ -78,18 +83,30 @@ mappedWithRam ahead rom scratch ram regions responders deny =
   pre = if ahead then [primed.bindNext (S.inv valid),tag.bindNext spec] else Nil;
   fastAck = if ahead then either localAck.current hit else localAck.current;
   fastData = if ahead then either fromFast.current hit else fromFast.current;
-  H.elaborateSeq (pre + [
+  sent = H.register "local_done" 1 0;
+  sampled = H.register "local_data" 32 0;
+  finishing = if delayed then sent.current else H.constBool False;
+  # Keep the bypass case structurally identical to the original fabric.
+  accepted = if delayed then either fastAck finishing else fastAck;
+  wrote = if delayed then either finishing localAck.current else localAck.current;
+  replyAck = if delayed then finishing else fastAck;
+  capture = if delayed then [
+    sent.bindNext fastAck,
+    sampled.bindNext (mux fastData (H.input32 "fast_data") (H.input32 "boot_data"))] else Nil;
+  localValues = if delayed then [(finishing,sampled.current)]
+    else [(fastData,H.input32 "fast_data"),(localAck.current,H.input32 "boot_data")];
+  H.elaborateSeq (capture + pre + [
     step.bindNext (S.choose [(start,c 2 1),(selected,c 2 2)] (c 2 0)),
-    localAck.bindNext (both valid (both local (S.inv fastAck))),
+    localAck.bindNext (both valid (both local (S.inv accepted))),
     fromRam.bindNext isRam,fromBoot.bindNext isBoot,fromFast.bindNext isFast,
     take heldAddr addr,take heldData (H.input32 "bus_wdata"),take heldMask (H.inputBits "bus_mask" 4),take heldWrite wr,
     take heldFetch (either denied (H.inputBool "bus_fetch")),
     answer.bindNext reply,fault.bindNext refuse]) ([
-    ("ack",either ready (either fastAck (both fromRam.current (H.inputBool "ram_done")))),
+    ("ack",either ready (either replyAck (both fromRam.current (H.inputBool "ram_done")))),
     ("fault",both ready fault.current),
-    ("rdata",S.choose [(if ahead then both fromRam.current (S.inv hit) else fromRam.current,H.input32 "ram_data"),(fastData,H.input32 "fast_data"),(localAck.current,H.input32 "boot_data")] answer.current),
+    ("rdata",S.choose ([(if ahead then both fromRam.current (S.inv hit) else fromRam.current,H.input32 "ram_data")] + localValues) answer.current),
     ("ram_req",both valid isRam),
     ("fast_addr",if ahead then mux valid index spec else index),
-    ("fast_write",mux (both (both valid wr) (both isFast (S.inv localAck.current))) (H.inputBits "bus_mask" 4) (c 4 0)),
+    ("fast_write",mux (both (both valid wr) (both isFast (S.inv wrote))) (H.inputBits "bus_mask" 4) (c 4 0)),
     ("io_addr",heldAddr.current),("io_wdata",heldData.current),("io_mask",heldMask.current),("io_write",heldWrite.current)]
     + List.map (fn pair -> case pair of (name,hit) -> ("select_{name}",both selected hit)) chosen).

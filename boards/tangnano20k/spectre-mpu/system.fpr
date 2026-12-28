@@ -29,7 +29,16 @@ parseMhz s = case s of
   | "99" -> 99
   | _ -> error "expected 54, 72, 81, 90 or 99 MHz".
 boardArgs = case Program.args Unit of
-    [m,p,l,d,"two"] -> [m,p,l,d]
+    [m,p,l,d,"local-stage"] -> [m,p,l,d]
+  | [m,p,l,d,"queue"] -> [m,p,l,d]
+  | [m,p,l,d,"two-queue"] -> [m,p,l,d]
+  | [m,p,l,d,"two"] -> [m,p,l,d]
+  | [m,p,l,d,"split"] -> [m,p,l,d]
+  | [m,p,l,d,"queue-split"] -> [m,p,l,d]
+  | [m,p,l,d,"keep"] -> [m,p,l,d]
+  | [m,p,l,d,"two-keep"] -> [m,p,l,d]
+  | [m,p,l,d,"keep-hit"] -> [m,p,l,d]
+  | [m,p,l,d,"two-keep-hit"] -> [m,p,l,d]
   | args -> args.
 mhz = case boardArgs of
     [s] -> parseMhz s
@@ -69,7 +78,9 @@ devices = [("serial","uart",Serial.circuit uartDivider),("sd","spi",Spi.circuit)
 memoryConfig : Ram.Config .
 memoryConfig = {
   geometry = True, cacheFills = True, scale = 2,
-  video = True, pipelined = True, clockMHz = mhz, casLatency = cas, registeredPins = pinned
+  video = True, pipelined = True, clockMHz = mhz, casLatency = cas, registeredPins = pinned,
+  # A cache that keeps stores writes whole lines back.
+  lineWrites = Cache.keep
 }.
 memory = Ram.configured memoryConfig.
 inputs = [("uart_rx",1),("sd_dat0",1)].
@@ -103,7 +114,8 @@ system words =
       + (if name == "pins" then [("point",T.ref "cpu_point")] else Nil)
       + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
   master = [
-    T.instanceOf "rv32imac" "cpu" Nil (Mpu.cpuPins (extra + [("fetch_pc",32),("bus_ahead",1),("perf_miss",1),("perf_wait",1)])),
+    T.instanceOf "rv32imac" "cpu" Nil (Mpu.cpuPins (extra + [("fetch_pc",32),("bus_ahead",1),("perf_miss",1),("perf_wait",1)]
+      + List.map (fn n -> (n,1)) Cache.portPins)),
     T.graphInstance "shader" "vertex" shader Mpu.restart];
   localMemory = [
     T.syncRom "boot_rom" 10 32 words "clk" (T.select "bus_addr" 11 2) "boot_data",

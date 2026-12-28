@@ -30,7 +30,7 @@ case "${1:-build}" in
         mkdir -p "$out/sd"
         cd "$out/sd"
         cp "$rom" boot.bin ;;
-    qos)
+    qos|qos-sd)
         mhz=${SPECTRE_MHZ:-72}
         case "$mhz" in
             54|72|81|90|99) ;;
@@ -38,17 +38,22 @@ case "${1:-build}" in
         esac
         if [ "$mhz" -gt 72 ]; then echo "SPECTRE_MHZ=$mhz is a clock trial: not proven on a board" >&2; fi
         # SPECTRE_BUILD names the output folder, so trials can sit side by side.
-        dir=${SPECTRE_BUILD:-qos}
-        mkdir -p "$dir"; cd "$dir" ;;
+        dir=${SPECTRE_BUILD:-$1}
+        mkdir -p "$dir"; cd "$dir"
+        if [ "$1" = qos-sd ]; then
+            rom=${SPECTRE_SD_ROM:?Set SPECTRE_SD_ROM to the matching QOS ROM}
+            test -s "$rom" && test "$(wc -c <"$rom")" -le 4096 || exit 1
+            cp "$rom" boot.bin
+        fi ;;
     build|sim|torture) mhz=${SPECTRE_MHZ:-54} ;;
-    *) echo "Usage: $0 [build|app|sim|torture|sd|qos|quiet]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [build|app|sim|torture|sd|qos|qos-sd|quiet]" >&2; exit 2 ;;
 esac
-if [ "${1:-}" != sd ]; then sh "$here/firmware/build.sh" boot; fi
+if [ "${1:-}" != sd ] && [ "${1:-}" != qos-sd ]; then sh "$here/firmware/build.sh" boot; fi
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$tools" python3 -c 'from verify import palette; print("\n".join(c.hex() for c in palette()))' >palette.hex
 cp "$here/gpu/output.v" "$here/gpu/wide_scanout.v" .
 cp "$here/gpu/scene_mul.v" .
 dsp=45
-if [ "${1:-}" = qos ]; then
+if [ "${1:-}" = qos ] || [ "${1:-}" = qos-sd ]; then
     cp "$here/gpu/qos_stream.v" triangle_stream.v
     dsp=13
 else
@@ -63,6 +68,41 @@ case "${SPECTRE_CACHE:-direct}" in
     two) cache_arg=two; cache_map='setattr -set ram_style "distributed" system/c:other_tags;' ;;
     *) echo "expected SPECTRE_CACHE=direct or two" >&2; exit 1 ;;
 esac
+case "${SPECTRE_STORES:-1}" in
+    1) ;;
+    2) cache_arg=${cache_arg:+two-}queue ;;
+    # keep: stores to banks 0 to 2 stay in the cache and a line is written
+    # to SDRAM when it has to make room (cache.fpr). A trial. The scene
+    # profile's geometry engine reads its vertices from bank 0 behind the
+    # cache, so only the QOS profile may be built with it; `sim` and
+    # `torture` run it for the tests that do not depend on that.
+    # keep-hit: only a store that finds its line stays; one that does not
+    # goes to SDRAM as before and the line stays absent.
+    keep|keep-hit)
+        case "${1:-build}" in
+            qos|qos-sd|sim|torture) cache_arg=${cache_arg:+two-}${SPECTRE_STORES} ;;
+            *) echo "SPECTRE_STORES=keep is for the QOS profile: the scene profile reads vertices behind the cache" >&2; exit 2 ;;
+        esac ;;
+    *) echo "expected SPECTRE_STORES=1, 2, keep or keep-hit" >&2; exit 2 ;;
+esac
+case "${SPECTRE_LOCAL_STAGE:-0}" in
+    0) ;;
+    1) test -z "$cache_arg" || { echo "local stage trial requires direct cache and one store" >&2; exit 2; }
+       cache_arg=local-stage ;;
+    *) echo "expected SPECTRE_LOCAL_STAGE=0 or 1" >&2; exit 2 ;;
+esac
+# SPECTRE_CPU=pipe3-split, pipe7-split: pipe3 and pipe7 with a fetch port of
+# their own into the cache, so a fetch and a data access overlap. The cache
+# gets a second copy of its lanes and tags for it (cache.fpr), which leaves
+# no block RAM for the two-way cache.
+case "${SPECTRE_CPU:-multicycle}" in
+    *-split)
+        case "$cache_arg" in
+            '') cache_arg=split ;;
+            queue) cache_arg=queue-split ;;
+            *) echo "the fetch port needs the direct cache (SPECTRE_CACHE=direct, no local stage, no kept stores)" >&2; exit 2 ;;
+        esac ;;
+esac
 "${FPR:-fpr}" run "$here/system.fpr" "$mhz" "$psda" "$cas" "$pins" $cache_arg >board.il
 # SPECTRE_PERF=1: the core with clock and miss counters, read as
 # mhpmcounter3..10 (components/improved-rv32imac/perf.fpr). For measuring,
@@ -72,10 +112,16 @@ perf=${SPECTRE_PERF:-0}
 # (components/pipelined-rv32imac), three clocks an instruction.
 # SPECTRE_CPU=pipe2: the same with a decode slot, two clocks.
 # SPECTRE_CPU=pipe3: pipe2 with the branch predictor.
+# SPECTRE_CPU=pipe4: experimental integer execute/retire overlap.
+# SPECTRE_CPU=pipe5: pipe4 with eight return addresses.
+# SPECTRE_CPU=pipe6: pipe5 with a registered request address.
+# SPECTRE_CPU=pipe7: pipe6 with a separate short ALU result for forwarding.
+# SPECTRE_CPU=staged: pipe3's fetch unit with the back end R X M1 M2 W
+# (components/staged-rv32imac). A trial, simulated only; no counters.
 cpu=${SPECTRE_CPU:-multicycle}
 case "$cpu" in
-    multicycle|pipe|pipe2|pipe3) ;;
-    *) echo "expected SPECTRE_CPU=multicycle, pipe, pipe2 or pipe3" >&2; exit 1 ;;
+    multicycle|pipe|pipe2|pipe3|pipe4|pipe5|pipe6|pipe7|pipe3-split|pipe7-split|staged) ;;
+    *) echo "expected SPECTRE_CPU=multicycle, pipe, pipe2, pipe3, pipe4, pipe5, pipe6, pipe7, pipe3-split, pipe7-split or staged" >&2; exit 1 ;;
 esac
 if [ "$cpu" != multicycle ]; then
     if [ "$perf" = 1 ]; then "${FPR:-fpr}" run "$here/core.fpr" "$cpu" perf >cpu.il
@@ -94,8 +140,14 @@ if [ "${1:-}" = sim ]; then
     sh "$here/firmware/build.sh" scene
     CAS=$cas MHZ=$mhz PINS=$pins PERF=$perf CPU=${SPECTRE_CPU:-multicycle} exec sh "$root/tests/spectre-mpu/sim.sh"
 fi
-yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv scene_mul.v output.v wide_scanout.v triangle_stream.v; '"$cache_map"' synth_gowin -nodsp -top top -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count '"$dsp"' t:MULT18X18' >/dev/null
+# Keep the requested LUT bound beside this build for gowin_timing.py.
+maxlut=${SPECTRE_MAXLUT:-auto}
+cuts=${SPECTRE_CUTS:-auto}
+mapping=$(python3 -B "$tools/gowin_map.py" "$maxlut" "$cuts")
+yosys -Q -l synth.log -p 'read_rtlil cpu.il board.il; read_verilog -sv scene_mul.v output.v wide_scanout.v triangle_stream.v; '"$cache_map"' '"$mapping"' -json mapped.json; select -assert-count 3 t:OSER10; select -assert-count 4 t:TLVDS_OBUF; select -assert-count '"$dsp"' t:MULT18X18' >/dev/null
 if grep -Eq "implicitly declared|used but has no driver" synth.log; then echo "Unconnected net in synth.log" >&2; exit 1; fi
+printf '%s\n' "$maxlut" >maxlut.txt
+printf '%s\n' "$cuts" >cuts.txt
 apy_py="${OSS_CAD_SUITE:-/Users/jasonqin/Documents/Libs/oss-cad-suite}/libexec/python3.11"
 if [ ! -x "$apy_py" ]; then apy_py=python3; fi
 pnr_flow="${PNR_FLOW:-}"

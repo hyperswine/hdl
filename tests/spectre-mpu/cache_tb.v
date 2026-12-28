@@ -77,13 +77,38 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
     end
     // Settled in the middle of the clock, used just after its end.
     reg done=0,bad=0; reg [31:0] answer; integer up=0;
+`ifdef CACHE_PORT
+    // The fetch port (cache.fpr, `split`): a second requester, reading
+    // cached memory while the bus above stores into the same lines. It holds
+    // a request until the answer, as the processor does. `fetch_pc` names
+    // the word it will ask for next about half the time, and the hint that
+    // the lookup may go there (`bus_ahead`) is random while nothing is asked
+    // and alternates while a request waits: the cache must answer rightly
+    // whatever the hint says, and must not starve a request that keeps it
+    // legal. An answer is checked against the model before this clock's
+    // store on the bus is applied to it: the cache answers with every store
+    // of an earlier clock and never with this clock's.
+    reg pvalid=0,phint=0,pdone=0; reg [31:0] paddr=0,pnext=32'h80001000,panswer=0,plook=0;
+    integer pn=0,pquick=0,pwaited=0,pgap=0,pduring=0,prestarts=0,pseed=7;
+    task pchoose; begin
+        // Mostly the next word, sometimes anywhere the bus side also goes.
+        if(($random(pseed)&7)<5) pnext=paddr+4;
+        else pnext=32'h80001000+(($random(pseed)&3)*32'h2000)+(($random(pseed)&1023)<<2);
+    end endtask
+`endif
     initial begin
         for(i=0;i<2097152;i=i+1) begin chip[i]=i*32'h9e3779b1; model[i]=i*32'h9e3779b1; end
         for(i=0;i<4;i=i+1) begin since[i]=0; closed[i]=9; end
         force dut.pix=clk; force dut.video_reset=rst;
         force dut.bus_valid=valid; force dut.bus_write=write; force dut.bus_addr=addr;
         force dut.bus_wdata=wdata; force dut.bus_mask=mask; force dut.bus_fetch=fetch;
+`ifdef CACHE_PORT
+        force dut.bus_atomic=1'b0; force dut.pc=ahead; force dut.cpu_rst=rst;
+        force dut.fetch_pc=plook; force dut.bus_ahead=phint;
+        force dut.fetch_valid=pvalid; force dut.fetch_addr=paddr;
+`else
         force dut.bus_atomic=1'b0; force dut.pc=ahead; force dut.fetch_pc=ahead; force dut.bus_ahead=1'b0; force dut.cpu_rst=rst;
+`endif
         force dut.vertex_req=vertex; force dut.vertex_addr=32'h80123450; force dut.cmd_req=cmdreq; force dut.cmd_addr=16'h4321;
         repeat(4) @(negedge clk); rst=0;
         repeat(6000000) @(negedge clk);
@@ -95,7 +120,47 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
     integer fills=0;
     always @(negedge clk) if(!rst && dut.perf_miss) fills=fills+1;
 `endif
+`ifdef CACHE_KEEP
+    // Stores kept in the cache (cache.fpr, `keep`). The chip no longer has
+    // every store, so three things are checked instead of one:
+    //  - every read still matches the model, as always;
+    //  - bank 3 is written at once: at each device launch the chip holds the
+    //    bank 3 words this bench stores to, and at the end all of bank 3;
+    //  - nothing is lost: after the random requests, one read in each of 256
+    //    lines nobody used pushes every line out of either cache, and then
+    //    the whole chip must equal the model.
+    `define LAST 60256
+    integer linewrites=0,keptstores=0,latefills=0,j;
+    reg [31:0] spot;
+    always @(negedge clk) if(!rst) begin
+        if(dut.flush_done) linewrites=linewrites+1;
+        if(dut.perf_miss && write && valid) latefills=latefills+1;
+    end
+`else
+    `define LAST 60000
+`endif
     task choose; begin
+`ifdef CACHE_KEEP
+        if(n>=60000) begin
+            gap=0; fetch=0; write=0; mask=15; addr=32'h80100000+((n-60000)<<5);
+        end else
+`endif
+`ifdef STORE_QUEUE
+        // Cold word: a full younger store can answer immediately. A younger
+        // byte write must prevent an older full-word bypass. The model checks
+        // both values and the final image after the queue drains.
+        if(n>=8 && n<=14) begin
+            gap=0; addr=32'h80044000; fetch=0; mask=15;
+            write=1; wdata=32'h11223344;
+            case(n)
+                9: wdata=32'h55667788;
+                10,13: write=0;
+                12: begin mask=2; wdata=32'h0000aa00; end
+                14: begin addr=32'h10004004; launches=launches+1; end
+            endcase
+        end else
+`endif
+        begin
         kind=$random(seed)&15;
         hot=32'h80001000+(($random(seed)&3)*32'h2000)+(($random(seed)&1023)<<2);
         write=0; fetch=0; mask=15; wdata=$random(seed);
@@ -112,8 +177,12 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
         end
         else if(kind==14) begin addr=32'h20000000+(($random(seed)&63)<<2); write=1; end
         else begin addr=32'h10004004; write=1; launches=launches+1; end
+        end
     end endtask
     always @(negedge clk) begin
+`ifdef CACHE_PORT
+        pdone=dut.fetch_ack; panswer=dut.fetch_rdata;
+`endif
         done=dut.ack; answer=dut.rdata; bad=dut.fault;
         up=up+1;
       if(!rst && up>STARTED) begin
@@ -123,16 +192,49 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
     end
     // Drive just after the rising edge, as the registers of the CPU would.
     always @(posedge clk) begin #0.2; if(!rst) begin
+`ifdef CACHE_PORT
+        if(pvalid && pdone) begin
+            if(panswer!==model[paddr[22:2]])
+                $fatal(1,"fetch port %0d: %h read %h, expected %h",pn,paddr,panswer,model[paddr[22:2]]);
+            if(pwaited==0) pquick=pquick+1;
+            if(inflight) pduring=pduring+1;
+            pvalid=0; pn=pn+1; pwaited=0; pgap=$random(pseed)&3; phint=$random(pseed);
+            pchoose;
+        end else if(pvalid) begin
+            pwaited=pwaited+1; phint=!phint;
+            if(pwaited>3000) $fatal(1,"fetch port %0d: no answer at %h",pn,paddr);
+            // A reset processor drops its request.
+            if(pwaited==4 && ($random(pseed)&255)==0) begin pvalid=0; pwaited=0; prestarts=prestarts+1; pchoose; end
+        end else if(pgap!=0) begin pgap=pgap-1; phint=$random(pseed); end
+        else if(up>STARTED) begin paddr=pnext; pvalid=1; end
+`endif
         if(valid && done) begin
             if(bad) $fatal(1,"fault at %h",addr);
             if(addr[31]) begin
                 if(write) begin
                     for(i=0;i<4;i=i+1) if(mask[i]) model[addr[22:2]][8*i+:8]=wdata[8*i+:8];
+`ifdef CACHE_KEEP
+                    if(addr[22:21]!=3 && !(dut.mem_req && dut.mem_write)) keptstores=keptstores+1;
+`endif
                 end else if(answer!==model[addr[22:2]])
                     $fatal(1,"%d: %h read %h, expected %h",n,addr,answer,model[addr[22:2]]);
                 if(!write && inflight && n!=missed) during=during+1;
                 if(waited==0) quick=quick+1; else if(waited==1) hits=hits+1; else slow=slow+waited+1;
             end else if(addr[28] && !addr[29] && dut.mem_req && dut.mem_write) $fatal(1,"device passed a buffered store");
+`ifdef CACHE_KEEP
+            // A launch: what the engines would read is in the chip.
+            if(!addr[31] && addr[28] && !addr[29]) for(j=0;j<16;j=j+1) begin
+                case(j>>2)
+                  0: spot=32'h806b0000; 1: spot=32'h806afff0; 2: spot=32'h806ff000; default: spot=32'h807a8000;
+                endcase
+                spot=spot+((j&3)<<2);
+                if(chip[spot[22:2]]!==model[spot[22:2]]) $fatal(1,"launch %0d: bank 3 word %h is not in the chip",n,spot);
+            end
+`endif
+`ifdef STORE_QUEUE
+            if(n==10 && waited!=0) $fatal(1,"full word was not forwarded in one clock");
+            if(n==14) $display("PASS youngest store, partial-byte merge and device drain");
+`endif
             valid=0; n=n+1; waited=0; gap=$random(seed)&3;
 `ifdef CACHE_TWO_WAY
             if(n==1) fills=0;
@@ -147,25 +249,53 @@ module cache_tb #(parameter integer CLOCK_MHZ = 54);
             choose;
 `endif
             ahead=fetch ? addr : $random(seed);
-            if(n==60000) gap=400;
+            if(n==`LAST) gap=400;
+`ifdef CACHE_KEEP
+            if(n==60000) begin
+                for(i=1572864;i<2097152;i=i+1) if(chip[i]!==model[i]) $fatal(1,"bank 3 differs at %h before the lines are pushed out",i);
+            end
+`endif
         end else if(valid) begin
             waited=waited+1;
             if(waited>3000) $fatal(1,"%d: no answer at %h",n,addr);
             // A restart drops the request. Its late answer must go nowhere.
-            if(waited==4 && ($random(seed)&255)==0) begin
+            if(n>14 && waited==4 && ($random(seed)&255)==0) begin
                 valid=0; waited=0; restarts=restarts+1; gap=$random(seed)&3; if(!write || !addr[31]) choose; else begin write=0; end
                 ahead=addr;
             end
         end else if(gap!=0) begin
             gap=gap-1;
-            if(gap==0 && n>=60000) begin
+            if(gap==0 && n>=`LAST) begin
                 for(i=0;i<2097152;i=i+1) if(chip[i]!==model[i]) $fatal(1,"memory differs at %h",i);
+`ifdef CACHE_KEEP
+`ifdef CACHE_KEEP_HIT
+                // Only stores that find their line stay; none fills one.
+                // Fewer stay then: this bench's four regions share their sets.
+                if(latefills!=0) $fatal(1,"%0d fills for a store",latefills);
+                latefills=200; keptstores=keptstores+2000;
+`endif
+                if(keptstores<3000 || linewrites<500 || latefills<200)
+                    $fatal(1,"kept stores: %0d stayed in the cache, %0d lines written, %0d fills for a store",keptstores,linewrites,latefills);
+`ifdef CACHE_KEEP_HIT
+                $display("PASS kept stores: %0d stayed in the cache, %0d lines written back, none filled first, bank 3 in the chip at every launch",keptstores-2000,linewrites);
+`else
+                $display("PASS kept stores: %0d stayed in the cache, %0d lines written back, %0d fills for a store, bank 3 in the chip at every launch",keptstores,linewrites,latefills);
+`endif
+`endif
                 $display("PASS cache: %0d requests, %0d one-clock, %0d two-clock, %0d device launches, %0d restarts",n,quick,hits,launches,restarts);
                 $display("other requests took %0d clocks each",slow/(n-quick-hits+1));
                 if(during<1000) $fatal(1,"only %0d reads were answered during a burst",during);
                 $display("PASS %0d reads answered while a line was arriving",during);
+`ifdef CACHE_PORT
+                if(pn<20000 || pquick<2000 || pduring<500)
+                    $fatal(1,"fetch port: %0d answers, %0d in one clock, %0d during a burst",pn,pquick,pduring);
+                $display("PASS fetch port: %0d answers, %0d in one clock, %0d while a line was arriving, %0d restarts",pn,pquick,pduring,prestarts);
+`endif
                 $finish;
             end
         end else if(up>STARTED) valid=1;
+`ifdef CACHE_PORT
+        plook=($random(pseed)&1) ? pnext : ahead;
+`endif
     end end
 endmodule

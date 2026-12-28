@@ -11,6 +11,8 @@ depends on speed: it reads no device, and a counter it reads is thrown away.
 
     torture.py SEED BLOCKS OUT
     torture.py predict 0 OUT     the directed program for the branch predictor
+    torture.py device 0 OUT      the directed program for interrupts a device
+                                 access raises (the bench raises none here)
 writes OUT/rom.S (reset stub), OUT/body.S (program at 0x80000000) and
 OUT/irq.txt (retirement counts at which the bench raises an interrupt).
 
@@ -209,7 +211,7 @@ class Gen:
         if self.r.random() < 0.15:
             self.emit(self.r.choice(['.balign 4', 'c.nop', '.balign 8']))
 
-    def body(self, blocks, directed=False):
+    def body(self, blocks, directed=False, device=False):
         self.out += ['.option rvc', '.section .text', '.globl _start', '_start:']
         for r in FREE:
             self.emit(f'li x{r}, {self.r.randint(-2**31, 2**31 - 1)}')
@@ -217,6 +219,23 @@ class Gen:
             self.block()
         if directed:
             self.out.append(PREDICT)
+            # Overflow eight entries, then unwind through compressed returns.
+            # Finally replace ra. A taken-direction match must not allow
+            # execution of the fall-through store at the old return address.
+            for i in range(10):
+                self.emit(f'jal ra, nested{i}', 'j returns_done' if i == 0 else f'j unwind{i}')
+                self.out.append(f'nested{i}:')
+                self.emit(f'mv x{10+i}, ra')
+            for i in reversed(range(10)):
+                self.out.append(f'unwind{i+1}:')
+                self.emit(f'mv ra, x{10+i}', 'c.jr ra')
+            self.out.append('returns_done:')
+            self.emit('jal ra, replace_ra', 'sw zero, 0(s0)', 'j replacement')
+            self.out.append('replace_ra:')
+            self.emit('la ra, replacement', '.option norvc', 'jalr zero, 0(ra)', '.option rvc')
+            self.out.append('replacement:')
+        if device:
+            self.out.append(DEVICE)
         self.emit('li t0, 0x00100000', 'li t1, 0x5555', 'sw t1, 0(t0)', '1: j 1b')
         for f in range(4):
             self.out.append(f'func{f}:')
@@ -234,14 +253,34 @@ class Gen:
             '    li t6, 1', '    beq t5, t6, 8f',                  # a fetch fault: go on where s11 says
             '    csrr t5, mepc', '    lhu t6, 0(t5)', '    andi t6, t6, 3', '    addi t5, t5, 2',
             '    addi t6, t6, -3', '    bnez t6, 7f', '    addi t5, t5, 2',
-            '7:  csrw mepc, t5', '    mret', '8:  csrw mepc, s11', '9:  mret',
-            '.balign 4', '.globl data_image', 'data_image:']
+            '7:  csrw mepc, t5', '    mret', '8:  csrw mepc, s11']
+        # The device program's interrupts come from the CLINT's software
+        # interrupt bit, which the handler has to take away.
+        self.out += ['9:  li t5, 0x02000000', '    sw zero, 0(t5)', '    mret'] if device else ['9:  mret']
+        self.out += ['.balign 4', '.globl data_image', 'data_image:']
         return '\n'.join(self.out) + '\n'
 
 
 # Milestone 3's cases: what a table of two-bit counters indexed by bits 6 to
 # 1 of the address, and a JAL guessed in decode, must get through unseen.
 PREDICT = '''
+    # The three-instruction dependency that failed at 72 MHz on compact
+    # pipe6 seed 3. Branch forward first so a wrong decision changes the
+    # retirement trace. Then check the backward branch on loop exit.
+    li a0, 0x2545f491
+    li a1, 1
+    .balign 4
+    c.nop
+    c.mv a2, a0
+    c.addi a1, -1
+    c.bnez a1, 1f
+    c.mv a0, a1
+1:  li a1, 7
+    .balign 4
+    c.nop
+1:  c.xor a2, a0
+    c.addi a1, -1
+    c.bnez a1, 1b
     # A taken loop with an exit, long enough to saturate its counter.
     li s10, 200
 1:  addi a0, a0, 1
@@ -328,6 +367,49 @@ PREDICT = '''
 '''
 
 
+# Step S3 of docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md. A store
+# to the CLINT raises the software interrupt. On the multicycle core it is
+# taken when that store retires, so the trap's address is the instruction
+# after the store. A core in which the next instruction is already under
+# way has to take it at the same place, whatever that instruction is.
+DEVICE = '''
+    li s1, 0x02000000
+    li t0, 1
+    li a1, 20
+90: sw t0, 0(s1)
+    addi a0, a0, 1
+    addi a0, a0, 2
+    add a2, a0, a1
+    addi a1, a1, -1
+    bnez a1, 90b
+    # Behind a load and a product, and in front of a taken branch, a load,
+    # a store and a divide.
+    li a1, 20
+91: lw a3, 16(s0)
+    mul a4, a3, a1
+    sw t0, 0(s1)
+    beq x0, x0, 92f
+    addi a0, a0, 5
+92: sw t0, 0(s1)
+    lw a5, 20(s0)
+    sw t0, 0(s1)
+    sw a5, 24(s0)
+    sw t0, 0(s1)
+    div a6, a5, a1
+    c.nop
+    sw t0, 0(s1)
+    c.addi a0, 1
+    addi a1, a1, -1
+    bnez a1, 91b
+    # A read of a device retires where the multicycle core retires it too:
+    # the next access comes after it in the trace.
+    lw a3, 0(s1)
+    lw a4, 16(s0)
+    lw a3, 0(s1)
+    sw a4, 28(s0)
+'''
+
+
 ROM = '''# Reset stub for a torture program: the handler and the program are in SDRAM.
 .section .text
 .globl _start
@@ -345,14 +427,15 @@ _start:
 
 
 def main(argv):
-    directed = argv[1] == 'predict'
+    device = argv[1] == 'device'
+    directed = argv[1] == 'predict' or device
     seed, blocks, out = (0 if directed else int(argv[1])), int(argv[2]), argv[3]
     g = Gen(seed)
-    open(f'{out}/body.S', 'w').write(g.body(blocks, directed))
+    open(f'{out}/body.S', 'w').write(g.body(blocks, argv[1] == 'predict', device))
     open(f'{out}/rom.S', 'w').write(ROM)
     r = random.Random(seed + 1)
     at, lines = 40, []
-    while at < (4000 if directed else blocks * 40):
+    while not device and at < (4000 if directed else blocks * 40):
         lines.append(str(at))
         at += r.choice([1, 2, 3, 5, 17, 60, 150, 400] if not directed else [1, 2, 3, 5, 7, 11, 23, 37, 61])
     open(f'{out}/irq.txt', 'w').write('\n'.join(lines) + '\n')

@@ -7,6 +7,14 @@ Program = use "std/program".
 # `fpr run core.fpr pipe` emits the core that fetches ahead
 # (components/pipelined-rv32imac) in its place.
 Pipe = use "../../../components/pipelined-rv32imac/core".
+# `pipe3-split` and `pipe7-split`: the same cores with the fetch port
+# (components/pipelined-rv32imac/control.fpr). They need the cache built
+# with it (system.fpr ... split); build.sh keeps the two together.
+Cache = use "cache".
+# `staged`: the core with the back end R X M1 M2 W
+# (components/staged-rv32imac), step S3 of
+# docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md. No counters yet.
+Staged = use "../../../components/staged-rv32imac/core".
 main = case Program.args Unit of
     "perf" :: _ -> print (Core.modulesMeasured True True True Board.emit)
   | ["pipe"] -> print (Pipe.modules Board.emit)
@@ -15,5 +23,19 @@ main = case Program.args Unit of
   | ["pipe2","perf"] -> print (Pipe.modulesBuilt True True Board.emit)
   | ["pipe3"] -> print (Pipe.modulesWith False True True Board.emit)
   | ["pipe3","perf"] -> print (Pipe.modulesWith True True True Board.emit)
+  | ["pipe4"] -> print (Pipe.configured False True True True Board.emit)
+  | ["pipe4","perf"] -> print (Pipe.configured True True True True Board.emit)
+  | ["pipe5"] -> print (Pipe.withReturns False True True True True Board.emit)
+  | ["pipe5","perf"] -> print (Pipe.withReturns True True True True True Board.emit)
+  | ["pipe6"] -> print (Pipe.withBus False True True True True True Board.emit)
+  | ["pipe6","perf"] -> print (Pipe.withBus True True True True True True Board.emit)
+  | ["pipe7"] -> print (Pipe.withFastAlu False True True True True True True Board.emit)
+  | ["pipe7","perf"] -> print (Pipe.withFastAlu True True True True True True True Board.emit)
+  | ["pipe3-split"] -> print (Pipe.withPort Cache.cachedAt False True True False False False False Board.emit)
+  | ["pipe3-split","perf"] -> print (Pipe.withPort Cache.cachedAt True True True False False False False Board.emit)
+  | ["pipe7-split"] -> print (Pipe.withPort Cache.cachedAt False True True True True True True Board.emit)
+  | ["pipe7-split","perf"] -> print (Pipe.withPort Cache.cachedAt True True True True True True True Board.emit)
+  | ["staged"] -> print (Staged.modules Board.emit)
+  | ["staged","perf"] -> print (Staged.modulesMeasured True Board.emit)
   | Nil -> print (Core.modulesMeasured True True False Board.emit)
-  | _ -> error "expected no argument, perf, or pipe, pipe2 or pipe3 with or without perf".
+  | _ -> error "expected no argument, perf, or pipe, pipe2, pipe3, pipe4, pipe5, pipe6, pipe7, pipe3-split or pipe7-split with or without perf, or staged".
