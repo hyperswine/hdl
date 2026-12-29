@@ -14,10 +14,10 @@ outPathOf src =
   "build/{stem}.v".
 
 buildOne src outPath =
-  _ = C.setupDirs ["build"];
+  C.setupDirs ["build"];
   verilog = C.command ["fpr", "run", src];
-  _ = C.writeText outPath verilog;
-  _ = print "wrote {outPath}";
+  C.writeText outPath verilog >>
+  print "wrote {outPath}" >>
   Unit.
 
 >! case args Unit of

@@ -39,14 +39,14 @@ findLoader =
 
 loadSram fsPath =
   loader = findLoader;
-  _ = C.live [loader, "-b", "tangnano20k", fsPath];
-  _ = C.passed "loaded {fsPath} into tangnano20k SRAM";
+  C.live [loader, "-b", "tangnano20k", fsPath] >>
+  C.passed "loaded {fsPath} into tangnano20k SRAM" >>
   Unit.
 
 flashSpi fsPath =
   loader = findLoader;
-  _ = C.live [loader, "-b", "tangnano20k", "-f", fsPath];
-  _ = C.passed "flashed {fsPath} to tangnano20k SPI flash";
+  C.live [loader, "-b", "tangnano20k", "-f", fsPath] >>
+  C.passed "flashed {fsPath} to tangnano20k SPI flash" >>
   Unit.
 
 >! case args Unit of

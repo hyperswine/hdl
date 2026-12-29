@@ -5,12 +5,12 @@
 C = use "sol/lib/project".
 
 >! _ = C.live ["fpr", "run", "tests/run_all.fpr"];
-   _ = C.live ["fpr", "run", "tests/test_boards.fpr"];
-   _ = C.live ["fpr", "run", "tests/test_artys7.fpr"];
-   _ = C.live ["fpr", "run", "tests/elaborate_equivalence.fpr"];
-   _ = C.live ["fpr", "run", "tests/interfaces.fpr"];
-   _ = C.live ["fpr", "run", "tests/soc.fpr"];
-   _ = C.live ["fpr", "run", "tests/clock_domains.fpr"];
-   _ = C.live ["fpr", "run", "tests/validate_diagnostics.fpr"];
-   _ = C.live ["fpr", "run", "tests/sim_regression.fpr"];
+   C.live ["fpr", "run", "tests/test_boards.fpr"] >>
+   C.live ["fpr", "run", "tests/test_artys7.fpr"] >>
+   C.live ["fpr", "run", "tests/elaborate_equivalence.fpr"] >>
+   C.live ["fpr", "run", "tests/interfaces.fpr"] >>
+   C.live ["fpr", "run", "tests/soc.fpr"] >>
+   C.live ["fpr", "run", "tests/clock_domains.fpr"] >>
+   C.live ["fpr", "run", "tests/validate_diagnostics.fpr"] >>
+   C.live ["fpr", "run", "tests/sim_regression.fpr"] >>
    Unit.

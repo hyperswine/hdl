@@ -26,16 +26,16 @@ emitAll xs = case xs of
     Nil -> Unit
   | (src, dst) :: rest ->
       v = C.command ["fpr", "run", src];
-      _ = C.writeText dst v;
-      _ = C.passed "emit {dst}";
+      C.writeText dst v >>
+      C.passed "emit {dst}" >>
       emitAll rest.
 
 checkIverilog : (xs : List (String, String) | measure xs) -> Unit .
 checkIverilog xs = case xs of
     Nil -> Unit
   | (_, dst) :: rest ->
-      _ = C.live ["iverilog", "-g2001", "-Wall", "-o", "build/check.vvp", dst];
-      _ = C.passed "iverilog {dst}";
+      C.live ["iverilog", "-g2001", "-Wall", "-o", "build/check.vvp", dst] >>
+      C.passed "iverilog {dst}" >>
       checkIverilog rest.
 
 checkYosys : (xs : List (String, String) | measure xs) -> Unit .
@@ -43,20 +43,20 @@ checkYosys xs = case xs of
     Nil -> Unit
   | (_, dst) :: rest ->
       _ = C.live ["yosys", "-q", "-p", "read_verilog {dst}; hierarchy -check; proc; check -assert"];
-      _ = C.passed "yosys {dst}";
+      C.passed "yosys {dst}" >>
       checkYosys rest.
 
 checkRtlil =
   raw = C.command ["fpr", "run", "tests/rtlil_equivalence.fpr"];
   mark = "=== RTLIL ===";
   i = String.indexOf mark raw;
-  _ = C.check "missing RTLIL equivalence fixture" (i >= 0);
+  C.check "missing RTLIL equivalence fixture" (i >= 0);
   gold = String.slice raw 0 i;
   gate = String.slice raw (i + String.len mark) (String.len raw);
-  _ = C.writeText "build/rtlil_gold.v" gold;
-  _ = C.writeText "build/rtlil_gate.il" gate;
+  C.writeText "build/rtlil_gold.v" gold;
+  C.writeText "build/rtlil_gate.il" gate;
   _ = C.live ["yosys", "-q", "-p", "read_verilog build/rtlil_gold.v; read_rtlil build/rtlil_gate.il; proc; check -assert; miter -equiv -flatten gold gate miter; hierarchy -top miter; opt; sat -verify -seq 4 -set-at 1 in_rst 1 -prove-skip 1 -prove trigger 0"];
-  _ = C.passed "RTLIL matches Verilog for all operators and four clock steps from reset";
+  C.passed "RTLIL matches Verilog for all operators and four clock steps from reset" >>
   Unit.
 
 # Clock domains: two clocks, a falling edge, synchronous and asynchronous
@@ -67,15 +67,15 @@ checkDomains =
   raw = C.command ["fpr", "run", "tests/domain_equivalence.fpr"];
   mark = "=== RTLIL ===";
   i = String.indexOf mark raw;
-  _ = C.check "missing clock-domain equivalence fixture" (i >= 0);
-  _ = C.writeText "build/domain_gold.v" (String.slice raw 0 i);
-  _ = C.writeText "build/domain_gate.il" (String.slice raw (i + String.len mark) (String.len raw));
+  C.check "missing clock-domain equivalence fixture" (i >= 0);
+  C.writeText "build/domain_gold.v" (String.slice raw 0 i);
+  C.writeText "build/domain_gate.il" (String.slice raw (i + String.len mark) (String.len raw));
   _ = C.live ["yosys", "-q", "-p", "read_verilog build/domain_gold.v; read_rtlil build/domain_gate.il; proc; check -assert; clk2fflogic; miter -equiv -flatten gold gate miter; hierarchy -top miter; opt; sat -verify -seq 8 -set-init-zero -prove trigger 0"];
-  _ = C.passed "RTLIL matches Verilog across clock domains, resets and enables for eight steps";
+  C.passed "RTLIL matches Verilog across clock domains, resets and enables for eight steps" >>
   Unit.
 
 >! _ = C.setupDirs ["build"];
-   _ = emitAll examples;
+   emitAll examples;
    _ = if hasTool "iverilog"
      then checkIverilog examples
      else _ = print "SKIP  iverilog not found (install with: brew install icarus-verilog)"; Unit;

@@ -67,17 +67,17 @@ bitstream reads top xdc freq dir name =
   fasm = "{dir}/{name}.fasm";
   frames = "{dir}/{name}.frames";
   bit = "{dir}/{name}.bit";
-  _ = C.command [ossBin "yosys", "-q", "-l", "{dir}/yosys.log", "-p",
-                 "{reads}; synth_xilinx -flatten -abc9 -nosrl -arch xc7 -top {top}; write_json {json}"];
-  _ = C.passed "yosys synth_xilinx {json}";
-  _ = C.command ["{xc7}/nextpnr/build/nextpnr-himbaechel", "--device", part, "-o", "xdc={xdc}",
+  C.command [ossBin "yosys", "-q", "-l", "{dir}/yosys.log", "-p",
+                 "{reads}; synth_xilinx -flatten -abc9 -nosrl -arch xc7 -top {top}; write_json {json}"] >>
+  C.passed "yosys synth_xilinx {json}" >>
+  C.command ["{xc7}/nextpnr/build/nextpnr-himbaechel", "--device", part, "-o", "xdc={xdc}",
                  "--json", json, "-o", "fasm={fasm}", "--router", "router2", "--freq", freq,
-                 "--log", "{dir}/nextpnr.log"];
-  _ = C.passed "nextpnr-himbaechel {fasm} ({freq} MHz)";
-  _ = C.command ["/usr/bin/env", "PYTHONPATH={xc7}/prjxray", "{xc7}/venv/bin/python", "-W", "ignore",
-                 "{xc7}/prjxray/utils/fasm2frames.py", "--part", part, "--db-root", prjxrayDb, fasm, frames];
-  _ = C.command ["{xc7}/prjxray/build/tools/xc7frames2bit", "--part_file", "{prjxrayDb}/{part}/part.yaml",
-                 "--part_name", part, "--frm_file", frames, "--output_file", bit];
+                 "--log", "{dir}/nextpnr.log"] >>
+  C.passed "nextpnr-himbaechel {fasm} ({freq} MHz)" >>
+  C.command ["/usr/bin/env", "PYTHONPATH={xc7}/prjxray", "{xc7}/venv/bin/python", "-W", "ignore",
+                 "{xc7}/prjxray/utils/fasm2frames.py", "--part", part, "--db-root", prjxrayDb, fasm, frames] >>
+  C.command ["{xc7}/prjxray/build/tools/xc7frames2bit", "--part_file", "{prjxrayDb}/{part}/part.yaml",
+                 "--part_name", part, "--frm_file", frames, "--output_file", bit] >>
   C.passed "bitstream {bit}".
 
 # ---- native boards/artys7 bundles ------------------------------------------------------
@@ -110,9 +110,9 @@ synthesise src =
   _ = C.setupDirs [dir];
   ext = if rtlil then "il" else "v";
   rtlPath = "{dir}/{top}.{ext}";
-  _ = C.writeText rtlPath rtl;
-  _ = C.writeText "{dir}/{top}.xdc" xdc;
-  _ = C.passed "emit {rtlPath} and {dir}/{top}.xdc";
+  _ = C.writeText rtlPath rtl >>
+      C.writeText "{dir}/{top}.xdc" xdc >>
+      C.passed "emit {rtlPath} and {dir}/{top}.xdc";
   reader = if rtlil then "read_rtlil" else "read_verilog";
   bitstream "{reader} {rtlPath}" top "{dir}/{top}.xdc" "12" dir top.
 
@@ -169,22 +169,21 @@ demoXdc = strJoin "\n" [
 demo name =
   emitter = demoEmitter name;
   dir = "build/artys7/{name}";
-  _ = C.setupDirs [dir];
-  _ = C.writeText "{dir}/emit.fpr" emitter;
+  _ = C.setupDirs [dir] >>
+      C.writeText "{dir}/emit.fpr" emitter;
   netlist = C.command [fprBin, "run", "{dir}/emit.fpr"];
-  _ = C.writeText "{dir}/demo.il" netlist;
-  _ = C.passed "emit {dir}/demo.il";
+  _ = C.writeText "{dir}/demo.il" netlist >>
+      C.passed "emit {dir}/demo.il";
   hasLeds = String.contains "wire width 6 output" netlist and String.contains "led" netlist;
-  _ = C.writeText "{dir}/top.v" (wrapper hasLeds);
-  _ = C.writeText "{dir}/top.xdc" demoXdc;
+  C.writeText "{dir}/top.v" (wrapper hasLeds) >>
+  C.writeText "{dir}/top.xdc" demoXdc >>
   bitstream "read_rtlil {dir}/demo.il; read_verilog {dir}/top.v" "top" "{dir}/top.xdc" "27" dir name.
 
 # ---- board -----------------------------------------------------------------------------
 
 loader extra bit =
   board = ["-b", "arty_s7_50"] + (case getEnv "ARTY_FTDI_SERIAL" of "" -> Nil | s -> ["--ftdi-serial", s]);
-  _ = C.live ([ossBin "openFPGALoader"] + board + extra + [bit]);
-  Unit.
+  C.live ([ossBin "openFPGALoader"] + board + extra + [bit]) >> Unit.
 
 isFile path = case C.observe ["/bin/test", "-f", path] of ProcessResult 0 _ _ -> True | _ -> False.
 
@@ -192,7 +191,7 @@ isFile path = case C.observe ["/bin/test", "-f", path] of ProcessResult 0 _ _ ->
 blankBit = "build/artys7/blank_artys7.bit".
 loadBlank u =
   _ = if isFile blankBit then "" else synthesise "examples/blank_artys7.fpr";
-  _ = loader Nil blankBit;
+  loader Nil blankBit >>
   C.passed "loaded {blankBit}: LEDs off".
 
 # Compare the running demo with software, then (unless keep) load the blank
@@ -201,15 +200,15 @@ check name port keep =
   script = if isIn name uartChecked then "tools/check-demo-uart.py" else "tools/check-demo.py";
   code = C.need (Proc.inheritNow (P.spec ["python3", script, name, "--port", port]));
   _ = if keep then "" else loadBlank Unit;
-  _ = C.check "{name}: the board check failed (exit {code})" (code == 0);
+  C.check "{name}: the board check failed (exit {code})" (code == 0) >>
   Unit.
 
 >! case args Unit of
-    ["synthesise", src] -> _ = synthesise src; Unit
-  | ["demo", name] -> _ = demo name; Unit
-  | ["load", bit] -> _ = loader Nil bit; _ = C.passed "loaded {bit} into the Arty S7's SRAM"; Unit
-  | ["flash", bit] -> _ = loader ["-f", "--verify"] bit; _ = C.passed "flashed {bit} to the Arty S7's SPI flash"; Unit
+    ["synthesise", src] -> synthesise src >> Unit
+  | ["demo", name] -> demo name >> Unit
+  | ["load", bit] -> loader Nil bit >> C.passed "loaded {bit} into the Arty S7's SRAM" >> Unit
+  | ["flash", bit] -> loader ["-f", "--verify"] bit >> C.passed "flashed {bit} to the Arty S7's SPI flash" >> Unit
   | ["check", name, port] -> check name port False
   | ["check", name, port, "--keep"] -> check name port True
-  | ["blank"] -> _ = loadBlank Unit; Unit
+  | ["blank"] -> loadBlank Unit >> Unit
   | _ -> print "Usage: fpr sol tools/artys7.sol synthesise <example.fpr> | demo <name> | load <file.bit> | flash <file.bit> | check <name> <uart> [--keep] | blank".

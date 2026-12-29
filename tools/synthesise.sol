@@ -111,18 +111,18 @@ synthesise src topArg cstArg =
   cstPath = case mCst of
       Some cstText ->
         p = "build/{top}.cst";
-        _ = C.writeText p cstText;
-        _ = C.passed "emit {p} (auto-generated from Circuit IR)";
+        _ = C.writeText p cstText >>
+            C.passed "emit {p} (auto-generated from Circuit IR)";
         p
     | None ->
         case cstArg of "" -> "constraints/tangnano20k.cst" | c -> c;
-  _ = C.writeText rtlPath rtlText;
-  _ = C.passed "emit {rtlPath}";
+  _ = C.writeText rtlPath rtlText >>
+      C.passed "emit {rtlPath}";
   _ = C.command [yosysBin, "-q", "-p", "{reader} {rtlPath}; synth_gowin -top {top} -json {jPath}"];
-  _ = C.passed "yosys synth_gowin {jPath}";
-  _ = trySeeds pnrBin jPath pnrPath cstPath "27" ["1", "2", "3", "4", "5"];
-  _ = C.command [packBin, "-d", "GW2A-18C", "-o", fsPath, pnrPath];
-  _ = C.passed "gowin_pack {fsPath}";
+  C.passed "yosys synth_gowin {jPath}" >>
+  trySeeds pnrBin jPath pnrPath cstPath "27" ["1", "2", "3", "4", "5"] >>
+  C.command [packBin, "-d", "GW2A-18C", "-o", fsPath, pnrPath] >>
+  C.passed "gowin_pack {fsPath}" >>
   Unit.
 
 >! case args Unit of
