@@ -1,0 +1,156 @@
+# The Spectre-SPU's UART: 8N1 with a 2,048-byte queue in each direction.
+#
+# Intent: the UART is this board's only link to a host, and carries the
+# traffic a network card would. The Spectre-MPU's UART (../spectre32/
+# serial.fpr) holds 16 received bytes in flip-flops and sends one byte at a
+# time, so a host must trickle bytes in and the program must wait a whole
+# byte time for each one out. Here each direction has one block RAM (2,048
+# bytes is what one 16 Kbit block holds), the program moves a byte in two
+# clocks, and one read or write both tests the queue and uses it.
+#
+# The registers of the Spectre-MPU's UART keep their place and meaning, so
+# its boot ROM and drivers run unchanged:
+#
+#   0x00  TXDATA  write: queue a byte (lost, and STATUS bit 9 set, when the
+#                 queue is full). read: bit 31 set while the queue is full
+#   0x04  STATUS  bit 0 the transmit queue has room
+#                 bit 1 a received byte is waiting
+#                 bit 2 a received byte was lost, the queue being full
+#                 bit 8 everything queued has left the pin
+#                 bit 9 a byte written to TXDATA was lost
+#                 (write 1 to bit 2 or 9 to clear it)
+#                 The low byte is exactly the Spectre-MPU's three bits:
+#                 its boot ROM reads that byte and compares it whole.
+#   0x08  RXDATA  the oldest byte in bits 7:0; a read removes it. Bit 31 is
+#                 set when no byte was waiting
+#   0x0c  CTRL    bit 0 interrupt while a received byte is waiting
+#                 bit 1 interrupt while the transmit queue has room
+#                 bit 2 deliver Ctrl-C to the program instead of restarting
+#                 bit 3 interrupt while everything queued has been sent
+#   0x10  DIVIDER clocks per bit, at least 16. A write takes effect when
+#                 everything queued before it has left the pin, and until
+#                 then the transmit queue reports no room: a program that
+#                 prints, waits for room and changes the rate (as the
+#                 Spectre-MPU's loader does) gets what it got from a UART
+#                 with no queue. A read returns the last value written
+#   0x14  RXCOUNT bytes waiting (0..2049)
+#   0x18  TXROOM  bytes the transmit queue can take (0..2048)
+#
+# Outside the boot ROM a received 0x03 restarts the processor and is not
+# queued, unless CTRL bit 2 is set.
+#
+# The queues' memories are instantiated by the system (system.fpr) through
+# the ports rxq_* and txq_*: one clock from address to data, old data on a
+# write to the address being read. A byte is therefore taken from a memory
+# only when its address was presented a clock before and the byte was
+# already there then (`fresh` below), and it passes through one register
+# (the front of the queue) on its way out, so no logic follows a memory's
+# output but a multiplexer.
+H = use "../../../hdl".
+S = use "../../../components/rv32imac/signals".
+Io = use "../spectre32/io".
+both = S.both.
+either = S.either.
+mux = H.mux.
+c = H.constBits.
+depthBits = 11.
+slots = BITSHIFTL 1 depthBits.
+# The ports of the two memories, for the system that instantiates them.
+memoryWires = [("rxq_raddr",depthBits),("rxq_waddr",depthBits),("rxq_wdata",8),("rxq_we",1),("rxq_rdata",8),
+               ("txq_raddr",depthBits),("txq_waddr",depthBits),("txq_wdata",8),("txq_we",1),("txq_rdata",8)].
+
+# One end of a queue: `head` and `tail` count bytes modulo twice the depth,
+# so equal means empty and a difference of `slots` means full.
+pointer name = H.register name (depthBits + 1) 0.
+up r = H.add r.current (c (depthBits + 1) 1).
+index = H.trunc depthBits.
+
+circuit clocksPerBit =
+  io = Io.request 12 [0];
+  divider = H.register "divider" 16 clocksPerBit;
+  asked = H.register "divider_asked" 16 clocksPerBit;
+  pending = H.register "divider_pending" 1 0;
+  control = H.register "control" 4 0;
+  lost = H.register "overrun" 1 0;
+  spilled = H.register "tx_overrun" 1 0;
+
+  running = S.inv (S.is (H.slice 31 13 (H.input32 "pc")) 0);
+
+  # Transmitter: start bit, data and stop bit leave the bottom of one shifter.
+  shift = H.register "tx_shift" 10 1023;
+  left = H.register "tx_left" 4 0;
+  baud = H.register "tx_baud" 16 0;
+  idle = S.is left.current 0;
+  last = H.eq baud.current (H.sub divider.current (c 16 1));
+  # Its queue. The shifter takes the byte at the memory's output when that
+  # byte is fresh.
+  thead = pointer "tx_head";
+  ttail = pointer "tx_tail";
+  tfresh = H.register "tx_fresh" 1 0;
+  held = H.sub ttail.current thead.current;
+  tfull = S.is held slots;
+  tempty = S.is held 0;
+  room = both (S.inv tfull) (S.inv pending.current);
+  queueByte = both (io.write 0) room;
+  send = both idle tfresh.current;
+  sent = both tempty idle;
+  apply = both pending.current sent;
+
+  # Receiver: resynchronise on each start bit and sample the middle of every bit.
+  line = H.synchronise H.defaultDomain "rx" (H.bitNot (H.inputBool "uart_rx"));
+  low = line.out;
+  wait = H.register "rx_wait" 16 0;
+  bits = H.register "rx_bits" 4 0;
+  byte = H.register "rx_shift" 8 0;
+  quiet = S.is bits.current 0;
+  sample = both (S.inv quiet) (S.is wait.current 0);
+  # bits counts down: 10 start, 9..2 data, 1 stop.
+  falseStart = both (S.is bits.current 10) (S.inv low);
+  done = both sample (both (S.is bits.current 1) (S.inv low));
+  isBreak = both done (both (S.is byte.current 3) (both running (S.inv (H.bit 2 control.current))));
+  arrive = both done (S.inv isBreak);
+  # Its queue, and the register at its front that the program reads.
+  head = pointer "rx_head";
+  tail = pointer "rx_tail";
+  fresh = H.register "rx_fresh" 1 0;
+  front = H.register "rx_front" 8 0;
+  waiting = H.register "rx_waiting" 1 0;
+  stored = H.sub tail.current head.current;
+  full = S.is stored slots;
+  push = both arrive (S.inv full);
+  pop = both (io.read 8) waiting.current;
+  refill = both fresh.current (either (S.inv waiting.current) pop);
+  count = H.add (H.zext (depthBits + 2) stored) (H.zext (depthBits + 2) waiting.current);
+
+  clear = fn n -> both (io.write 4) (H.bit n io.data);
+  H.elaborateSeq ([
+    Io.written asked (io.write 16) (H.trunc 16 io.data),
+    pending.bindNext (S.choose [(io.write 16,H.constBool True),(apply,H.constBool False)] pending.current),
+    divider.bindNext (mux apply asked.current divider.current),
+    Io.written control (io.write 12) (H.trunc 4 io.data),
+    lost.bindNext (S.choose [(both arrive full,H.constBool True),(clear 2,H.constBool False)] lost.current),
+    spilled.bindNext (S.choose [(both (io.write 0) (S.inv room),H.constBool True),(clear 9,H.constBool False)] spilled.current),
+    shift.bindNext (S.choose [(send,S.pack [c 1 1,H.inputBits "txq_rdata" 8,c 1 0]),(last,H.concat (c 1 1) (H.slice 9 1 shift.current))] shift.current),
+    left.bindNext (S.choose [(send,c 4 10),(both last (S.inv idle),H.sub left.current (c 4 1))] left.current),
+    baud.bindNext (mux (either idle last) (c 16 0) (H.add baud.current (c 16 1))),
+    thead.bindNext (mux send (up thead) thead.current),
+    ttail.bindNext (mux queueByte (up ttail) ttail.current),
+    tfresh.bindNext (both (S.inv tempty) (S.inv send)),
+    wait.bindNext (S.choose [(quiet,H.shr divider.current (c 16 1)),(sample,H.sub divider.current (c 16 1))] (H.sub wait.current (c 16 1))),
+    bits.bindNext (S.choose [(quiet,mux low (c 4 10) (c 4 0)),(both sample falseStart,c 4 0),(sample,H.sub bits.current (c 4 1))] bits.current),
+    byte.bindNext (mux (both sample (S.inv (S.anyOf bits.current [1,10]))) (H.concat (S.inv low) (H.slice 7 1 byte.current)) byte.current),
+    head.bindNext (mux refill (up head) head.current),
+    tail.bindNext (mux push (up tail) tail.current),
+    fresh.bindNext (both (S.inv (S.is stored 0)) (S.inv refill)),
+    front.bindNext (mux refill (H.inputBits "rxq_rdata" 8) front.current),
+    waiting.bindNext (S.choose [(refill,H.constBool True),(pop,H.constBool False)] waiting.current)] + line.regs) (
+    io.answer [(0,H.concat (S.inv room) (c 31 0)),
+               (4,S.pack [spilled.current,sent,c 5 0,lost.current,waiting.current,room]),
+               (8,H.concat (S.inv waiting.current) (H.zext 31 front.current)),
+               (12,control.current),(16,asked.current),
+               (20,count),(24,mux pending.current (c (depthBits + 1) 0) (H.sub (c (depthBits + 1) slots) held))] [0,4,12,16]
+    + [("uart_tx",H.bit 0 shift.current),("break",isBreak),
+       ("rxq_raddr",index head.current),("rxq_waddr",index tail.current),("rxq_wdata",byte.current),("rxq_we",push),
+       ("txq_raddr",index thead.current),("txq_waddr",index ttail.current),("txq_wdata",H.trunc 8 io.data),("txq_we",queueByte),
+       ("line_uart",either (both waiting.current (H.bit 0 control.current))
+          (either (both room (H.bit 1 control.current)) (both sent (H.bit 3 control.current))))]).

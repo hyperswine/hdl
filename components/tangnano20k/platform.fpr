@@ -23,10 +23,16 @@ pllWith fb od = pllConfigured pllIdiv fb od "1010".
 # Note: Gowin rPLL only supports ODIV_SEL in {2,4,8,16,32,48,64,80,96,112,128}.
 pllForMHz mhz psda = case mhz of
     54 -> pllConfigured 0 1 16 psda
+  | 63 -> pllConfigured 2 6 8 psda
   | 72 -> pllConfigured 2 7 8 psda
   | 81 -> pllConfigured 0 2 8 psda
   | 90 -> pllConfigured 2 9 8 psda
   | 99 -> pllConfigured 2 10 8 psda
+  # Above 99 MHz: for the Spectre-SPU's clock trials. 27 MHz x (FBDIV + 1)
+  # / (IDIV + 1), with the VCO (x 8) between 864 and 1008 MHz.
+  | 108 -> pllConfigured 0 3 8 psda
+  | 117 -> pllConfigured 2 12 8 psda
+  | 126 -> pllConfigured 2 13 8 psda
   | _ -> error "unsupported Tang Nano 20K clock MHz: {mhz}".
 # PSDA_SEL is four binary digits. DUTYDA_SEL "1000" stays a 50% duty at any
 # phase: gowin_pack adds the phase to it when it sets the fuses.

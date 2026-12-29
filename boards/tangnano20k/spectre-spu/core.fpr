@@ -1,0 +1,18 @@
+# Spectre-SPU's processor: the staged core with two ports into the cache
+# (components/staged-rv32imac). Its fetch port serves all of SDRAM, since
+# no part of it is kept from the cache on this board.
+#   fpr run core.fpr          lean counters (what QOS reads)
+#   fpr run core.fpr perf     all sixteen counters
+#   fpr run core.fpr plain    none
+Staged = use "../../../components/staged-rv32imac/core".
+Board = use "../../../components/tangnano20k/platform".
+Soc = use "soc".
+S = use "../../../components/rv32imac/signals".
+H = use "../../../hdl".
+Program = use "std/program".
+cachedAt addr = S.is (H.slice 31 23 addr) Soc.ramPrefix.
+main = case Program.args Unit of
+    Nil -> print (Staged.modulesLean cachedAt Board.emit)
+  | ["perf"] -> print (Staged.modulesPorted cachedAt True Board.emit)
+  | ["plain"] -> print (Staged.modulesPorted cachedAt False Board.emit)
+  | _ -> error "expected no argument, perf or plain".

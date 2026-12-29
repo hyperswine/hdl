@@ -25,7 +25,7 @@ DEVICE = 'set_device -name GW2AR-18C GW2AR-LV18QN88C8/I7'
 SOURCES = 'scene_mul.v output.v wide_scanout.v triangle_stream.v'
 # The passes after synth_gowin put the netlist in the shape Gowin reads:
 # constants on VCC/GND cells, one bit per net, plain assignments.
-SYNTH = ('read_rtlil cpu.il board.il; read_verilog -sv ' + SOURCES + '; {before} {mapping}; '
+SYNTH = ('read_rtlil cpu.il board.il; {sources} {before} {mapping}; '
          'setundef -zero; hilomap -singleton -hicell VCC V -locell GND G; splitnets; opt_clean -purge; '
          'write_verilog -simple-lhs -noattr -defparam {out}')
 
@@ -90,16 +90,17 @@ def adapt(path):
     Path(path).write_text(s)
 
 
-def place(work, mhz, option, route=0):
+def place(work, mhz, option, route=0, video=True):
     """One Gowin place and route. Returns (option, fmax or None, report path)."""
     routing = f'set_option -route_option {route}\n' if route else ''
     d = os.path.join(work, f'place{option}')
     os.makedirs(d, exist_ok=True)
     period = round(1000 / mhz, 3)
+    # The Spectre-SPU has no pixel clock: only the core clock is constrained.
+    pixel = 'create_clock -name pixel -period 20.576 [get_pins {soc.phy.divide/CLKOUT}]\n' if video else ''
     Path(d, 'top.sdc').write_text(f'''create_clock -name clk27 -period 37.037 -waveform {{0 18.518}} [get_ports {{clk_27m}}]
 create_clock -name core -period {period} [get_pins {{clocks/CLKOUT}}]
-create_clock -name pixel -period 20.576 [get_pins {{soc.phy.divide/CLKOUT}}]
-create_clock -name tied -period 1000 [get_nets {{gw_gnd}}]
+{pixel}create_clock -name tied -period 1000 [get_nets {{gw_gnd}}]
 set_clock_groups -asynchronous -group [get_clocks {{tied}}] -group [get_clocks {{core}}]
 set_false_path -from [get_clocks {{tied}}]
 report_timing -setup -from_clock [get_clocks {{core}}] -to_clock [get_clocks {{core}}] -max_paths 400 -max_common_paths 1
@@ -201,10 +202,29 @@ def owner(node):
     return re.sub(r'_(DFF|LUT|ALU|MUX|SP|DPX|SDPX)\w*$', '', name)[:28], kind
 
 
+def publish_image(results, target, mhz, video):
+    qualified = []
+    for option, freq, report in results:
+        if freq is None or freq < mhz:
+            continue
+        checks = timing_checks(report)
+        image = Path(report).with_suffix('.fs')
+        if all(n == 0 for n in (checks if video else checks[:2])) and image.is_file() and image.stat().st_size:
+            qualified.append((freq, option, image))
+    if not qualified:
+        raise ValueError('no requested placement produced an image meeting timing')
+    freq, option, image = max(qualified)
+    shutil.copyfile(image, target)
+    print(f'published placement {option} ({freq:.2f} MHz) to {target}')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('build', help='a build folder with cpu.il, board.il and the Verilog sources')
     ap.add_argument('--mhz', type=float, default=72, help='core clock to ask for')
+    ap.add_argument('--board', choices=('spectre-mpu', 'spectre-spu'), default='spectre-mpu',
+                    help='whose pins to use; spectre-spu has no Verilog sources beside the two .il files')
+    ap.add_argument('--output-image', type=Path, help='copy the fastest requested image meeting timing here')
     ap.add_argument('--require-timing', action='store_true',
                     help='exit nonzero on missing checks or core/pixel timing misses in any requested placement')
     ap.add_argument('--places', default='0,1,2,3,4', help='Gowin placement options to try')
@@ -231,18 +251,19 @@ def main():
     print(f'Gowin route option {args.route_option}, reports in {work}')
     os.makedirs(work, exist_ok=True)
     net = os.path.join(work, 'top.vg')
-    run = subprocess.run(['yosys', '-q', '-l', os.path.join(work, 'synth.log'), '-p', SYNTH.format(out=net, before=args.before, mapping=mapping)], cwd=build, capture_output=True, text=True)
+    run = subprocess.run(['yosys', '-q', '-l', os.path.join(work, 'synth.log'), '-p', SYNTH.format(out=net, before=args.before, mapping=mapping,
+                                   sources='' if args.board == 'spectre-spu' else 'read_verilog -sv ' + SOURCES + ';')], cwd=build, capture_output=True, text=True)
     if run.returncode: sys.exit('yosys failed:\n' + run.stderr[-2000:])
     adapt(net)
     here = os.path.dirname(os.path.abspath(__file__))
-    cst = Path(here, '..', '..', 'boards', 'tangnano20k', 'spectre-mpu', 'pins.cst').read_text()
+    cst = Path(here, '..', '..', 'boards', 'tangnano20k', args.board, 'pins.cst').read_text()
     # Gowin places the negative pin of a differential pair itself, and the
     # SDRAM inside the package is wired already: it refuses both.
     Path(work, 'pins.cst').write_text(
         '\n'.join(l for l in cst.splitlines() if 'hdmi_n' not in l and 'sdram' not in l) + '\n')
     options = [int(x) for x in args.places.split(',')]
     with concurrent.futures.ThreadPoolExecutor(len(options)) as pool:
-        results = sorted(pool.map(lambda o: place(work, args.mhz, o, args.route_option), options))
+        results = sorted(pool.map(lambda o: place(work, args.mhz, o, args.route_option, args.board != 'spectre-spu'), options))
     good = [(o, f, r) for o, f, r in results if f]
     for o, f, r in results:
         print(f'placement {o}: ' + (f'{f:.2f} MHz' + ('' if f >= args.mhz else f'  (misses {args.mhz:g})') if f else f'failed {r}'))
@@ -252,7 +273,9 @@ def main():
         checks = timing_checks(report)
         print(f'placement {option}: violating endpoints (core setup/hold, pixel setup/hold): ' +
               ' '.join(str(x) if x is not None else 'unknown' for x in checks))
-        passed = passed and freq >= args.mhz and checks == (0, 0, 0, 0)
+        # With no pixel clock there are no pixel checks to be missing.
+        wanted = checks[:2] if args.board == 'spectre-spu' else checks
+        passed = passed and freq >= args.mhz and all(x == 0 for x in wanted)
     groups, missing = image_groups(good)
     print(f'Distinct configuration payloads: {len(groups)}. Placements by payload: {groups}')
     if missing:
@@ -272,6 +295,8 @@ def main():
     for slack, a, b, levels, stages in listed[:args.show]:
         print(f'\n{slack:.2f} ns, {levels} levels: {a[-60:]} -> {b[-60:]}')
         print('   ' + ' | '.join(owner(x)[0] + ':' + x.rsplit('/', 1)[0][-16:] for x in stages))
+    if args.output_image and len(good) == len(options) and (passed or not args.require_timing):
+        publish_image(good, args.output_image, args.mhz, args.board != 'spectre-spu')
     return int(len(good) != len(options) or (args.require_timing and not passed))
 
 

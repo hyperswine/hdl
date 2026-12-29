@@ -33,7 +33,17 @@ module trace_tb #(parameter integer CLOCK_MHZ = 54);
     reg [31:0] dq=0,stage=0;
     reg [31:0] late=0;
     always @(posedge clk) late<=stage;
-    system dut(.clk(clk),.rst(rst),.uart_rx(1'b1),.sd_dat0(1'b1),.clk_27m(1'b0),
+    // HEADLESS: the Spectre-SPU's system, which has no pixel clock.
+    // LOOPBACK: the UART hears what it sends (tests/spectre-spu/uart.sh).
+`ifdef LOOPBACK
+    wire heard=dut.uart_tx;
+`else
+    wire heard=1'b1;
+`endif
+    system dut(.clk(clk),.rst(rst),.uart_rx(heard),.sd_dat0(1'b1),
+`ifndef HEADLESS
+        .clk_27m(1'b0),
+`endif
         .O_sdram_ras_n(cmd[2]),.O_sdram_cas_n(cmd[1]),.O_sdram_wen_n(cmd[0]),
         .O_sdram_ba(bank),.O_sdram_addr(ma),.O_sdram_dqm(dqm),.dq_out(dout),.dq_drive(drive),.`DQ_PORT(dq));
 
@@ -122,7 +132,9 @@ module trace_tb #(parameter integer CLOCK_MHZ = 54);
         for(i=0;i<2097152;i=i+1) chip[i]=fill ? $random : 32'h00000000;
         $readmemh("ram.hex",chip);
         for(i=0;i<4;i=i+1) begin since[i]=0; closed[i]=9; end
+`ifndef HEADLESS
         force dut.pix=clk; force dut.video_reset=rst;
+`endif
         @(negedge clk);
         $readmemh("rom.hex",dut.\$boot_rom ,0,1023);
         repeat(4) @(negedge clk); rst=0;
