@@ -139,7 +139,11 @@ measured = build True False nowhere.
 # * A store may now meet a fetch in flight. `overwrote` compares the store
 #   with the address on the fetch port as well.
 ported cached perf = build perf True cached.
-build perf ported cached =
+build perf ported cached = configured perf ported cached False.
+# Single shared bus. Hold the request until the external acknowledgment,
+# then drop valid while the pipeline consumes the captured reply.
+registered = configured True False nowhere True.
+configured perf ported cached registeredBus =
   flag = fn name -> H.register name 1 0;
   word = fn name -> H.register name 32 0;
   # The fetch unit: F1 (the address), F2 (the answer), the queue.
@@ -324,9 +328,12 @@ build perf ported cached =
   fix2 = word "correction2";
   product = word "product";
 
-  ack = H.inputBool "ack";
-  fault = H.inputBool "fault";
-  rdata = H.input32 "rdata";
+  reply = flag "reply";
+  failReg = flag "reply_fault";
+  answerReg = word "reply_word";
+  ack = if registeredBus then reply.current else H.inputBool "ack";
+  fault = if registeredBus then failReg.current else H.inputBool "fault";
+  rdata = if registeredBus then answerReg.current else H.input32 "rdata";
   addr = H.input32 "effective";
   known = H.inputBool "valid";
   valid = either known (H.inputBool "ext_valid");
@@ -669,7 +676,11 @@ build perf ported cached =
   slow = either (either load mulOp) (either atomic system);
   marksRd = xMarks.current;
   ends = either retire (either dataFault alignTrap);
-  H.elaborateSeq ([
+  request = either busFetch accessing.current;
+  H.elaborateSeq ((if registeredBus then [
+    reply.bindNext (both (inv ack) (H.inputBool "ack")),
+    failReg.bindNext (H.inputBool "fault"),
+    answerReg.bindNext (H.input32 "rdata")] else Nil) + [
     # R to X.
     xValid.bindNext (mux kill (H.constBool False) (mux xLoad slotFull.current (both xValid.current (inv fire)))),
     xInsn.bindNextEn xLoad staged.current,
@@ -843,7 +854,7 @@ build perf ported cached =
     + (if ported then [viaPort.bindNextEn begin toPort,dAhead.bindNext dAheadNext] else Nil))
     ([("rs1",slotRs1),("rs2",slotRs2),("a",a),("bdata",b),
      ("x_insn",xInsn.current),("x_pc",xPc.current),("x_short",short),
-     ("bus_valid",either busFetch accessing.current),
+     ("bus_valid",if registeredBus then both (inv ack) request else request),
      ("bus_write",both accessing.current savedWrite.current),
      ("bus_addr",mux accessing.current savedAddr.current onBus.current),
      ("bus_mask",savedMask.current),("bus_wdata",savedData.current),

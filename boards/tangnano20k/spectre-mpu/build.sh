@@ -7,6 +7,7 @@ out="$root/build/spectre-mpu"
 tools="$root/tools/spectre-mpu"
 mkdir -p "$out"
 cd "$out"
+host_yosys=$(command -v yosys || true)
 if [ -n "${OSS_CAD_SUITE:-}" ]; then PATH="$OSS_CAD_SUITE/bin:$PATH"; export PATH; fi
 # Only the QOS screen-space profile has been qualified at 72 MHz.
 # SPECTRE_MHZ above 72, SPECTRE_PSDA (SDRAM clock phase), SPECTRE_CAS
@@ -14,6 +15,9 @@ if [ -n "${OSS_CAD_SUITE:-}" ]; then PATH="$OSS_CAD_SUITE/bin:$PATH"; export PAT
 # SDRAM data pins each way) are for clock trials: not proven on a board.
 # SPECTRE_SEED picks another placement. The README records the trials.
 mhz=54
+cpu=${SPECTRE_CPU:-multicycle}
+stores=${SPECTRE_STORES:-1}
+registered_desktop=0
 case "${1:-build}" in
     app) exec sh "$here/firmware/build.sh" scene ;;
     quiet)
@@ -31,6 +35,21 @@ case "${1:-build}" in
         cd "$out/sd"
         cp "$rom" boot.bin ;;
     qos|qos-sd)
+        # Full counter requests without a CPU retain the multicycle profiling build.
+        if [ -z "${SPECTRE_CPU:-}" ] && [ "${SPECTRE_PERF:-0}" = 0 ]; then
+            cpu=staged-registered
+        fi
+        if [ "$cpu" = staged-registered ]; then
+            registered_desktop=1
+            # The measured Gowin route used host Yosys 0.72+post. The OSS CAD
+            # Suite can supply other board tools but bundles a different mapper.
+            if [ -n "$host_yosys" ]; then PATH="${host_yosys%/*}:$PATH"; fi
+            case "$(yosys -V)" in
+                *ce77108c5*) ;;
+                *) echo "Spectre-MPU: the verified QOS route used Yosys ce77108c5; recheck this build on hardware" >&2 ;;
+            esac
+            stores=${SPECTRE_STORES:-keep-hit}
+        fi
         mhz=${SPECTRE_MHZ:-72}
         case "$mhz" in
             54|72|81|90|99) ;;
@@ -68,7 +87,7 @@ case "${SPECTRE_CACHE:-direct}" in
     two) cache_arg=two; cache_map='setattr -set ram_style "distributed" system/c:other_tags;' ;;
     *) echo "expected SPECTRE_CACHE=direct or two" >&2; exit 1 ;;
 esac
-case "${SPECTRE_STORES:-1}" in
+case "$stores" in
     1) ;;
     2) cache_arg=${cache_arg:+two-}queue ;;
     # keep: stores to banks 0 to 2 stay in the cache and a line is written
@@ -80,7 +99,7 @@ case "${SPECTRE_STORES:-1}" in
     # goes to SDRAM as before and the line stays absent.
     keep|keep-hit)
         case "${1:-build}" in
-            qos|qos-sd|sim|torture) cache_arg=${cache_arg:+two-}${SPECTRE_STORES} ;;
+            qos|qos-sd|sim|torture) cache_arg=${cache_arg:+two-}$stores ;;
             *) echo "SPECTRE_STORES=keep is for the QOS profile: the scene profile reads vertices behind the cache" >&2; exit 2 ;;
         esac ;;
     *) echo "expected SPECTRE_STORES=1, 2, keep or keep-hit" >&2; exit 2 ;;
@@ -95,7 +114,7 @@ esac
 # their own into the cache, so a fetch and a data access overlap. The cache
 # gets a second copy of its lanes and tags for it (cache.fpr), which leaves
 # no block RAM for the two-way cache.
-case "${SPECTRE_CPU:-multicycle}" in
+case "$cpu" in
     *-split)
         case "$cache_arg" in
             '') cache_arg=split ;;
@@ -139,12 +158,17 @@ perf=${SPECTRE_PERF:-0}
 # SPECTRE_CPU=staged: pipe3's fetch unit with the back end R X M1 M2 W
 # (components/staged-rv32imac). A trial: runs on a board at 63 MHz, not at
 # 72 (docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md). Takes SPECTRE_PERF=1.
-cpu=${SPECTRE_CPU:-multicycle}
+# staged-registered is an experimental one-port timing target. Capture
+# bus replies and pack the four product flops before simulation or mapping.
 case "$cpu" in
-    multicycle|pipe|pipe2|pipe3|pipe4|pipe5|pipe6|pipe7|pipe3-split|pipe7-split|staged|staged-ports) ;;
-    *) echo "expected SPECTRE_CPU=multicycle, pipe, pipe2, pipe3, pipe4, pipe5, pipe6, pipe7, pipe3-split, pipe7-split, staged or staged-ports" >&2; exit 1 ;;
+    multicycle|pipe|pipe2|pipe3|pipe4|pipe5|pipe6|pipe7|pipe3-split|pipe7-split|staged|staged-registered|staged-ports) ;;
+    *) echo "expected SPECTRE_CPU=multicycle, pipe, pipe2, pipe3, pipe4, pipe5, pipe6, pipe7, pipe3-split, pipe7-split, staged, staged-registered or staged-ports" >&2; exit 1 ;;
 esac
-if [ "$cpu" != multicycle ]; then
+if [ "$cpu" = staged-registered ]; then
+    test "$perf" = 0 || { echo "staged-registered already includes lean counters 4, 6, 7, 8" >&2; exit 2; }
+    "${FPR:-fpr}" run "$here/core.fpr" "$cpu" >cpu.il
+    python3 "$tools/pack_products.py" cpu.il
+elif [ "$cpu" != multicycle ]; then
     if [ "$perf" = 1 ]; then "${FPR:-fpr}" run "$here/core.fpr" "$cpu" perf >cpu.il
     else "${FPR:-fpr}" run "$here/core.fpr" "$cpu" >cpu.il; fi
 elif [ "$perf" = 1 ]; then
@@ -155,11 +179,11 @@ fi
 # torture: random programs through this core, their traces left here for
 # tests/spectre-mpu/pipe-compare.sh.
 if [ "${1:-}" = torture ]; then
-    CAS=$cas PINS=$pins CPU=${SPECTRE_CPU:-multicycle} exec sh "$root/tests/spectre-mpu/torture.sh"
+    CAS=$cas PINS=$pins CPU=$cpu exec sh "$root/tests/spectre-mpu/torture.sh"
 fi
 if [ "${1:-}" = sim ]; then
     sh "$here/firmware/build.sh" scene
-    CAS=$cas MHZ=$mhz PINS=$pins PERF=$perf CPU=${SPECTRE_CPU:-multicycle} exec sh "$root/tests/spectre-mpu/sim.sh"
+    CAS=$cas MHZ=$mhz PINS=$pins PERF=$perf CPU=$cpu exec sh "$root/tests/spectre-mpu/sim.sh"
 fi
 # Keep the requested LUT bound beside this build for gowin_timing.py.
 maxlut=${SPECTRE_MAXLUT:-auto}
@@ -176,11 +200,20 @@ pnr_flow="${PNR_FLOW:-}"
 if [ -z "$pnr_flow" ]; then
     if [ "${CUSTOM_PLACER:-0}" = "1" ] && [ "${CUSTOM_ROUTER:-0}" = "1" ]; then
         pnr_flow=hybrid
+    elif [ "$registered_desktop" = 1 ] && [ "${CUSTOM_PLACER:-0}" = 0 ] && [ "${CUSTOM_ROUTER:-0}" = 0 ] && [ -z "${SPECTRE_SEED:-}" ]; then
+        pnr_flow=gowin
     else
         pnr_flow=nextpnr
     fi
 fi
 case "$pnr_flow" in
+    # Stop after the resource checks for a separate gowin_timing.py run.
+    synth) exit 0 ;;
+    gowin)
+        python3 -B "$tools/gowin_timing.py" . --mhz "$mhz" --places 1 --route-option 1 --before "$cache_map"
+        cp gowin-route1/place1/impl/pnr/top.fs scene.fs.tmp
+        mv scene.fs.tmp scene.fs
+        ;;
     standalone)
         "$apy_py" "$root/tools/pnr/pnr.py" --flow standalone \
             --json mapped.json --cst "$here/pins.cst" \
@@ -211,7 +244,7 @@ case "$pnr_flow" in
         gowin_pack -d GW2A-18C -o scene.fs "$pack_json"
         ;;
     *)
-        echo "Unknown PNR_FLOW='$pnr_flow' (expected standalone, hybrid, or nextpnr)" >&2
+        echo "Unknown PNR_FLOW='$pnr_flow' (expected synth, gowin, standalone, hybrid, or nextpnr)" >&2
         exit 2
         ;;
 esac

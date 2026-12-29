@@ -1,8 +1,8 @@
 # spectre-mpu (Main Processing Unit)
 
-The Tang Nano 20K runs the improved multicycle RV32IMAC CPU, the scene
+The Tang Nano 20K runs an RV32IMAC CPU, the scene
 vector extension, tile rasterizer, geometry engine and SDRAM on one clock.
-The QOS screen-space build defaults to 72 MHz. The world-space scene
+The QOS desktop targets (`qos` and `qos-sd`) default to the 72 MHz staged-registered core, one cache port, direct cache, keep-hit stores and lean counters. The world-space scene
 monitor, simulation and separate SD ROM build stay at 54 MHz.
 HDMI uses 1024×600 indexed scanout. [system.fpr](system.fpr) wires the
 CPU, [devices](platform.fpr), [rasterizer](gpu/pipeline.fpr) and
@@ -14,7 +14,17 @@ Run from the repository root with fpr 0.24.0, the pinned firmware
 compiler (see [fprisc.lock](../../../fprisc.lock)), the RISC-V GNU toolchain,
 Python 3, a C compiler, Icarus Verilog and Yosys on PATH. Verilator runs
 the two full-frame comparisons. The FPGA build also uses nextpnr-himbaechel
-and gowin_pack from OSS CAD Suite.
+and gowin_pack from OSS CAD Suite. The default QOS route requires Gowin IDE
+(`GOWIN_IDE` can name its IDE directory). It builds placement 1, route option 1
+and publishes it as `scene.fs`. Put Yosys 0.72+post (ce77108c5) on PATH before
+running the build to reproduce the tested mapping. Use `SPECTRE_CPU=multicycle` for the former
+desktop configuration. An explicit `SPECTRE_PERF=1` without a CPU selects its
+full-counter profiling variant. Explicit router settings still select trial routes.
+
+On the Tang Nano 20K the registered UART-ROM build completed two desktop benchmark
+runs at 72 MHz, averaging 48.4 ms per paint with 121.3 ms median input-to-flip.
+This route reports 67.32 MHz at the slow corner. The SD-ROM build uses the same
+settings and produces a separate placement with its own timing report.
 
 ```sh
 board=boards/tangnano20k/spectre-mpu
@@ -47,6 +57,40 @@ Use `load` for an existing SD pack at sector 163840, `pipe=0` through
 `pipe=7` for individual views, `dynamic` for 64 frames or `orbit` for a
 full camera revolution. Run `orbit` before `shuffle=42` for signature
 comparison. The client also supports `spin`, `stop` and `--keep-display`.
+
+## Terra II Blackpine
+
+[terra2.py](../../../tools/spectre-mpu/terra2.py) builds a Terra II board
+as a scene for the same monitor: a saved turn-six Empire against Angels
+position in the Blackpine setting, with the eight occupied slots, both
+HQs, three bridges and selected trees. It has no game logic, HUD, weather
+or animation. The board rasterizes fresh geometry for every bearing. It
+came from the stream54 experiment (branch `experiments`) unchanged.
+
+```sh
+tools="$PWD/tools/spectre-mpu"
+cd build/spectre-mpu
+python3 "$tools/terra2.py"
+python3 "$tools/client.py" --sram "$serial" boot upload orbit shuffle=54 orbit pipe=1 dump
+```
+
+It writes `castle.pack`, the name the client uploads, so it replaces the
+castle's pack in that folder. `--compact`, `--split` and `--long-edges`
+give the other three versions of the scene.
+
+Tang Nano 20K, 29 December 2026, 54 MHz, multicycle core, nextpnr seed 3,
+default option (1,358 faces drawn in view 1, 137,216-byte pack): three
+laps of 256 bearings at 59.363 presented FPS with no missed refresh, 11.75
+and 11.74 ms of work a frame on the ordered laps and 12.06 ms shuffled.
+All 256 shuffled bearings match the ordered lap, the four checked phases
+match the software renderer, and the dumped view has 0 mismatches in
+614,400 pixels.
+
+The scene monitor does not fit with a staged core. With
+`SPECTRE_CPU=staged-registered` the design needs 20,021 LUT4 and 4,806
+ALU cells of 20,736 sites (plain `staged`: 19,995 and 4,658): nextpnr
+finds no placement, and Gowin places it at 93% of logic and leaves 5,759
+nets unrouted. The multicycle build uses 15,299 LUT4.
 
 ## Machine interface
 
@@ -226,8 +270,7 @@ straight on.
 
 ### Processors that fetch ahead (build option, 2026-12-27)
 
-`SPECTRE_CPU` picks the processor. The default, `multicycle`, is the
-qualified one. `pipe`, `pipe2` and `pipe3` are the three steps of
+`SPECTRE_CPU` picks the processor. The scene monitor defaults to `multicycle`; the QOS desktop defaults to `staged-registered`. `pipe`, `pipe2` and `pipe3` are the three steps of
 [pipelined-rv32imac](../../../components/pipelined-rv32imac/README.md): a
 fetch queue (three clocks an instruction), a decode slot (two clocks), and a
 guess for JAL and branches. They have the same ports, run the same programs
@@ -629,8 +672,7 @@ useful work. MPU_SCANOUT offset 12 counts copy cycles overlapping scan.
 ### Experimental desktop profiles (M4–M7)
 
 Use `sh boards/tangnano20k/spectre-mpu/build.sh qos` with a distinct
-`SPECTRE_BUILD` directory for each route. The qualified default remains
-multicycle. None of these experiments is a new default.
+`SPECTRE_BUILD` directory for each route. The current QOS desktop default is `staged-registered`.
 
 | Setting | Effect |
 |---|---|
@@ -641,6 +683,7 @@ multicycle. None of these experiments is a new default.
 | `SPECTRE_CPU=pipe3-split`, `pipe7-split` | The same cores with fetches of cached RAM on a port of their own into the cache (45 of 46 block RAMs; not with the two-way cache). A trial: two of three placements fail at 72 MHz. See [the staged pipeline plan](../../../docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md) |
 | `SPECTRE_STORES=keep-hit` (or `keep`) | A trial: stores to cached RAM outside bank 3 stay in the cache, and a line holding them is written to SDRAM as one 8-word write when it is pushed out. `keep-hit` keeps only stores that find their line; `keep` reads the line in first. With `SPECTRE_CACHE=two` too. For `qos`, `qos-sd`, `sim` and `torture`; refused for scene bitstreams, which read vertices behind the cache. On `pipe3` with the direct cache: three placements pass at 72 MHz, 1.8% fewer clocks an instruction on the desktop. See [the staged pipeline plan](../../../docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md) |
 | `SPECTRE_CPU=staged` | A trial: a front end F1 F2 D with a table of 64 learnt jumps, and a back end of five stages (R X M1 M2 W, `components/staged-rv32imac`), one instruction a clock out of execute. Retirement traces equal the multicycle core's on 14 programs and the probe. Takes `SPECTRE_PERF=1`. Not for 72 MHz yet: Gowin's slow corner gives 57 to 63 MHz, and on the board it fails at 72 and runs the desktop scripts at 63. See [the staged pipeline plan](../../../docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md) Since 28 December 2026 (night) also a 16-entry return stack: 15 trace programs equal, runs the desktop scripts on a board at 63 MHz with the direct cache; not with the two-way cache, which does not start there. |
+| `SPECTRE_CPU=staged-registered` | One port with registered bus replies, DSP output registers and lean counters. [72 MHz trial and build commands](../../../docs/2026-12-29-SPECTRE-MPU-REGISTERED.md). The default desktop route passes the board probes and GUI shell benchmark but misses slow-corner timing. |
 | `SPECTRE_CPU=staged-ports` | The staged core with two ports into the cache: fetch on its own port and data on the bus side, which looks up the address X is about to ask for, so a cached load is answered in one clock. No more block RAM (dual-port lanes). Plain or keep-hit stores only. Traces equal on four cache settings; device accesses take two clocks. Desktop scripts pass on the board at 54 MHz with 7% less paint time than one port (9% with the two-way cache); does not start at 63 MHz yet. See docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md. |
 | `SPECTRE_FAST=cache` | A trial, QOS only, with `SPECTRE_CPU=staged-ports SPECTRE_CACHE=two SPECTRE_STORES=keep-hit`: seven of the fast RAM's eight block RAMs go to the cache, which becomes two ways of 16 KiB; 2 KiB of fast RAM stay, repeated through the 16 KiB window. All 46 block RAMs in use; fits only with the lean counters. Passes simulation and traces; misses 54 MHz by 1.2 ns and does not run the desktop on the board. |
 | `SPECTRE_STORES=2` | Second posted write and full-word forwarding, with either cache |

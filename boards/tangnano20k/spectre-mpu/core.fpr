@@ -39,8 +39,9 @@ main = case Program.args Unit of
   | ["pipe7-split","perf"] -> print (Pipe.withPort Cache.cachedAt True True True True True True True Board.emit)
   | ["staged"] -> print (Staged.modules Board.emit)
   | ["staged","perf"] -> print (Staged.modulesMeasured True Board.emit)
+  | ["staged-registered"] -> print (Staged.modulesRegistered Board.emit)
   | ["staged-ports"] -> print (Staged.modulesPorted Cache.cachedAt False Board.emit)
   | ["staged-ports","perf"] -> print (Staged.modulesPorted Cache.cachedAt True Board.emit)
   | ["staged-ports","lean"] -> print (Staged.modulesLean Cache.cachedAt Board.emit)
   | Nil -> print (Core.modulesMeasured True True False Board.emit)
-  | _ -> error "expected no argument, perf, or pipe, pipe2, pipe3, pipe4, pipe5, pipe6, pipe7, pipe3-split, pipe7-split, staged or staged-ports, with or without perf".
+  | _ -> error "expected no argument, perf, or pipe, pipe2, pipe3, pipe4, pipe5, pipe6, pipe7, pipe3-split, pipe7-split, staged or staged-ports, with or without perf, or staged-registered".

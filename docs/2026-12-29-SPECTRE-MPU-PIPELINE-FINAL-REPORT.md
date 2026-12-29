@@ -25,7 +25,7 @@ chip is nearly full, and the clock, not the architecture, is now the limit.
 
 | Build | What it is | Runs the desktop on the board at |
 |---|---|---|
-| `multicycle` | The qualified core. The default. | 72 MHz |
+| `multicycle` | The qualified core and the default during this study. | 72 MHz |
 | `pipe` … `pipe7` | Cores that fetch ahead, one to seven steps. Kept on branch `pipe-cores` as well. | `pipe3`: 72 MHz. `pipe7`: 72 MHz on two of three placements |
 | `staged` | Front end F1 F2 D with 64 learnt jumps and a 16-entry return stack; back end R X M1 M2 W. | 63 MHz |
 | `staged-ports` | The staged core with two ports into the cache (fetch, data) and devices answered in two clocks. | 54 MHz |
@@ -109,14 +109,14 @@ are behind both until they run faster than about 61 MHz.
 In order. The first three aim at the clock, which is where the screen time
 is.
 
-1. **Put the multiplier in DSP blocks.** The staged core's 32-bit multiply
-   is built from LUTs behind the forwarding muxes; the QOS profile leaves
-   35 of the part's multiplier blocks unused (the review's first finding).
-   This frees logic where the chip is full and shortens X. Measure with the
-   five-placement Gowin sweep.
+1. **DSP mapping checked.** The four CPU partial products already occupy
+   four of the 13 DSP multipliers used by QOS. The [follow-up trial](2026-12-29-SPECTRE-MPU-REGISTERED.md)
+   packed their output registers and registered the shared bus response.
+   One route passed hardware probes at 72 MHz. Slow-corner timing and
+   desktop performance remain open.
 2. **Take `staged`, one port, back to 72 MHz.** It is the simplest staged
-   build and already level with `pipe3`. At 72 MHz it would paint in about
-   1.43 s, 10% or more ahead of `pipe3`. Work on the bus-answer paths and
+   build and already level with `pipe3`. At unchanged cycle count it would paint in about
+   1.43 s at 72 MHz. Registering bus replies adds cycles. Work on the bus-answer paths and
    on area, not on new features.
 3. **Then decide on two ports.** Two ports are worth 2% of paint clocks
    over one port at the same clock rate (100.6M against 102.6M), and two
@@ -137,3 +137,7 @@ is.
 8. **Make a staged build the default** only after it has passed the
    diagnostic, the desktop scripts and the soak on three placements at
    72 MHz, as `multicycle` and `pipe3` did.
+
+Subsequent desktop decision: the [registered one-port build](2026-12-29-SPECTRE-MPU-REGISTERED.md)
+became the QOS build default after two full desktop benchmark runs on placement 1,
+route option 1 at 72 MHz. The three-placement qualification above remains open.

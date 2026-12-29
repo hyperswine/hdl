@@ -121,17 +121,15 @@ blocking 63/72 MHz closure, this adds substantial congestion on the
 tag-read path for a small ceiling: board counters on the desktop scripts
 put all cache misses combined at roughly 6% of total clocks.
 
-### 2. LUT multipliers behind forwarding muxes (`components/staged-rv32imac/control.fpr` L457–460)
+### 2. DSP output registers behind forwarding muxes
 
-Because [gowin_map.py](../tools/spectre-mpu/gowin_map.py) runs
-`synth_gowin -nodsp`, the four 16×16 partial multipliers (`mulLL`,
-`mulLH`, `mulHL`, `mulHH`) synthesize into LUTs directly behind the
-4-way forwarding muxes `a` and `b` in X.
-
-In the QOS profile (`dsp=13` in `build.sh`), 35 of the GW2A-18C's 48
-`MULT18X18` blocks are unused. Mapping the CPU multiplier onto 4 DSPs
-(instead of `-nodsp` LUT fabric) would simultaneously reduce slice
-utilization below the routing cliff and shorten X's critical path.
+Correction after checking the generated netlist. The Gowin emitter in
+`src/rtlil.fpr` already instantiates four MULT18X18s for the staged CPU's
+partial products. The `-nodsp` switch disables inference and leaves those
+instances intact. They are included in the 13 blocks used by QOS.
+Moving their output registers into the DSPs saves 128 fabric registers.
+The [one-port trial](2026-12-29-SPECTRE-MPU-REGISTERED.md) measured the
+timing effect separately and in combination with a registered bus reply.
 
 ### 3. Single-cycle device decode in `withDirectDevices` (`fabric.fpr` L81–88, `platform.fpr` L27–30)
 
@@ -157,9 +155,8 @@ to the core.
 
 ## Suggested next steps
 
-1. Map `staged-rv32imac`'s multiplier to 4 of the 35 unused QOS
-   `MULT18X18` DSPs and re-run the 5-placement Gowin timing sweep to see
-   how much LUT relief buys back toward 72 MHz.
+1. Shorten the branch target update and redirect paths identified by the
+   registered-bus sweep, then compare desktop clocks and elapsed time.
 2. Benchmark `staged-ports` + `withDirectDevices` with the direct or
    16 KiB two-way cache before committing to `wide` (32 KiB).
 3. Keep `data_ahead`, add the `store A; load B; load C` deadlock case,

@@ -83,7 +83,8 @@ preOutputs = List.map (fn n -> (n,T.ref (pre n))) wide + [("mask",T.ref (pre "ma
   ("write_rd",T.ref (pre "write")),("misaligned",T.ref (pre "misaligned")),("redirect",T.ref (pre "redirect"))].
 shell perf = shellFor False F.nowhere perf.
 shellFor ported cached perf = shellWith (P.circuitFor True) ported cached perf.
-shellWith counters ported cached perf =
+shellWith counters ported cached perf = shellUsing counters ported cached perf (controlFor ported cached perf).
+shellUsing counters ported cached perf controller =
   wires = [("rs1",5),("rs2",5),("w_rd",5),("halfword",16),("mask",4),("bt_raddr",6),("bt_waddr",6),("bt_wen",1),("ras_raddr",4),("ras_waddr",4),("ras_wen",1),("ras_q",32),("ras_wdata",32)]
     + List.map (fn n -> (n,32)) ["bt_tag_q","bt_raw_q","bt_target_q","bt_wtag","bt_wraw","bt_wtarget"]
     + List.map (fn n -> (n,32)) ["rs1_q","rs2_q","w_data","x_insn","x_pc","expanded","memory_word","effective","next_pc","alu_result",
@@ -107,7 +108,7 @@ shellWith counters ported cached perf =
       ("instruction",T.ref "x_insn"),("pc",T.ref "x_pc"),("short_insn",T.ref "x_short")],
     T.graphInstance "staged_execute" "predecode" (E.configuredWith True True True)
       ([("instruction",T.ref "slot_insn"),("pc",T.ref "x_pc"),("short_insn",T.ref "x_short")] + preOutputs),
-    T.graphInstance "staged_control" "control" (controlFor ported cached perf) Nil,
+    T.graphInstance "staged_control" "control" controller Nil,
     T.graphInstance "rv_machine" "machine" (csrFile perf) [("exec",T.ref "csr_exec"),("a",T.ref "a_kept")]]
     + (if perf then [T.graphInstance "improved_perf" "perf" counters
         (if ported then [("bus_fetch",T.ref "perf_fetch")] else Nil)] else Nil)).
@@ -117,8 +118,11 @@ modulesMeasured perf emit = built False F.nowhere perf emit.
 modulesPorted cached perf emit = built True cached perf emit.
 # Two ports and the lean counters (perf.fpr): for a build with no room for all sixteen.
 modulesLean cached emit = builtWith P.lean True cached True emit.
+# Timing trial with lean counters and a registered bus response.
+modulesRegistered emit = emitCore P.lean False F.nowhere True F.registered emit.
 built ported cached perf emit = builtWith (P.circuitFor True) ported cached perf emit.
-builtWith counters ported cached perf emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
-  emit "staged_execute" (E.configuredWith True True True),emit "staged_control" (controlFor ported cached perf),
+builtWith counters ported cached perf emit = emitCore counters ported cached perf (controlFor ported cached perf) emit.
+emitCore counters ported cached perf controller emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
+  emit "staged_execute" (E.configuredWith True True True),emit "staged_control" controller,
   emit "rv_machine" (csrFile perf)]
-  + (if perf then [emit "improved_perf" counters] else Nil) + [shellWith counters ported cached perf]).
+  + (if perf then [emit "improved_perf" counters] else Nil) + [shellUsing counters ported cached perf controller]).
