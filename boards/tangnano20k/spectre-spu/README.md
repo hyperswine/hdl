@@ -6,7 +6,10 @@ only link to a host is the UART, which is built to carry what a network card
 would.
 
 State on 30 December 2026: the hardware runs on the board at 54 MHz and has
-been measured with a bare-metal benchmark. QOS has not been run on it yet.
+passed all ten bare-metal benchmark kernels. A QOS server running from
+SDRAM returned HTTP 200 after its host relay restarted while the server
+still held the first client's descriptor. The tested Gowin placement was
+option 2, with a reported core limit of 54.02 MHz.
 
 ## What it is made of
 
