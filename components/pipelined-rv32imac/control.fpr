@@ -55,6 +55,17 @@
 #   device is refused by the fabric without selecting the device, and a
 #   fetch from memory changes nothing but the cache.
 # * starts nothing while the instruction register holds WFI.
+#
+# `split` (2026-12-28, step S1 of
+# docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md; needs `predict`) gives
+# the fetch unit a port of its own into the cache (`fetch_valid`,
+# `fetch_addr`, `fetch_ack`, `fetch_rdata`). A fetch from memory the cache
+# holds (`cached`, given by the board) goes there and neither waits for a
+# data access nor makes one wait. Every other fetch (boot ROM, fast RAM, the
+# uncached part of SDRAM, a device, which refuses it) goes on the bus under
+# the rules above. One fetch is in flight at a time, on one or the other
+# (`fetch_port`). What is new to guard: a store can now be on the bus while
+# the word it writes is being fetched, so that also sets `rewritten`.
 H = use "../../hdl".
 S = use "../rv32imac/signals".
 Tg = use "target".
@@ -81,7 +92,31 @@ circuit = measured False.
 # `perf`: with the event bits that improved-rv32imac/perf.fpr counts.
 measured perf = build perf False.
 build perf deep = buildWith perf deep False.
-buildWith perf deep predict =
+buildWith perf deep predict = configured perf deep predict False.
+# A short integer operation can commit on the execute edge. Its write still
+# uses the existing retirement bypass, with the same interrupt boundary.
+# Classify the expanded instruction in the decode slot, never on the bus.
+shortAlu i =
+  op = H.trunc 7 i;
+  f = H.slice 14 12 i;
+  upper = H.slice 31 25 i;
+  basic = S.anyOf f [0,4,6,7];
+  reg = both (is op 51) (either (is upper 0) (both (is f 0) (is upper 32)));
+  either (is op 55) (both basic (either (is op 19) reg)).
+configured perf deep predict overlap = withReturns perf deep predict overlap False.
+withReturns perf deep predict overlap returns = withBus perf deep predict overlap returns False.
+withBus perf deep predict overlap returns registered = withFastAlu perf deep predict overlap returns registered False.
+withFastAlu perf deep predict overlap returns registered fastAlu =
+  instrumented False perf deep predict overlap returns registered fastAlu.
+# Observe the pipe7 queue only in the standalone formal harness.
+queueProbe = instrumented True True True True True True True True.
+instrumented observe perf deep predict overlap returns registered fastAlu =
+  routed False (fn _ -> H.constBool False) observe perf deep predict overlap returns registered fastAlu.
+# With the fetch port: `cached` says, for an address, that the port serves it.
+withPort cached perf deep predict overlap returns registered fastAlu =
+  if predict then routed True cached False perf deep predict overlap returns registered fastAlu
+  else error "the fetch port needs the predicting fetch unit (pipe3 or later)".
+routed split cached observe perf deep predict overlap returns registered fastAlu =
   savedAddr = H.register "saved_addr" 32 0;
   busAddr = H.register "bus_addr_q" 32 0;
   written = H.register "wb_q" 32 0;
@@ -151,6 +186,12 @@ buildWith perf deep predict =
   # queue: the queue drops it.
   expressed = H.register "expressed" 1 0;
   # This clock's lookup in the cache goes to `fetch_pc`.
+  # The fetch in flight is on the fetch port.
+  viaPort = H.register "fetch_port" 1 0;
+  # Its address, where the bus's address register can be taken by a data
+  # access meanwhile (`registered`).
+  portAddr = H.register "fetch_addr_q" 32 0;
+  fetchAddr = if split and registered then portAddr.current else onBus.current;
 
   st = is stage.current;
   waiting = st waitState;
@@ -158,7 +199,9 @@ buildWith perf deep predict =
   data = st dataState;
   modify = st modifyState;
   dividing = st divideState;
-  retire = st retireState;
+  simple = H.register "simple" 1 0;
+  early = if overlap then both exec simple.current else H.constBool False;
+  retire = either (st retireState) early;
   halted = st trapState;
   prepare = st amoPrepState;
   mulOp = H.inputBool "mul_op";
@@ -177,8 +220,12 @@ buildWith perf deep predict =
   failed = inv (both reserved.current (H.eq (H.input32 "a") reservation.current));
   skip = both sc failed;
   short = inv (is (H.trunc 2 raw.current) 3);
-  # An answer belongs to whichever request is on the bus.
-  fetched = both fetching.current ack;
+  # An answer belongs to whichever request is on the bus. The fetch port
+  # has its own, and no fault: what it serves cannot refuse.
+  fetchAck = if split then mux viaPort.current (H.inputBool "fetch_ack") ack else ack;
+  fetchData = if split then mux viaPort.current (H.input32 "fetch_rdata") rdata else rdata;
+  fetchFault = if split then both fault (inv viaPort.current) else fault;
+  fetched = both fetching.current fetchAck;
   answered = both accessing.current ack;
   badAlign = both mem (H.inputBool "misaligned");
   readOnly = either load lr;
@@ -195,7 +242,7 @@ buildWith perf deep predict =
   headBad = either firstBad secondBad;
   headReady = both (either pair (both some headShort)) (inv headBad);
   irq = both retire (H.inputBool "irq_take");
-  follows = both straight.current (inv rewritten.current);
+  follows = both (either early straight.current) (inv rewritten.current);
   # `take` loads the instruction register, from the queue or from the slot.
   # `pop` takes the head out of the queue, into either.
   supply = if deep then slotFull.current else headReady;
@@ -209,6 +256,15 @@ buildWith perf deep predict =
   headJal = case aim of (jal,_,_) -> jal;
   headBranch = case aim of (_,branch,_) -> branch;
   headOffset = case aim of (_,_,offset) -> offset;
+  # Return stack. Push and pop at retirement only. A full push forgets
+  # the oldest entry. A simultaneous lookup sees the old top, which is
+  # safe because execute verifies the exact target, even for a taken JALR.
+  stack = List.map (fn n -> H.register "return_pc{n}" 32 0) [0,1,2,3,4,5,6,7];
+  pick = fn n -> case List.drop n stack of r :: _ -> r.current | Nil -> S.zero;
+  occupiedRas = H.register "return_valid" 8 0;
+  retHead = mux headShort (is (H.trunc 16 head) 32898) (is head 32871);
+  predictRet = if returns then both retHead (H.bit 0 occupiedRas.current) else H.constBool False;
+  predictedPc = H.register "predicted_pc" 32 0;
   guessNow = if predict then both (both slotFull.current fresh.current)
       (either stagedJal.current (both stagedBranch.current stagedTaken.current))
     else H.constBool False;
@@ -237,21 +293,32 @@ buildWith perf deep predict =
   badRaw = mux short (H.zext 32 (H.trunc 16 raw.current)) raw.current;
   trapValue = S.choose [(fetchTrap,badFetch),(either dataFault (both valid badAlign),addr),
     (is insn.current 115,S.zero),(is insn.current 1048691,pc.current)] badRaw;
-  nextPC = mux retire target.current pc.current;
+  fall = H.add pc.current (mux short (H.const32 2) (H.const32 4));
+  nextPC = mux early fall (mux retire target.current pc.current);
   pcNext = mux halted (H.input32 "trap_vector") nextPC;
   moves = either retire halted;
   nextStage = S.choose [(irq,c 4 trapState),(halted,c 4 waitState),(asleep,c 4 execState),
     (st multiplyState,c 4 retireState),(prepare,c 4 modifyState),(trap,c 4 trapState),
     (both waiting supply,c 4 (if deep then execState else operandState)),(st operandState,c 4 execState),
-    (exec,S.choose [(mulOp,c 4 multiplyState),(divOp,c 4 divideState),(both mem (inv skip),c 4 dataState)] (c 4 retireState)),
+    (both exec (inv early),S.choose [(mulOp,c 4 multiplyState),(divOp,c 4 divideState),(both mem (inv skip),c 4 dataState)] (c 4 retireState)),
     (both data answered,mux (both atomic (inv (either lr sc))) (c 4 amoPrepState) (c 4 retireState)),
     (both modify answered,c 4 retireState),(both dividing (H.inputBool "div_done"),c 4 retireState),
     (retire,mux take (c 4 (if deep then execState else operandState)) (c 4 waitState))] stage.current;
   clear = both exec (either sc (either store (both atomic (inv lr))));
-  wb = S.choose [(is (H.trunc 7 insn.current) 115,H.input32 "csr_old"),(mulOp,H.input32 "mul_result"),
+  normalWb = S.choose [(is (H.trunc 7 insn.current) 115,H.input32 "csr_old"),(mulOp,H.input32 "mul_result"),
     (divOp,H.input32 "div_result"),(sc,H.zext 32 scFailure.current),
     (atomic,old.current),(load,H.input32 "load_data")] result.current;
 
+  # The early path only sees shortAlu operations. Among those opcodes,
+  # bit 2 distinguishes LUI and bit 5 selects a register over an immediate.
+  # Bit 30 selects SUB only for the register form. Keep the full execute
+  # result for every normal retirement, including shifts and comparisons.
+  lhs = H.input32 "a";
+  rhs = mux (H.bit 5 insn.current) (H.input32 "bdata") (H.sext 32 (H.slice 31 20 insn.current));
+  plus = mux (both (H.bit 5 insn.current) (H.bit 30 insn.current)) (H.sub lhs rhs) (H.add lhs rhs);
+  logic = mux (H.bit 13 insn.current) (mux (H.bit 12 insn.current) (H.bitAnd lhs rhs) (H.bitOr lhs rhs)) (H.bitXor lhs rhs);
+  shortResult = mux (H.bit 2 insn.current) (H.concat (H.slice 31 12 insn.current) (c 12 0)) (mux (H.bit 14 insn.current) logic plus);
+  wb = mux early (if fastAlu then shortResult else H.input32 "alu_result") normalWb;
   # The queue: drop what was taken, then add what arrived.
   flush = both moves (either halted (inv follows));
   # `refill`: the queue starts again, from where the program goes or from
@@ -269,11 +336,11 @@ buildWith perf deep predict =
     (H.concat (c 2 0) (H.slice 3 2 faults.current))) faults.current;
   # After a jump to an address two more than a multiple of four, the first
   # word's lower half is not part of the program.
-  first = mux upper.current (H.slice 31 16 rdata) (H.trunc 16 rdata);
-  second = mux upper.current none (H.slice 31 16 rdata);
+  first = mux upper.current (H.slice 31 16 fetchData) (H.trunc 16 fetchData);
+  second = mux upper.current none (H.slice 31 16 fetchData);
   slot = fn n -> H.bitOr (shifted n) (H.bitOr (mux (both arrive (is kept n)) first none)
     (if n == 0 then none else mux (both arrive (is kept (n - 1))) second none));
-  marks = mux fault (mux upper.current (c 4 1) (c 4 3)) (c 4 0);
+  marks = mux fetchFault (mux upper.current (c 4 1) (c 4 3)) (c 4 0);
   placedMarks = S.choose [(is kept 0,marks),(is kept 1,H.concat (H.trunc 3 marks) (c 1 0))]
     (H.concat (H.trunc 2 marks) (c 2 0));
   added = mux upper.current (c 3 1) (c 3 2);
@@ -290,13 +357,13 @@ buildWith perf deep predict =
   # from there through the cache's tags was the longest in the design. The
   # fetch after a redirect is therefore answered in its second clock.
   lookAt = mux guessNow guessTarget (mux (both fetching.current (inv discard.current)) afterAt fetchAt.current);
-  inFlight = both fetching.current (inv ack);
+  inFlight = both fetching.current (inv fetchAck);
   pending = both accessing.current (inv ack);
   # Room for a whole word when it arrives, whatever is taken meanwhile.
   # Behind a fetch that is on the bus (step three) there is room only if the
   # queue is empty but for its word, and the cache can look the next word up
   # only inside the same line of eight.
-  lineEnd = is (H.slice 4 2 onBus.current) 7;
+  lineEnd = is (H.slice 4 2 fetchAddr) 7;
   room = if predict then mux fetching.current (both (is kept 0) (either discard.current (inv lineEnd))) (S.anyOf count.current [0,1,2])
     else S.anyOf count.current [0,1,2];
   # Straight from the bus into the slot, past the queue: an instruction of
@@ -311,8 +378,8 @@ buildWith perf deep predict =
   lane = if predict then both (both (both fetched (inv discard.current)) (inv refill))
       (both (both (is count.current 0) (inv upper.current)) (both waiting (inv slotFull.current)))
     else H.constBool False;
-  plain = both (both (is (H.trunc 2 rdata) 3) (inv fault))
-    (inv (either (is (H.slice 6 2 rdata) 27) (is (H.slice 6 2 rdata) 24)));
+  plain = both (both (is (H.trunc 2 fetchData) 3) (inv fetchFault))
+    (inv (either (is (H.slice 6 2 fetchData) 27) (is (H.slice 6 2 fetchData) 24)));
   express = both lane plain;
   # Nothing that decides a request may depend on what the queue holds: on
   # the wrong path that can be memory nobody has written.
@@ -322,31 +389,51 @@ buildWith perf deep predict =
   sleepNext = if deep then both (both (either waiting (both retire follows)) slotFull.current) (is staged.current wfiCode)
     else H.constBool False;
   want = either refill (both (both (both room (is faults.current 0)) (inv (both wfi (inv waiting)))) (inv sleepNext));
-  dataNext = S.anyOf nextStage [dataState,modifyState];
+  # The registered address select need not wait for the full stage mux.
+  # This is the projection of nextStage onto dataState and modifyState.
+  # Only a valid aligned operation can issue, including a successful SC.
+  # An AMO pauses at prepare before its write, even on a cache hit.
+  entering = both (both exec (both valid mem)) (inv (either badAlign skip));
+  continuing = both (either data modify) (inv answered);
+  dataNext = if registered then either entering (either continuing prepare)
+    else S.anyOf nextStage [dataState,modifyState];
   # Step three leaves no idle clock after an answer: the cache needs none
   # (it looks a request up in its first clock, or looked it up the clock
   # before), nor do the boot ROM and the devices; fast RAM only loses its own
   # look-ahead.
   occupied = if predict then either inFlight pending else either fetching.current accessing.current;
-  begin = both (both want (inv dataNext)) (inv occupied);
+  # The fetch that begins goes to the port when the cache holds its address.
+  # Then only another fetch can be in its way.
+  toPort = if split then cached nextAt else H.constBool False;
+  begin = if split then both (both want (inv inFlight)) (either toPort (both (inv dataNext) (inv pending)))
+    else both (both want (inv dataNext)) (inv occupied);
+  onPort = both fetching.current viaPort.current;
   # `ahead` goes to the cache as `bus_ahead`: this clock's lookup may go to
   # `fetch_pc`, because the request on the bus was looked up a clock ago.
   # That holds in the first clock of a fetch when the cache was looking at
   # `fetch_pc` the clock before and `fetch_pc` named it (it never names
   # where a redirect goes), and from then on in every second clock of any
   # request: one not answered from its first lookup is asked for again.
-  lookedAhead = either (inv (either fetching.current accessing.current)) ahead.current;
-  aheadNext = S.choose [(begin,both lookedAhead (inv flush)),(either inFlight pending,inv ahead.current)] (H.constBool False);
+  # With the fetch port the hint is about that port alone, and so are the
+  # requests it counts.
+  lookedAhead = either (inv (if split then onPort else either fetching.current accessing.current)) ahead.current;
+  aheadNext = if split then S.choose [(both begin toPort,both lookedAhead (inv flush)),(both inFlight viaPort.current,inv ahead.current)] (H.constBool False)
+    else S.choose [(begin,both lookedAhead (inv flush)),(either inFlight pending,inv ahead.current)] (H.constBool False);
   # A store into a word the queue may hold: the instructions after this one
   # are fetched again once it has retired.
   storeWord = H.slice 31 2 savedAddr.current;
+  # With the fetch port a word can be on its way while the store is on the
+  # bus. The cache answers a fetch with every store it took in an earlier
+  # clock, so the one case the words above miss is a word that arrives in
+  # the store's last clock: any fetch of the stored word in flight counts.
+  recentWords = either (H.eq storeWord lastWord.current) (H.eq storeWord prevWord.current);
   overwrote = both (both accessing.current savedWrite.current)
-    (either (either (H.eq storeWord lastWord.current) (H.eq storeWord prevWord.current))
+    (either (if split then either recentWords (both fetching.current (H.eq storeWord (H.slice 31 2 fetchAddr))) else recentWords)
       (if deep then either (H.eq storeWord olderWord.current) (H.eq storeWord oldestWord.current) else H.constBool False));
   # The slot's instruction can come from two words before the queue's.
   slotSteps = if deep then [
-    staged.bindNext (mux pop decoded (mux lane rdata staged.current)),
-    slotRaw.bindNext (mux pop head (mux lane rdata slotRaw.current)),
+    staged.bindNext (mux pop decoded (mux lane fetchData staged.current)),
+    slotRaw.bindNext (mux pop head (mux lane fetchData slotRaw.current)),
     slotFull.bindNext (both (inv flush) (either (either pop express) (both slotFull.current (inv opening)))),
     olderWord.bindNextEn arrive prevWord.current,oldestWord.bindNextEn arrive olderWord.current] else Nil;
   source = if deep then staged.current else insn.current;
@@ -361,20 +448,46 @@ buildWith perf deep predict =
   lowNext = mux went (either high (inv low)) (both high (inv low));
   plane = fn r upper bit -> r.bindNextEn (both branchDone (H.eq (H.bit 6 at) (c 1 upper)))
     (mux bit (H.bitOr r.current line) (H.bitAnd r.current (H.bitNot line)));
+  push = both retire (both (is (H.slice 11 7 insn.current) 1) (S.anyOf (H.trunc 7 insn.current) [111,103]));
+  pull = both retire (is insn.current 32871);
+  shift = either push pull;
+  stackSteps = if returns then [
+    predictedPc.bindNextEn opening stagedTarget.current,
+    occupiedRas.bindNextEn shift (mux push (H.concat (H.trunc 7 occupiedRas.current) (c 1 1))
+      (H.concat (c 1 0) (H.slice 7 1 occupiedRas.current)))]
+    + List.map (fn n ->
+        r = case List.drop n stack of h :: _ -> h | Nil -> error "return stack index";
+        r.bindNextEn shift (mux push (if n == 0 then fall else pick (n - 1)) (pick (n + 1)))) [0,1,2,3,4,5,6,7]
+    else Nil;
+  directionOk = H.eq (H.inputBool "redirect") guessed.current;
+  # Only JALR zero,0(ra) can receive a return guess. Ignore address bit 0.
+  targetOk = if returns then either (inv (is insn.current 32871))
+      (H.eq (H.slice 31 1 (H.input32 "a")) (H.slice 31 1 predictedPc.current)) else H.constBool True;
   guessSteps = if predict then [
     headPc.bindNext (S.choose [(refill,refillPc),(moved,H.add headPc.current (mux headShort (H.const32 2) (H.const32 4)))] headPc.current),
     stagedTaken.bindNextEn pop (entry headPc.current highA highB),
-    stagedTarget.bindNextEn pop (H.add headPc.current headOffset),
-    stagedJal.bindNext (mux pop headJal (both stagedJal.current (inv lane))),
+    stagedTarget.bindNextEn pop (if returns then mux predictRet (pick 0) (H.add headPc.current headOffset) else H.add headPc.current headOffset),
+    stagedJal.bindNext (mux pop (either headJal predictRet) (both stagedJal.current (inv lane))),
     stagedBranch.bindNext (mux pop headBranch (both stagedBranch.current (inv lane))),
     expressed.bindNext express,
     fresh.bindNext (either pop express),
     stagedGuess.bindNext (S.choose [(either pop lane,H.constBool False),(guessNow,H.constBool True)] stagedGuess.current),
     guessed.bindNextEn opening (either guessNow stagedGuess.current),
     plane highA 0 highNext,plane highB 1 highNext,plane lowA 0 lowNext,plane lowB 1 lowNext] else Nil;
-  H.elaborateSeq (slotSteps + guessSteps + [
+  # Optional registered master address. Resolve the fetch/data choice
+  # before the edge, keeping the output mux out of the region decoder.
+  # A held fetch wins even on a redirect. If it delayed a data request,
+  # the address comes from busAddr, not the current ALU inputs.
+  # A fetch on the port is not in the way of a data access.
+  dataIssue = both dataNext (inv (if split then both inFlight (inv viaPort.current) else if predict then inFlight else fetching.current));
+  dataAddress = mux exec addr busAddr.current;
+  requestAddress = mux inFlight fetchAddr nextAt;
+  portSteps = if split then [viaPort.bindNextEn begin toPort]
+    + (if registered then [portAddr.bindNext requestAddress] else Nil) else Nil;
+  fastSteps = if overlap then [simple.bindNextEn opening (shortAlu staged.current)] else Nil;
+  H.elaborateSeq (stackSteps + fastSteps + slotSteps + guessSteps + portSteps + [
     stage.bindNext nextStage, pc.bindNext pcNext,
-    busAddr.bindNext (mux exec addr busAddr.current),
+    busAddr.bindNext dataAddress,
     written.bindNext wb,
     savedAddr.bindNext (mux exec addr savedAddr.current),
     savedWrite.bindNext (S.choose [(prepare,H.constBool True),(exec,either store sc),(either retire halted,H.constBool False)] savedWrite.current),
@@ -392,7 +505,7 @@ buildWith perf deep predict =
     result.bindNextEn exec (H.input32 "alu_result"),
     target.bindNextEn exec (H.input32 "next_pc"),
     atomicQ.bindNextEn exec atomic,
-    straight.bindNextEn exec (if predict then H.eq (H.inputBool "redirect") guessed.current else inv (H.inputBool "redirect")),
+    straight.bindNextEn exec (if predict then both directionOk targetOk else inv (H.inputBool "redirect")),
     rewritten.bindNext (mux take (H.constBool False) (either rewritten.current overwrote)),
     queueLow.bindNext (mux refill (c 32 0) (H.concat (slot 1) (slot 0))),
     queueHigh.bindNext (mux refill (c 32 0) (H.concat (slot 3) (slot 2))),
@@ -402,26 +515,35 @@ buildWith perf deep predict =
     fetchAt.bindNext nextAt,
     ahead.bindNext aheadNext,
     fetchAfter.bindNext nextAfter,
-    onBus.bindNext (mux inFlight onBus.current nextAt),
+    onBus.bindNext (if registered then mux dataIssue dataAddress requestAddress else requestAddress),
     lastWord.bindNextEn arrive (H.slice 31 2 fetchAt.current),
     prevWord.bindNextEn arrive lastWord.current,
     fetching.bindNext (either inFlight begin),
-    accessing.bindNext (both dataNext (inv (if predict then inFlight else fetching.current))),
+    accessing.bindNext dataIssue,
     discard.bindNext (both (either discard.current refill) inFlight)])
     ([("rs1",H.slice 19 15 source),("rs2",H.slice 24 20 source),("take",opening),("wb_now",wb),
-    ("bus_valid",either fetching.current accessing.current),
+    ("bus_valid",if split then either (both fetching.current (inv viaPort.current)) accessing.current
+      else either fetching.current accessing.current),
     ("bus_write",both accessing.current savedWrite.current),
-    ("bus_addr",mux accessing.current busAddr.current onBus.current),
+    ("bus_addr",if registered then onBus.current else mux accessing.current busAddr.current onBus.current),
     ("bus_mask",savedMask.current),("bus_wdata",savedData.current),
     ("instruction",insn.current),("halfword",H.trunc 16 head),("short_insn",short),
     ("pc",pc.current),("memory_word",old.current),("div_start",both exec divOp),
     ("rf_write",both retire (H.inputBool "write_rd")),("wb",written.current),("halted",H.constBool False),("trap_cause",cause.current),
     ("exec",exec),("retire",retire),("trap_enter",halted),("trap_interrupt",interrupt.current),("trap_value",tval.current),
-    ("bus_fetch",fetching.current),("bus_atomic",both accessing.current atomicQ.current),
+    ("bus_fetch",if split then both fetching.current (inv viaPort.current) else fetching.current),
+    ("bus_atomic",both accessing.current atomicQ.current),
     ("ext_retire",retire),
     # Looked up by the cache while the bus is idle: where the next fetch goes.
     ("fetch_pc",if predict then lookAt else mux flush pcNext onBus.current),
     ("bus_ahead",if predict then ahead.current else H.constBool False)]
+    + (if split then [("fetch_valid",onPort),("fetch_addr",fetchAddr)] else Nil)
+    + (if observe then [
+        ("q_low",queueLow.current),("q_high",queueHigh.current),
+        ("q_count",count.current),("q_faults",faults.current),
+        ("q_move",moved),("q_refill",refill),("q_upper",upper.current),
+        ("q_drop",drop),("q_pending",both fetching.current (inv discard.current))]
+      else Nil)
     + (if perf then [("perf_starve",waiting),("perf_data",either (either data modify) prepare),
         ("perf_long",either dividing (st multiplyState)),
         ("perf_access",both exec (is nextStage dataState)),

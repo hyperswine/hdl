@@ -172,6 +172,31 @@ static void tile(void) {
   put('\n');
 }
 
+/* Check consecutive frames, including rollover of the 16-bit frame
+ * counter. Emit progress before the host's per-line UART deadline. */
+#if SOAK_BLOCKS > 0
+static void soak(void) {
+  next_frame();
+  uint32_t previous = frames(), first = SCAN(1);
+  for (unsigned block = 0; block < SOAK_BLOCKS; ++block) {
+    unsigned errors = 0;
+    for (unsigned i = 0; i < 1024; ++i) {
+      next_frame();
+      uint32_t now = frames();
+      if (now != ((previous + 1) & 65535u) || SCAN(1) != first)
+        ++errors;
+      previous = now;
+    }
+    text("soak");
+    number(block);
+    number(first);
+    number(errors);
+    number(SCAN(2));
+    put('\n');
+  }
+}
+#endif
+
 void diag(void) {
   SCAN(0) = 0; /* display off: nothing else uses the chip */
   text("DIAG 1\n");
@@ -190,6 +215,9 @@ void diag(void) {
   scan("scan");
   tile();
   scan("scan");
+#if SOAK_BLOCKS > 0
+  soak();
+#endif
   SCAN(0) = 0;
   text("DONE\n");
 }

@@ -11,7 +11,7 @@ number of clocks differs.
 It is a build option of the Spectre-MPU board (`SPECTRE_CPU`), not the
 qualified processor.
 
-## Three steps, three build options
+## Processor profiles
 
 | `SPECTRE_CPU` | What it adds | Clocks for an instruction that follows the last |
 |---|---|---|
@@ -19,12 +19,16 @@ qualified processor.
 | `pipe` | a queue of four halfwords filled ahead of the program | 3: operand, execute, retire |
 | `pipe2` | a decode slot: the next instruction is expanded early and reads its operands while the one before retires | 2: execute, retire |
 | `pipe3` | a guess where the slot's instruction goes: JAL, and branches by a table of 64 two-bit counters | 2, and no refill after a right guess |
+| `pipe4` | execute-edge retirement and forwarding for simple arithmetic | 1 for ADD/SUB, AND/OR/XOR, their legal immediate forms and LUI, 2 for other ordinary instructions |
+| `pipe5` | eight return addresses, filled at retirement | same as pipe4, with target verification on predicted returns |
+| `pipe6` | registered fetch/data request address | same as pipe5 |
+| `pipe7` | shorter combinational path for early arithmetic writes | same as pipe6 |
 
-Loads, stores, atomics, multiplies and divides add the same clocks as before.
-An instruction that does not follow the last one (a taken branch, a jump, a
-trap, a return, or any instruction after a store into code that was already
-fetched) empties the fetch unit and waits for the first word from the new
-address.
+Loads, stores, atomics, multiplies and divides keep their explicit completion
+states. The table assumes an available, correct-path instruction.
+An unpredicted redirect, trap, incorrect prediction or store into
+already fetched code empties the fetch unit and waits for the first
+word from the new address.
 
 ## Rules the fetch unit keeps
 
@@ -44,6 +48,39 @@ The bus has one master and these rules come from the fabric and the cache
 - Nothing that decides a request depends on what the queue holds, except the
   guess of `pipe3`, which is the point of it. On the wrong path the queue can
   hold anything.
+
+## Execute-edge retirement and returns
+
+The decode slot classifies legal short-path operations after compressed
+expansion. Only those operations can assert execute and retire together.
+The ALU output feeds both the pending write and the retirement bypass for
+the next operands. The following PC advances by the original instruction
+length. An interrupt still takes priority over issuing the next instruction.
+A faulting operation, CSR change or long operation cannot take this path.
+
+The return predictor tracks calls through x1. It takes a snapshot for a
+canonical return when that instruction leaves the queue. A prediction
+does not push or pop. A matching direction with the wrong destination
+still causes a refill. Verified hardware limits are in the proposal.
+
+## Registered address (`pipe6`)
+
+The address register selects a data request only when its matching
+access flag will be set. While an earlier fetch is waiting it keeps
+the outstanding address, even if a redirect discards the eventual
+response. An ALU address delayed by that fetch remains in the saved
+address register until the data operation can issue. The selector
+projects the state transition onto data and AMO write states. Keep it
+in sync with fault, SC failure and AMO transitions in `nextStage`.
+
+## Short arithmetic result (`pipe7`)
+
+The write and operand bypass for an early retirement use only the
+operations admitted by `shortAlu`. The full execute result remains
+available for comparison. The reduced decoder relies on the earlier
+opcode check. When extending the early set, update both decoders and
+the legal input set in `tests/spectre-mpu/short_alu.v` together.
+The retirement schedule and the interrupt boundary remain unchanged.
 
 ## The guess (`pipe3`)
 

@@ -35,14 +35,103 @@ either = S.either.
 mux = H.mux.
 inv = S.inv.
 c = H.constBits.
-# Optional two-way trial keeps the same total number of data words.
+# The two-way cache has two ways of the direct cache's size: 16 KiB in all
+# (2026-12-28; until then each way was half, 8 KiB in all). Its eight data
+# lanes took eight block RAMs either way, half empty before.
 Program = use "std/program".
-two = case Program.args Unit of
-    [_,_,_,_,"two"] -> True
-  | _ -> False.
-lineBits = if two then 7 else 8.
+# Keep the queue trial independent of associativity. One extra posted
+# write, plus full-word forwarding. No second memory port is required.
+option = case Program.args Unit of
+    [_,_,_,_,o] -> o
+  | _ -> "".
+among names = L.any (fn n -> n == option) names.
+buffered = among ["queue","two-queue","queue-split"].
+two = among ["two","two-queue","two-keep","two-keep-hit","two-ports","two-keep-hit-ports","wide"].
+# Stores kept in the cache (2026-12-28, step S2 of
+# docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md), with either cache.
+#
+#   store, line present    2 clocks, no SDRAM. The line's tag gets a mark.
+#   store, line absent     the line is filled first, as for a read; then
+#                          the store finds it present.
+#   any miss whose victim  the victim's eight words are written to SDRAM in
+#   is marked              one row (sdram.fpr, `lineWrites`), then the fill.
+#
+# This is for banks 0 to 2 only. Everything that reads SDRAM behind the
+# cache reads bank 3 in the QOS profile: scanout (pages), the raster lanes
+# (commands), the geometry engine (records at 0x80796000) and the tile and
+# bin writers. So a store to bank 3 goes to SDRAM at once, exactly as
+# without this option, the cached tail of its first page included, and
+# "a device access waits for the buffered store" still means that a launch
+# sees finished commands. Lines of bank 3 are never marked.
+# The scene profile's geometry engine reads its vertices from bank 0
+# (0x8005xxxx) behind the cache, so build.sh refuses this option there.
+# Not with the second posted write or the fetch port: untried together.
+keep = among ["keep","two-keep","keep-hit","two-keep-hit","keep-hit-ports","two-keep-hit-ports","wide"].
+# The other choice for a store to an absent line ("keep-hit"): it goes to
+# SDRAM through the one-entry buffer as without this option, and the line
+# stays absent. Only stores that find their line stay. Which is faster
+# depends on the program: filling first costs a burst before the store,
+# going around costs the buffer for every store until a read brings the
+# line in.
+around = among ["keep-hit","two-keep-hit","keep-hit-ports","two-keep-hit-ports","wide"].
+# The fetch port (2026-12-28, step S1 of
+# docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md): a second, read-only
+# way into the cache for a processor that fetches while a data access is on
+# the bus. It has its own lookup (`seen_b`, `held_tag_b`), its own copy of
+# the tags and its own copy of the data lanes, because a block RAM here has
+# one read address. Both copies are written together, so they always agree.
+# Fills, stores and the burst are the one machine below: a miss on either
+# side starts the same burst, the bus side first when both miss at once.
+# The port carries only what `cachedAt` says: the processor sends every
+# other fetch on the bus as before.
+# Not with the two-way cache: a second copy of its lanes needs 8 more block
+# RAMs than the part has. (`ports`, below, shares one copy.)
+split = among ["split","queue-split"].
+# Two ports (2026-12-29, docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md):
+# the fetch port again, and the bus side for data, with one copy of the
+# lanes. On the board a data access that found its line cost 3.4 clocks,
+# a third of all clocks: it shared the bus with fetch and was looked up
+# only once it was on the bus.
+#
+#   fetch, present          on the fetch port, as with `split`
+#   data read, present      1 clock, if the processor showed the address a
+#                           clock ahead (`data_look`, with `data_ahead` as
+#                           `bus_ahead` is for fetch); else 2
+#   store, line present     the same; the lane is written a clock later
+#                           from registers (`land`), and nothing is
+#                           answered from a lookup of that clock or the
+#                           one before
+#
+# Each lane is one true dual-port block RAM. Port A reads for the bus side
+# and does every write, at one address: a burst's column, a landing store's
+# word, the line being written back, else the lookup. Everything that
+# chooses among them is a register. Port B reads for the fetch port. So the
+# second port costs no block RAM, the two-way cache keeps its eight, and
+# the bus side sees nothing in the clocks of a burst's eight writes.
+# With the direct or the two-way cache, with stores kept on a hit or not
+# kept; not with `keep` (fill first) or the second posted write: untried.
+ports = among ["ports","two-ports","keep-hit-ports","two-keep-hit-ports","wide"].
+# Intent: the fast RAM's block RAM given to the cache (owner's request,
+# 2026-12-29). `wide` is `two-keep-hit-ports` with ways of 16 KiB, 32 KiB in
+# all: 16 data lanes. The board then keeps 2 KiB of fast RAM in one block
+# RAM (system.fpr), and all 46 block RAMs are in use. Measured before it was
+# built: fast RAM carried 1% of the desktop's data accesses.
+wide = among ["wide"].
+second = split or ports.
+# The last 320 KiB of bank 3's first page, which is cached.
+tailOf addr = both (inv (H.bit 20 addr)) (both (H.bit 19 addr) (either (H.bit 18 addr) (both (H.bit 17 addr) (H.bit 16 addr)))).
+# Bank 3 apart from that: the graphics engines write it behind the cache.
+sharedAt addr = both (S.is (H.slice 22 21 addr) 3) (inv (tailOf addr)).
+# SDRAM that the cache holds. A fetch from here never faults and never
+# reaches a device, so it may go to the fetch port.
+cachedAt addr = both (S.is (H.slice 31 23 addr) Soc.ramPrefix) (inv (sharedAt addr)).
+# Lines in a way. A way's data lane is 2,048 bytes, one block RAM.
+lineBits = if wide then 9 else 8.
 indexBits = lineBits + 3.
 tagBits = 21 - indexBits.
+# A tag word: the tag, above it "used", and with `keep` above that "marked":
+# the line holds a store that SDRAM does not have.
+tagWidth = tagBits + (if keep then 2 else 1).
 
 circuit =
   request = H.inputBool "ram_req";
@@ -65,7 +154,10 @@ circuit =
   # a build that did so had 11 levels there and failed on the board on two
   # placements of three.
   seen = H.register "seen" 21 0;
-  look = mux (both (H.inputBool "bus_valid") (inv (H.inputBool "bus_ahead"))) word (H.slice 22 2 (H.input32 "fetch_pc"));
+  # With the fetch port the hint is about that port: the bus then carries
+  # data and the fetches the port does not serve, and looks its request up.
+  look = if ports then mux (both (H.inputBool "bus_valid") (inv (H.inputBool "data_ahead"))) word (H.slice 22 2 (H.input32 "data_look"))
+    else mux (if split then H.inputBool "bus_valid" else both (H.inputBool "bus_valid") (inv (H.inputBool "bus_ahead"))) word (H.slice 22 2 (H.input32 "fetch_pc"));
   fresh = H.register "fresh" 1 0;
   target = H.register "target" 21 0;
   busy = H.register "busy" 1 0;
@@ -82,8 +174,7 @@ circuit =
   sweep = H.register "sweep" (lineBits + 1) 0;
   clearing = inv (H.bit lineBits sweep.current);
 
-  tail = both (inv (H.bit 20 addr)) (both (H.bit 19 addr) (either (H.bit 18 addr) (both (H.bit 17 addr) (H.bit 16 addr))));
-  shared = both (S.is (H.slice 22 21 addr) 3) (inv tail);
+  shared = sharedAt addr;
   settled = both (both request fresh.current) (H.eq seen.current word);
   # The tags (2026-12-27). nextpnr times no path that passes through a
   # memory, block RAM or distributed RAM, so logic on either side of one is
@@ -102,14 +193,16 @@ circuit =
   # A tag is written at the end of a burst and in the sweep after reset;
   # `fresh` and `side` already keep the clock after either from answering.
   key = H.concat (c 1 1) (H.slice 20 indexBits seen.current);
-  tag0 = H.inputBits "line_tag" (tagBits + 1);
-  tag1 = if two then H.inputBits "other_tag" (tagBits + 1) else tag0;
-  held0 = H.register "held_tag" (tagBits + 1) 0;
-  held1 = H.register "held_other" (tagBits + 1) 0;
+  tag0 = H.inputBits "line_tag" tagWidth;
+  tag1 = if two then H.inputBits "other_tag" tagWidth else tag0;
+  held0 = H.register "held_tag" tagWidth 0;
+  held1 = H.register "held_other" tagWidth 0;
   used0 = H.bit tagBits held0.current;
   used1 = H.bit tagBits held1.current;
-  match1 = if two then H.eq held1.current key else c 1 0;
-  present = both (inv shared) (either (H.eq held0.current key) match1);
+  # The mark is not part of the comparison.
+  plain = fn h -> if keep then H.trunc (tagBits + 1) h else h;
+  match1 = if two then H.eq (plain held1.current) key else c 1 0;
+  present = both (inv shared) (either (H.eq (plain held0.current) key) match1);
   selected = if two then mux match1 (H.input32 "other_data") (H.input32 "line_data") else H.input32 "line_data";
   idle = inv (either pending.current (either busy.current reading.current));
   # While a burst is in flight (2026-12-27). Until then no lookup was
@@ -131,12 +224,94 @@ circuit =
   hitSide = both (both looked side.current) (both present (inv wr));
   hitFill = both (both looked ripe.current) (inv wr);
   hit = either hitOld hitSide;
-  store = both settled (both wr (inv (either pending.current reading.current)));
+  done = H.inputBool "mem_done";
+  queued = H.register "queued" 1 0;
+  backAddr = H.register "back_addr" 21 0;
+  backData = H.register "back_data" 32 0;
+  backMask = H.register "back_mask" 4 0;
+  # The front owns the SDRAM port through mem_done. Leave a bubble
+  # on completion, so neither entry can pass the other or a device.
+  full = if buffered then either queued.current (both pending.current done) else pending.current;
+  # With `keep`: a store to banks 0 to 2 stays here. `through` is the store
+  # that still goes to SDRAM (bank 3), `kept` the one that only changes a
+  # present line, `absent` the one that has to fill its line first. A kept
+  # store does not wait for a store on its way to SDRAM: it uses neither
+  # the memory nor the buffer.
+  local = inv (S.is (H.slice 22 21 addr) 3);
+  through = both settled (both wr (both (if around then inv (both local present) else inv local) (inv (either full reading.current))));
+  kept = both settled (both wr (both local (both present (inv reading.current))));
+  mark = H.register "mark" 1 0;
+  late = H.register "mark_late" 1 0;
+  markLine = H.register "mark_line" lineBits 0;
+  markTag = H.register "mark_tag" tagBits 0;
+  markWay = H.register "mark_way" 1 0;
+  # No miss in the clock a mark is landing: see `late` below.
+  steady = inv late.current;
+  absent = if around then H.constBool False else both (both (both settled idle) steady) (both wr (both local (inv present)));
+  store = if keep then either through kept
+          else both settled (both wr (inv (either full reading.current)));
+  posted = if keep then through else store;
+  enqueue = both posted pending.current;
+  promote = both queued.current done;
+  front = both posted (inv pending.current);
+  # The youngest matching store wins. If it is partial we must use
+  # the updated line or drain both writes before reading SDRAM.
+  recent = both queued.current (H.eq word backAddr.current);
+  complete = mux recent (S.is backMask.current 15)
+      (both (H.eq word heldAddr.current) (S.is heldMask.current 15));
+  forward = if buffered then both (both pending.current complete)
+      (both request (inv (either shared wr))) else H.constBool False;
   update = both store present;
-  miss = both (both settled idle) (both (inv wr) (inv (either present shared)));
+  # With two ports a store that changes a line lands a clock later.
+  land = H.register "land" 1 0;
+  landIndex = H.register "land_index" indexBits 0;
+  landData = H.register "land_data" 32 0;
+  landMask = H.register "land_mask" 4 0;
+  landWay = H.register "land_way" 1 0;
+  miss = if keep then both (both (both settled idle) steady) (both (inv wr) (inv (either present shared)))
+         else both (both settled idle) (both (inv wr) (inv (either present shared)));
   direct = both (both settled idle) (both (inv wr) shared);
 
-  done = H.inputBool "mem_done";
+  # The fetch port. Every rule is the bus side's rule for a read: an answer
+  # needs the lookup of a clock ago to be of this address (`seen_b`) and to
+  # be fresh, or to be of another set or of a written word while a burst
+  # runs. The tag is compared between registers, as on the bus side.
+  frequest = H.inputBool "fetch_valid";
+  faddr = H.input32 "fetch_addr";
+  fword = H.slice 22 2 faddr;
+  lookB = mux (both frequest (inv (H.inputBool "bus_ahead"))) fword (H.slice 22 2 (H.input32 "fetch_pc"));
+  seenB = H.register "seen_b" 21 0;
+  freshB = H.register "fresh_b" 1 0;
+  sideB = H.register "side_b" 1 0;
+  ripeB = H.register "ripe_b" 1 0;
+  heldB = H.register "held_tag_b" tagWidth 0;
+  heldB1 = H.register "held_other_b" tagWidth 0;
+  # Whose burst this is, for the processor's counters only.
+  owner = H.register "fill_fetch" 1 0;
+  keyB = H.concat (c 1 1) (H.slice 20 indexBits seenB.current);
+  matchB1 = if two then H.eq (plain heldB1.current) keyB else c 1 0;
+  presentB = either (H.eq (plain heldB.current) keyB) matchB1;
+  selectedB = if two then mux matchB1 (H.input32 "other_data_b") (H.input32 "line_data_b") else H.input32 "line_data_b";
+  lookedB = both frequest (H.eq seenB.current fword);
+  settledB = both lookedB freshB.current;
+  hitB = both (either settledB (both lookedB sideB.current)) presentB;
+  hitFillB = both lookedB ripeB.current;
+  # Never for bank 3: the processor does not send that here, and a line of
+  # it in the cache would go stale behind the graphics engines.
+  # Never in the clock a store is taken from the bus: the store is on its
+  # way to SDRAM from the next clock (`pending`, which `idle` then sees),
+  # and a burst that started beside it could read the line before the
+  # store lands, and keep the old word. The bus side cannot meet this: it
+  # has one request at a time. (The SDRAM controller serves a store before
+  # a fill when both ask, so it would not happen today; the cache does not
+  # lean on that.) With kept stores, never in the clock a mark is landing
+  # either (`steady`): the victim is chosen from this side's copy of the
+  # tags, read as late as the bus side's.
+  missB = if second then both (both (both settledB idle) (if keep then steady else H.constBool True))
+      (both (inv presentB) (inv (either (either (either miss direct) store) (sharedAt faddr))))
+    else H.constBool False;
+  starting = if second then either miss missB else if keep then either miss absent else miss;
+
   last = both strobe.current (S.is beat.current 7);
   # A restarted processor must not take the answer to its old request.
   wanted = both (both request (inv wr)) (H.eq word target.current);
@@ -147,6 +322,8 @@ circuit =
   # way (the second half of a split instruction, one clock behind).
   arrived = both (both strobe.current (both request (inv wr)))
     (both (H.eq (lineOf word) (lineOf target.current)) (H.eq (H.trunc 3 word) (H.trunc 3 column)));
+  arrivedB = both (both strobe.current frequest)
+    (both (H.eq (lineOf fword) (lineOf target.current)) (H.eq (H.trunc 3 fword) (H.trunc 3 column)));
   flag = fn r on off -> r.bindNext (mux on (H.constBool True) (mux off (H.constBool False) r.current));
   begin = either miss direct;
   # Only devices wait. The boot ROM, fast RAM and SDRAM have no launches.
@@ -157,67 +334,186 @@ circuit =
   bypass = H.register "recent" 1 0;
   recentWay = H.register "recent_way" 1 0;
   setOf = fn a -> H.slice (indexBits - 1) 3 a;
-  lruSet = mux last (setOf target.current) (setOf seen.current);
-  touch = either last (either hit update);
-  nextWay = inv (mux last filling.current match1);
+  # With two ports a fetch that finds its line counts as a use of it too;
+  # the bus side's use goes first when both come in one clock.
+  shared2 = second and two;
+  busUse = either hit update;
+  lruSet = mux last (setOf target.current) (if shared2 then mux busUse (setOf seen.current) (setOf seenB.current) else setOf seen.current);
+  touch = if shared2 then either last (either busUse hitB) else either last busUse;
+  nextWay = inv (mux last filling.current (if shared2 then mux busUse match1 matchB1 else match1));
   victim = if two then mux bypass.current recentWay.current (H.inputBool "lru") else c 1 0;
   replaceWay = both used0 (either (inv used1) victim);
-  way = mux strobe.current filling.current match1;
-  mask = mux strobe.current (c 4 15) (mux update (H.inputBits "bus_mask" 4) (c 4 0));
+  way = mux strobe.current filling.current (if ports then landWay.current else match1);
+  # The victim of this miss, and whether SDRAM lacks its words. Read in the
+  # clock of the miss, from the tags the lookup of a clock ago put in
+  # `held`. `flushing` runs from the miss to the end of the line write and
+  # hands the lanes' read address to the SDRAM controller, so no lookup of
+  # those clocks may be answered: `side` is held off, and the rest is
+  # already off because nothing of the new line has arrived (`got` is 0).
+  # The fill is asked for when the write ends. A restart of the processor
+  # changes none of it: the write and the fill both run to their end.
+  marked = fn h -> both (H.bit tagBits h) (H.bit (tagBits + 1) h);
+  dirtyA = if two then mux replaceWay (marked held1.current) (marked held0.current) else marked held0.current;
+  oldTagA = if two then mux replaceWay (H.trunc tagBits held1.current) (H.trunc tagBits held0.current) else H.trunc tagBits held0.current;
+  # The same for a miss on the fetch port, from that side's tags.
+  bypassB = H.register "recent_b" 1 0;
+  victimB = if two then mux bypassB.current recentWay.current (H.inputBool "lru_b") else c 1 0;
+  replaceWayB = both (H.bit tagBits heldB.current) (either (inv (H.bit tagBits heldB1.current)) victimB);
+  dirtyB = if two then mux replaceWayB (marked heldB1.current) (marked heldB.current) else marked heldB.current;
+  oldTagB = if two then mux replaceWayB (H.trunc tagBits heldB1.current) (H.trunc tagBits heldB.current) else H.trunc tagBits heldB.current;
+  replaceNow = if second then mux missB replaceWayB replaceWay else replaceWay;
+  dirty = if second then mux missB dirtyB dirtyA else dirtyA;
+  oldTag = if second then mux missB oldTagB oldTagA else oldTagA;
+  evict = both starting dirty;
+  flushing = H.register "flushing" 1 0;
+  flushAsk = H.register "flush_ask" 1 0;
+  evictTag = H.register "evict_tag" tagBits 0;
+  flushDone = H.inputBool "flush_done";
+  quiet = if keep then inv flushing.current else H.constBool True;
+  # The mark is written the clock after the kept store, from registers.
+  # Written in the store's own clock, the tag memory's write enable stood
+  # behind the whole decision that the store is kept (request, lookup, tag
+  # comparison: 11 to 12 levels), on a path nextpnr does not time, and two
+  # placements of six failed on the board at 72 MHz. The delay opens one
+  # hole, which `late` closes: a miss two clocks after a kept store would
+  # choose its victim from a tag read before the mark landed, and could
+  # throw the stored line away unwritten. Such a miss waits one clock
+  # (`steady`, above). The clock straight after the store needs nothing:
+  # its lookup is already stale (`update`). Nothing else reads the mark.
+  mask = if ports then mux strobe.current (c 4 15) (mux land.current landMask.current (c 4 0))
+    else mux strobe.current (c 4 15) (mux update (H.inputBits "bus_mask" 4) (c 4 0));
   fillData = if two then mux filling.current (H.input32 "other_data") (H.input32 "line_data") else H.input32 "line_data";
   state = [held0.bindNext tag0] + if two then [
     held1.bindNext tag1,
-    filling.bindNextEn miss replaceWay,
+    filling.bindNextEn (if keep or second then starting else miss) replaceNow,
     bypass.bindNext (both touch (H.eq lruSet (setOf look))),
-    recentWay.bindNext nextWay] else Nil;
+    recentWay.bindNext nextWay] + (if second then [heldB1.bindNext (H.inputBits "other_tag_b" tagWidth),
+      bypassB.bindNext (both touch (H.eq lruSet (setOf lookB)))] else Nil) else Nil;
   extra = if two then [
-    ("other_bytes",mux way mask (c 4 0)),("other_write",either clearing (both last filling.current)),
+    ("other_bytes",mux way mask (c 4 0)),
+    ("other_write",if keep then either clearing (either (both last filling.current) (both mark.current markWay.current)) else either clearing (both last filling.current)),
     ("lru_set",lruSet),("lru_write",touch),("lru_next",nextWay)] else Nil;
-  H.elaborateSeq (state + [
+  writes = if buffered then [
+    flag queued enqueue promote,backAddr.bindNextEn enqueue word,
+    backData.bindNextEn enqueue (H.input32 "bus_wdata"),
+    backMask.bindNextEn enqueue (H.inputBits "bus_mask" 4),
+    flag pending (either front promote) done,
+    heldAddr.bindNextEn (either front promote) (mux promote backAddr.current word),
+    heldData.bindNextEn (either front promote) (mux promote backData.current (H.input32 "bus_wdata")),
+    heldMask.bindNextEn (either front promote) (mux promote backMask.current (H.inputBits "bus_mask" 4))]
+    else [flag pending posted done,heldAddr.bindNextEn posted word,
+      heldData.bindNextEn posted (H.input32 "bus_wdata"),
+      heldMask.bindNextEn posted (H.inputBits "bus_mask" 4)];
+  step = H.register "flush_step" 3 0;
+  flushOutReg = H.register "flush_out" 32 0;
+  running = either (H.inputBool "flush_ack") (inv (S.is step.current 0));
+  keeping = if keep then [
+    flag flushing evict flushDone,flag flushAsk evict (H.inputBool "flush_ack"),
+    evictTag.bindNextEn starting oldTag,
+    mark.bindNext kept,late.bindNext mark.current,
+    markLine.bindNextEn kept (setOf word),markTag.bindNextEn kept (H.slice 20 indexBits word),
+    markWay.bindNextEn kept match1,
+    step.bindNext (mux (both flushing.current running) (H.add step.current (c 3 1)) (c 3 0)),
+    flushOutReg.bindNext fillData] else Nil;
+  # The victim's line, word by word. The lanes read word 0 from the miss
+  # on; from the clock SDRAM accepts the write they read one word further
+  # each clock, and `flush_out` hands each to the controller a clock after
+  # the lanes give it (sdram.fpr says when it wants them). Everything in
+  # front of the lanes' address here is a register of this cache, and the
+  # only thing behind their output is the choice of way.
+  flushIndex = H.concat (setOf target.current) step.current;
+  flushOut = if keep then [
+    ("flush_req",flushAsk.current),
+    ("flush_addr",H.concat (c 9 Soc.ramPrefix) (H.concat (H.concat evictTag.current (setOf target.current)) (c 5 0))),
+    ("flush_word",flushOutReg.current)] else Nil;
+  # A fill follows its miss at once, or the line write that makes room.
+  fillStart = if keep then either (both starting (inv dirty)) flushDone else starting;
+  stale = either (if ports then either strobe.current (either update land.current) else either strobe.current update) (either (either busy.current starting) clearing);
+  # Port A's address in a clock a burst writes is the burst's column, so
+  # with two ports the bus side's lookup of that clock saw nothing.
+  sighted = fn x -> if ports then both x (inv strobe.current) else x;
+  landing = if ports then [land.bindNext update,landIndex.bindNextEn update (H.trunc indexBits word),
+    landData.bindNextEn update (H.input32 "bus_wdata"),landMask.bindNextEn update (H.inputBits "bus_mask" 4),
+    landWay.bindNextEn update match1] else Nil;
+  port = if second then [
+    seenB.bindNext lookB,heldB.bindNext (H.inputBits "line_tag_b" tagWidth),
+    freshB.bindNext (inv stale),
+    ripeB.bindNext (both (both busy.current (H.eq (lineOf lookB) (lineOf target.current)))
+      (inv (S.is (H.bitAnd got.current (bitOf (H.trunc 3 lookB))) 0))),
+    sideB.bindNext (both busy.current (inv (H.eq (setOf lookB) (setOf target.current)))),
+    owner.bindNextEn starting missB] else Nil;
+  fillDataB = if two then mux filling.current (H.input32 "other_data_b") (H.input32 "line_data_b") else H.input32 "line_data_b";
+  answers = if second then [
+    ("fetch_ack",either hitB (either hitFillB arrivedB)),
+    ("fetch_rdata",S.choose [(arrivedB,data.current),(hitFillB,fillDataB)] selectedB),
+    ("read_index_b",H.trunc indexBits lookB),("read_line_b",H.slice (indexBits - 1) 3 lookB),
+    # This fill, or this wait for SDRAM, is for a fetch.
+    ("perf_fetch",either missB (both asking.current owner.current))] else Nil;
+  lookIndex = H.trunc indexBits look;
+  readIndex = if keep then mux flushing.current flushIndex lookIndex else lookIndex;
+  H.elaborateSeq (state + writes + port + landing + keeping + [
     seen.bindNext look,
-    fresh.bindNext (inv (either (either strobe.current update) (either (either busy.current miss) clearing))),
-    target.bindNextEn begin word,
-    got.bindNext (mux miss (c 8 0) (mux strobe.current (H.bitOr got.current (bitOf (H.trunc 3 column))) got.current)),
-    ripe.bindNext (both (both busy.current (H.eq (lineOf look) (lineOf target.current)))
+    fresh.bindNext (inv stale),
+    target.bindNextEn (if second then either begin missB else if keep then either begin absent else begin) (if second then mux missB fword word else word),
+    got.bindNext (mux starting (c 8 0) (mux strobe.current (H.bitOr got.current (bitOf (H.trunc 3 column))) got.current)),
+    ripe.bindNext (both (both (sighted busy.current) (H.eq (lineOf look) (lineOf target.current)))
       (inv (S.is (H.bitAnd got.current (bitOf (H.trunc 3 look))) 0))),
-    side.bindNext (both busy.current (inv (H.eq (setOf look) (setOf target.current)))),
-    flag busy miss last,flag asking miss (H.inputBool "fill_ack"),
-    flag reading direct done,flag pending store done,
-    heldAddr.bindNextEn store word,heldData.bindNextEn store (H.input32 "bus_wdata"),
-    heldMask.bindNextEn store (H.inputBits "bus_mask" 4),
+    side.bindNext (if keep then both (both (sighted busy.current) quiet) (inv (H.eq (setOf look) (setOf target.current)))
+                   else both (sighted busy.current) (inv (H.eq (setOf look) (setOf target.current)))),
+    flag busy starting last,flag asking fillStart (H.inputBool "fill_ack"),
+    flag reading direct done,
     strobe.bindNext (H.inputBool "fill_valid"),beat.bindNext (H.inputBits "fill_col" 3),data.bindNext (H.input32 "dq_in"),
-    sweep.bindNextEn clearing (H.add sweep.current (c (lineBits + 1) 1))]) (extra + [
-    ("ack",either (H.inputBool "fabric_ack") (either (either hit (either hitFill store)) (either arrived answered))),
-    ("rdata",S.choose [(arrived,data.current),(answered,H.input32 "mem_data"),(hitFill,fillData),(hit,selected)] (H.input32 "fabric_rdata")),
+    sweep.bindNextEn clearing (H.add sweep.current (c (lineBits + 1) 1))]) (extra + answers + flushOut + [
+    ("ack",either (H.inputBool "fabric_ack") (either (either hit (either hitFill (either store forward))) (either arrived answered))),
+    ("rdata",S.choose ((if buffered then [(forward,mux recent backData.current heldData.current)] else Nil) + [(arrived,data.current),(answered,H.input32 "mem_data"),(hitFill,fillData),(hit,selected)]) (H.input32 "fabric_rdata")),
     ("fabric_valid",both (H.inputBool "bus_valid") (inv (both pending.current device))),
-    ("read_index",H.trunc indexBits look),("read_line",H.slice (indexBits - 1) 3 look),
-    ("write_index",mux strobe.current (H.trunc indexBits column) (H.trunc indexBits word)),
-    ("write_data",mux strobe.current data.current (H.input32 "bus_wdata")),
+    ("read_index",readIndex),
+    ("read_line",H.slice (indexBits - 1) 3 look),
+    # With two ports this is port A's one address.
+    ("write_index",if ports then mux strobe.current (H.trunc indexBits column) (mux land.current landIndex.current readIndex)
+      else mux strobe.current (H.trunc indexBits column) (H.trunc indexBits word)),
+    ("write_data",mux strobe.current data.current (if ports then landData.current else H.input32 "bus_wdata")),
     ("write_bytes",if two then mux way (c 4 0) mask else mask),
-    ("tag_line",mux clearing (H.trunc lineBits sweep.current) (H.slice (indexBits - 1) 3 target.current)),
-    ("tag_data",mux clearing (c (tagBits + 1) 0) (H.concat (c 1 1) (H.slice 20 indexBits target.current))),
-    ("tag_write",either clearing (if two then both last (inv filling.current) else last)),
+    # With `keep` a kept store writes its line's tag again with the mark,
+    # a clock later (`mark`). It cannot meet the end of a burst: a store
+    # waits for the burst, and no burst starts in the clock after a store.
+    ("tag_line",mux clearing (H.trunc lineBits sweep.current)
+      (if keep then mux mark.current markLine.current (setOf target.current) else H.slice (indexBits - 1) 3 target.current)),
+    ("tag_data",mux clearing (c tagWidth 0)
+      (if keep then mux mark.current (H.concat (c 2 3) markTag.current) (H.concat (c 2 1) (H.slice 20 indexBits target.current))
+       else H.concat (c 1 1) (H.slice 20 indexBits target.current))),
+    ("tag_write",either clearing (if keep then either (if two then both last (inv filling.current) else last) (both mark.current (inv markWay.current))
+                                  else if two then both last (inv filling.current) else last)),
     # For the processor's miss counters (improved-rv32imac/perf.fpr): one
     # clock as a line fill starts. Nothing else reads it.
-    ("perf_miss",miss),
+    ("perf_miss",starting),
     # Every clock a fill has been asked for and SDRAM has not accepted it:
     # scanout, the graphics engines, a buffered store or a refresh hold it.
-    ("perf_wait",asking.current),
+    ("perf_wait",if keep then either asking.current flushAsk.current else asking.current),
     ("fill_req",asking.current),
     ("mem_req",either pending.current reading.current),("mem_write",pending.current),
     ("mem_addr",H.concat (c 9 Soc.ramPrefix) (H.concat (mux pending.current heldAddr.current target.current) (c 2 0))),
     ("fill_addr",H.concat (c 9 Soc.ramPrefix) (H.concat target.current (c 2 0))),
     ("mem_wdata",heldData.current),("mem_mask",heldMask.current)]).
 
-wires = (if two then [("other_tag",tagBits+1),("other_data",32),("other_bytes",4),("other_write",1),
+portWires = (if second then [("fetch_valid",1),("fetch_addr",32),("fetch_ack",1),("fetch_rdata",32),("perf_fetch",1),
+  ("read_index_b",indexBits),("read_line_b",lineBits),("line_data_b",32),("line_tag_b",tagWidth)] else Nil)
+  + (if second and two then [("other_tag_b",tagWidth),("other_data_b",32),("lru_b",1)] else Nil)
+  + (if ports then [("data_look",32),("data_ahead",1)] else Nil).
+# What the processor's fetch port, and the look ahead for data, add to its pins.
+portPins = (if second then ["fetch_valid","fetch_addr","fetch_ack","fetch_rdata","perf_fetch"] else Nil)
+  + (if ports then ["data_look","data_ahead"] else Nil).
+keepWires = if keep then [("flush_req",1),("flush_addr",32),("flush_word",32),("flush_ack",1),("flush_done",1)] else Nil.
+wires = portWires + keepWires + (if two then [("other_tag",tagWidth),("other_data",32),("other_bytes",4),("other_write",1),
   ("lru_set",lineBits),("lru",1),("lru_write",1),("lru_next",1)] else Nil) + Bus.nets (Buses.reply + Buses.forward + Buses.lookahead + Buses.measure) + [
   ("read_index",indexBits),("read_line",lineBits),("write_index",indexBits),("write_data",32),("write_bytes",4),
-  ("tag_line",lineBits),("tag_data",tagBits + 1),("tag_write",1),("line_data",32),("line_tag",tagBits + 1)] +
+  ("tag_line",lineBits),("tag_data",tagWidth),("tag_write",1),("line_data",32),("line_tag",tagWidth)] +
   Bus.nets ([Buses.fillReq] + Buses.beats + [Buses.fillAddr] + Buses.stores).
 # Four data lanes take four block RAMs. The tags are distributed RAM: 256
 # words of 11 bits, read without a clock.
-tags name read write =
-  width = tagBits + 1;
+tags name read write = tagsAt name "read_line" read write.
+tagsAt name line read write =
+  width = tagWidth;
   size = BITSHIFTL 1 lineBits;
   enable = (String.fromCode 123) + " " + strJoin " " (List.map (fn _ -> T.ref write) (L.range 1 width)) + " " + (String.fromCode 125);
   dims = [("MEMID","\"$" + name + "\""),("WIDTH","{width}"),("SIZE","{size}"),("ABITS","{lineBits}"),("OFFSET","0"),
@@ -225,22 +521,51 @@ tags name read write =
     ("INIT","{width * size}'x")];
   ones = ["WR_CLK_ENABLE","WR_CLK_POLARITY"];
   zeros = ["RD_CLK_ENABLE","RD_CLK_POLARITY","RD_TRANSPARENCY_MASK","RD_COLLISION_X_MASK","RD_WIDE_CONTINUATION","RD_CE_OVER_SRST","WR_PRIORITY_MASK","WR_WIDE_CONTINUATION"];
-  ports = [("RD_ADDR",T.ref "read_line"),("WR_ADDR",T.ref "tag_line"),("RD_DATA",T.ref read),("WR_DATA",T.ref "tag_data"),
+  ports = [("RD_ADDR",T.ref line),("WR_ADDR",T.ref "tag_line"),("RD_DATA",T.ref read),("WR_DATA",T.ref "tag_data"),
     ("RD_CLK","1'x"),("WR_CLK",T.ref "clk"),("RD_EN","1'1"),("WR_EN",enable),("RD_ARST","1'0"),("RD_SRST","1'0")];
   strJoin "\n" (["  attribute " + T.ref "ram_style" + " \"distributed\"","  cell $mem_v2 " + T.ref name] + T.lines "parameter" dims
     + T.lines "parameter" (List.map (fn n -> (n,"1'1")) ones) + T.lines "parameter" (List.map (fn n -> (n,"1'0")) zeros)
     + T.lines "connect" ports + ["  end"]).
+# One lane as a true dual-port block RAM, for the two ports: port A reads
+# and writes at `write_index`, port B reads at `read_index_b`. A read that
+# meets a write of its own address is declared unknown. The cache answers
+# from no such read (`stale`, `ripe`, `sighted`), and with that said yosys
+# puts the lane on one DPX9B with no logic around it.
+group items = (String.fromCode 123) + " " + strJoin " " items + " " + (String.fromCode 125).
+laneAB name bytes outA outB j =
+  size = BITSHIFTL 1 indexBits;
+  byte = fn n -> T.select n (8 * j + 7) (8 * j);
+  dims = [("MEMID","\"$" + name + "\""),("WIDTH","8"),("SIZE","{size}"),("ABITS","{indexBits}"),("OFFSET","0"),
+    ("RD_PORTS","2"),("WR_PORTS","1"),("RD_INIT_VALUE","16'x"),("RD_ARST_VALUE","16'x"),("RD_SRST_VALUE","16'x"),
+    ("INIT","{8 * size}'x"),("RD_CLK_ENABLE","2'11"),("RD_CLK_POLARITY","2'11"),("RD_TRANSPARENCY_MASK","2'00"),
+    ("RD_COLLISION_X_MASK","2'11"),("RD_WIDE_CONTINUATION","2'00"),("RD_CE_OVER_SRST","2'00"),
+    ("WR_CLK_ENABLE","1'1"),("WR_CLK_POLARITY","1'1"),("WR_PRIORITY_MASK","1'0"),("WR_WIDE_CONTINUATION","1'0")];
+  pins = [("RD_CLK",group [T.ref "clk",T.ref "clk"]),("RD_EN","2'11"),("RD_ARST","2'00"),("RD_SRST","2'00"),
+    ("RD_ADDR",group [T.ref "read_index_b",T.ref "write_index"]),("RD_DATA",group [byte outB,byte outA]),
+    ("WR_CLK",T.ref "clk"),("WR_EN",group (List.map (fn _ -> T.select bytes j j) (L.range 1 8))),
+    ("WR_ADDR",T.ref "write_index"),("WR_DATA",byte "write_data")];
+  strJoin "\n" (["  cell $mem_v2 " + T.ref name] + T.lines "parameter" dims + T.lines "connect" pins + ["  end"]).
 cells =
-  lane = fn j -> T.dualAddressWord 8 "cache_data_{j}" indexBits (BITSHIFTL 1 indexBits) "clk"
+  lane = fn j -> if ports then laneAB "cache_data_{j}" "write_bytes" "line_data" "line_data_b" j
+    else T.dualAddressWord 8 "cache_data_{j}" indexBits (BITSHIFTL 1 indexBits) "clk"
     (T.ref "read_index") (T.ref "write_index") (T.select "write_data" (8 * j + 7) (8 * j)) (T.select "write_bytes" j j)
     (T.select "line_data" (8 * j + 7) (8 * j));
-  other = fn j -> T.dualAddressWord 8 "other_lane_{j}" indexBits (BITSHIFTL 1 indexBits) "clk"
+  other = fn j -> if ports then laneAB "other_lane_{j}" "other_bytes" "other_data" "other_data_b" j
+    else T.dualAddressWord 8 "other_lane_{j}" indexBits (BITSHIFTL 1 indexBits) "clk"
     (T.ref "read_index") (T.ref "write_index") (T.select "write_data" (8 * j + 7) (8 * j)) (T.select "other_bytes" j j)
     (T.select "other_data" (8 * j + 7) (8 * j));
   extra = if two then [other 0,other 1,other 2,other 3,
     tags "other_tags" "other_tag" "other_write",
-    T.dualAddressWord 1 "replacement" lineBits 128 "clk" (T.ref "read_line") (T.ref "lru_set")
-      (T.ref "lru_next") (T.ref "lru_write") (T.ref "lru")] else Nil;
-  extra + [T.graphInstance "cache" "cache" circuit (Bus.overrides "cache" circuit Buses.cache),
+    T.dualAddressWord 1 "replacement" lineBits (BITSHIFTL 1 lineBits) "clk" (T.ref "read_line") (T.ref "lru_set")
+      (T.ref "lru_next") (T.ref "lru_write") (T.ref "lru")]
+    + (if second then [tagsAt "fetch_other_tags" "read_line_b" "other_tag_b" "other_write",
+      T.dualAddressWord 1 "replacement_b" lineBits (BITSHIFTL 1 lineBits) "clk" (T.ref "read_line_b") (T.ref "lru_set")
+        (T.ref "lru_next") (T.ref "lru_write") (T.ref "lru_b")] else Nil) else Nil;
+  copy = fn j -> T.dualAddressWord 8 "fetch_data_{j}" indexBits (BITSHIFTL 1 indexBits) "clk"
+    (T.ref "read_index_b") (T.ref "write_index") (T.select "write_data" (8 * j + 7) (8 * j)) (T.select "write_bytes" j j)
+    (T.select "line_data_b" (8 * j + 7) (8 * j));
+  beside = if split then [copy 0,copy 1,copy 2,copy 3,tagsAt "fetch_tags" "read_line_b" "line_tag_b" "tag_write"]
+    else if ports then [tagsAt "fetch_tags" "read_line_b" "line_tag_b" "tag_write"] else Nil;
+  beside + extra + [T.graphInstance "cache" "cache" circuit (Bus.overrides "cache" circuit Buses.cache),
    lane 0,lane 1,lane 2,lane 3,
    tags "cache_tags" "line_tag" "tag_write"].

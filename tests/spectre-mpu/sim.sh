@@ -17,6 +17,9 @@ perfdef=
 if [ "${PERF:-0}" = 1 ]; then perfdef=-DPERF; fi
 # CPU=pipe: the bench's counter checks for the core that fetches ahead.
 if [ "${CPU:-multicycle}" != multicycle ]; then perfdef="$perfdef -DPIPE"; fi
+# Stores kept in the cache: the system bench sees no store at the chip.
+keepdef=
+case "${SPECTRE_STORES:-1}" in keep) keepdef=-DCACHE_KEEP ;; keep-hit) keepdef="-DCACHE_KEEP -DCACHE_KEEP_HIT" ;; esac
 "${cross}gcc" -march=rv32imac_zicsr_zifencei -mabi=ilp32 -nostdlib -Wl,-Ttext=0,--no-relax \
     $perfdef "$here/probe.S" -o probe.elf
 "${cross}objcopy" -O binary -j .text probe.elf probe.bin
@@ -29,7 +32,7 @@ for word, in struct.iter_unpack("<I", data.ljust(4096, b"\0")):
     print(f"{word:08x}")
 PY
 yosys -q -p 'read_rtlil cpu.il board.il; delete system/c:phy; hierarchy -top system; write_verilog -noattr mpu.v'
-iverilog -g2012 -I "$here" $casdef $perfdef -s mpu_tb -o mpu_test mpu.v scene_mul.v triangle_stream.v wide_scanout.v \
+iverilog -g2012 -I "$here" $casdef $perfdef $keepdef -s mpu_tb -o mpu_test mpu.v scene_mul.v triangle_stream.v wide_scanout.v \
     "$here/mult18x18.v" "$here/mpu_tb.v"
 # The plain probe's retirement trace is kept as probe.trace: what any
 # processor that replaces this one has to reproduce on the same ROM
@@ -48,6 +51,17 @@ python3 "$here/upload.py" >upload.hex
 yosys -q -p 'read_rtlil board.il; delete system/c:cpu system/c:phy system/c:vertex; hierarchy -top system; write_verilog -noattr cachesys.v'
 cachedef=
 if [ "${SPECTRE_CACHE:-direct}" = two ]; then cachedef=-DCACHE_TWO_WAY; fi
+if [ "${SPECTRE_STORES:-1}" = 2 ]; then cachedef="$cachedef -DSTORE_QUEUE"; fi
+# Stores kept in the cache: memory is right only after the lines are written.
+if [ "${SPECTRE_STORES:-1}" = keep ]; then cachedef="$cachedef -DCACHE_KEEP"; fi
+if [ "${SPECTRE_STORES:-1}" = keep-hit ]; then cachedef="$cachedef -DCACHE_KEEP -DCACHE_KEEP_HIT"; fi
+# The cores with a fetch port: a second requester on it (cache_tb.v).
+case "${CPU:-multicycle}" in *-split) cachedef="$cachedef -DCACHE_PORT" ;; esac
+# Two ports: that requester, and the look ahead for data driven at random.
+case "${CPU:-multicycle}" in *-ports) cachedef="$cachedef -DCACHE_PORT -DCACHE_AHEAD" ;; esac
+# Ways of 16 KiB (SPECTRE_FAST=cache): other distances between lines that share a set.
+widedef=
+if [ "${SPECTRE_FAST:-ram}" = cache ]; then cachedef="$cachedef -DCACHE_WIDE"; widedef=-DCACHE_WIDE; fi
 iverilog -g2012 $casdef $cachedef -P "cache_tb.CLOCK_MHZ=${MHZ:-54}" -s cache_tb -o cachetest cachesys.v scene_mul.v triangle_stream.v wide_scanout.v \
     "$here/mult18x18.v" "$here/cache_tb.v"
 vvp cachetest
@@ -57,10 +71,10 @@ fpr run "$here/../../components/pipelined-rv32imac/target.fpr" >target.il
 yosys -q -p 'read_rtlil target.il; write_verilog -noattr target.v'
 iverilog -g2012 -s target_tb -o targettest target.v "$here/target_tb.v"
 vvp targettest
-iverilog -g2012 $casdef -s boot_tb -o romtest processor.v "$here/mult18x18.v" "$here/boot_tb.v"
+iverilog -g2012 $casdef $keepdef $widedef -s boot_tb -o romtest processor.v "$here/mult18x18.v" "$here/boot_tb.v"
 vvp romtest
 yosys -q -p 'read_rtlil board.il; hierarchy -top sdram; check -assert; write_verilog -noattr mem.v'
-iverilog -g2012 $casdef -P "arbiter_tb.CLOCK_MHZ=${MHZ:-54}" -s arbiter_tb -o arbiter mem.v "$here/arbiter_tb.v"
+iverilog -g2012 $casdef $keepdef -P "arbiter_tb.CLOCK_MHZ=${MHZ:-54}" -s arbiter_tb -o arbiter mem.v "$here/arbiter_tb.v"
 vvp arbiter
 python3 "$tools/castle.py"
 cc -O2 -Wall -Werror "$here/golden.c" -o golden

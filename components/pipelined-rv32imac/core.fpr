@@ -21,7 +21,20 @@ csrFile perf = if perf then Mc.circuitWith (L.fold (fn acc n -> acc + [(2816 + n
 shellMeasured perf = shellBuilt perf False.
 shellBuilt perf deep = shellWith perf deep False.
 # `predict`: with the branch predictor (control.fpr).
-shellWith perf deep predict =
+shellWith perf deep predict = shellConfigured perf deep predict False False.
+shellConfigured perf deep predict overlap returns = shellBus perf deep predict overlap returns False.
+shellBus perf deep predict overlap returns registered = shellFast perf deep predict overlap returns registered False.
+shellFast perf deep predict overlap returns registered fastAlu =
+  shellPorted False (fn _ -> error "no fetch port") perf deep predict overlap returns registered fastAlu.
+# `split`: with the fetch port of control.fpr; `cached` says which addresses
+# it serves. `perf_fetch` (from the cache) then says that a fill is for a
+# fetch, which `bus_fetch` no longer does.
+portInputs = [("fetch_ack",1),("fetch_rdata",32),("perf_fetch",1)].
+portOutputs = [("fetch_valid",1),("fetch_addr",32)].
+controlFor split cached perf deep predict overlap returns registered fastAlu =
+  if split then F.withPort cached perf deep predict overlap returns registered fastAlu
+  else F.withFastAlu perf deep predict overlap returns registered fastAlu.
+shellPorted split cached perf deep predict overlap returns registered fastAlu =
   wires = [("rs1",5),("rs2",5),("wr_rd",5),("halfword",16),("mask",4)]
     + List.map (fn n -> (n,32)) ["rs1_q","rs2_q","wb_now","expanded","memory_word","effective","next_pc","alu_result",
         "bdata","wb","load_data","amo_data","store_data","div_result","mul_result"]
@@ -29,7 +42,8 @@ shellWith perf deep predict =
     + List.map (fn n -> (n,1)) ["short_insn","valid","atomic_op","lr","sc","store_op","load_op","misaligned","divide_op",
         "div_start","div_done","write_rd","rf_write","write","mul_op","redirect","take"]
     + (if perf then P.wires + List.map (fn n -> (n,1)) (["perf_starve"] + P.events) else Nil);
-  T.moduleText "rv32imac" (Ports.inputs True True) (Ports.outputs True True) Nil wires ([
+  T.moduleText "rv32imac" (Ports.inputs True True + (if split then portInputs else Nil))
+    (Ports.outputs True True + (if split then portOutputs else Nil)) Nil wires ([
     T.graphInstance "rv_expand" "expand" C.circuit Nil,
     T.graphInstance "pipe_regs" "regs" (R.controlFor deep) [("rd",T.select "instruction" 11 7)],
     R.bank "operand_a" "rs1" "rs1_q", R.bank "operand_b" "rs2" "rs2_q",
@@ -37,14 +51,23 @@ shellWith perf deep predict =
       ("b",T.ref "bdata"),("done",T.ref "div_done"),("result",T.ref "div_result")],
     T.graphInstance "improved_mul" "multiply" M.circuit Nil,
     T.graphInstance "pipe_execute" "execute" (E.configuredWith True True True) [("result",T.ref "alu_result"),("addr",T.ref "effective")],
-    T.graphInstance "pipe_control" "control" (F.buildWith perf deep predict) Nil,
+    T.graphInstance "pipe_control" "control" (controlFor split cached perf deep predict overlap returns registered fastAlu) Nil,
     T.graphInstance "rv_machine" "machine" (csrFile perf) Nil]
-    + (if perf then [T.graphInstance "improved_perf" "perf" (P.circuitFor True) Nil] else Nil)).
+    + (if perf then [T.graphInstance "improved_perf" "perf" (P.circuitFor True)
+        (if split then [("bus_fetch",T.ref "perf_fetch")] else Nil)] else Nil)).
 modules = modulesMeasured False.
 modulesMeasured perf = modulesBuilt perf False.
 modulesBuilt perf deep = modulesWith perf deep False.
-modulesWith perf deep predict emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
+modulesWith perf deep predict = configured perf deep predict False.
+configured perf deep predict overlap = withReturns perf deep predict overlap False.
+withReturns perf deep predict overlap returns = withBus perf deep predict overlap returns False.
+withBus perf deep predict overlap returns registered = withFastAlu perf deep predict overlap returns registered False.
+withFastAlu perf deep predict overlap returns registered fastAlu emit =
+  ported False (fn _ -> error "no fetch port") perf deep predict overlap returns registered fastAlu emit.
+withPort cached perf deep predict overlap returns registered fastAlu emit =
+  ported True cached perf deep predict overlap returns registered fastAlu emit.
+ported split cached perf deep predict overlap returns registered fastAlu emit = strJoin "\n" ([emit "rv_expand" C.circuit,emit "rv_divide" D.circuit,
   emit "pipe_regs" (R.controlFor deep),emit "improved_mul" M.circuit,
-  emit "pipe_execute" (E.configuredWith True True True),emit "pipe_control" (F.buildWith perf deep predict),
+  emit "pipe_execute" (E.configuredWith True True True),emit "pipe_control" (controlFor split cached perf deep predict overlap returns registered fastAlu),
   emit "rv_machine" (csrFile perf)]
-  + (if perf then [emit "improved_perf" (P.circuitFor True)] else Nil) + [shellWith perf deep predict]).
+  + (if perf then [emit "improved_perf" (P.circuitFor True)] else Nil) + [shellPorted split cached perf deep predict overlap returns registered fastAlu]).

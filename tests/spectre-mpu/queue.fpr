@@ -1,0 +1,3 @@
+Control = use "../../components/pipelined-rv32imac/control".
+Board = use "../../components/tangnano20k/platform".
+main = print (Board.emit "pipe_control" Control.queueProbe).

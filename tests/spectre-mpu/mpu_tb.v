@@ -1,3 +1,16 @@
+// The probe stores three times to one SDRAM word, the last time 24. With
+// stores kept in the cache (CACHE_KEEP) none of them reaches the chip here:
+// nothing pushes the line out. The program's own checks still read 24 back.
+// When only stores that find their line are kept (CACHE_KEEP_HIT), the
+// first of the three finds none and goes to the chip; the read after it
+// brings the line in and the other two stay.
+`ifdef CACHE_KEEP_HIT
+`define STORES_SEEN stores!=1
+`elsif CACHE_KEEP
+`define STORES_SEEN stores!=0
+`else
+`define STORES_SEEN stores!=3 || word!==24
+`endif
 // PINS_REGISTERED: the design samples the data pins through its own register,
 // on the port dq_pad.
 `ifdef PINS_REGISTERED
@@ -89,7 +102,7 @@ module mpu_tb;
         if(dut.select_irqctrl && dut.io_addr==32'h0c200004 && !dut.io_write) claims<=claims+1;
         if(dut.select_supervisor && dut.io_addr==32'h00100000 && dut.io_write) begin
             if(dut.io_wdata!==32'h5555 || traps!=10 || claims!=2 || sleeping<400 ||
-               stores!=3 || word!==24) $fatal(1,"exit=%h traps=%d claims=%d sleep=%d stores=%d",
+               `STORES_SEEN) $fatal(1,"exit=%h traps=%d claims=%d sleep=%d stores=%d",
                     dut.io_wdata,traps,claims,sleeping,stores);
 `ifdef PERF
             // This is the clock of the exit store: the counters hold what

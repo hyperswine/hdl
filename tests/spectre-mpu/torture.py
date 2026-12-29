@@ -11,6 +11,9 @@ depends on speed: it reads no device, and a counter it reads is thrown away.
 
     torture.py SEED BLOCKS OUT
     torture.py predict 0 OUT     the directed program for the branch predictor
+    torture.py learnt 0 OUT      the directed program for a table of learnt jumps
+    torture.py device 0 OUT      the directed program for interrupts a device
+                                 access raises (the bench raises none here)
 writes OUT/rom.S (reset stub), OUT/body.S (program at 0x80000000) and
 OUT/irq.txt (retirement counts at which the bench raises an interrupt).
 
@@ -209,7 +212,7 @@ class Gen:
         if self.r.random() < 0.15:
             self.emit(self.r.choice(['.balign 4', 'c.nop', '.balign 8']))
 
-    def body(self, blocks, directed=False):
+    def body(self, blocks, directed=False, device=False, jumps=False):
         self.out += ['.option rvc', '.section .text', '.globl _start', '_start:']
         for r in FREE:
             self.emit(f'li x{r}, {self.r.randint(-2**31, 2**31 - 1)}')
@@ -217,6 +220,25 @@ class Gen:
             self.block()
         if directed:
             self.out.append(PREDICT)
+            # Overflow eight entries, then unwind through compressed returns.
+            # Finally replace ra. A taken-direction match must not allow
+            # execution of the fall-through store at the old return address.
+            for i in range(10):
+                self.emit(f'jal ra, nested{i}', 'j returns_done' if i == 0 else f'j unwind{i}')
+                self.out.append(f'nested{i}:')
+                self.emit(f'mv x{10+i}, ra')
+            for i in reversed(range(10)):
+                self.out.append(f'unwind{i+1}:')
+                self.emit(f'mv ra, x{10+i}', 'c.jr ra')
+            self.out.append('returns_done:')
+            self.emit('jal ra, replace_ra', 'sw zero, 0(s0)', 'j replacement')
+            self.out.append('replace_ra:')
+            self.emit('la ra, replacement', '.option norvc', 'jalr zero, 0(ra)', '.option rvc')
+            self.out.append('replacement:')
+        if device:
+            self.out.append(DEVICE)
+        if jumps:
+            self.out.append(learnt())
         self.emit('li t0, 0x00100000', 'li t1, 0x5555', 'sw t1, 0(t0)', '1: j 1b')
         for f in range(4):
             self.out.append(f'func{f}:')
@@ -234,14 +256,34 @@ class Gen:
             '    li t6, 1', '    beq t5, t6, 8f',                  # a fetch fault: go on where s11 says
             '    csrr t5, mepc', '    lhu t6, 0(t5)', '    andi t6, t6, 3', '    addi t5, t5, 2',
             '    addi t6, t6, -3', '    bnez t6, 7f', '    addi t5, t5, 2',
-            '7:  csrw mepc, t5', '    mret', '8:  csrw mepc, s11', '9:  mret',
-            '.balign 4', '.globl data_image', 'data_image:']
+            '7:  csrw mepc, t5', '    mret', '8:  csrw mepc, s11']
+        # The device program's interrupts come from the CLINT's software
+        # interrupt bit, which the handler has to take away.
+        self.out += ['9:  li t5, 0x02000000', '    sw zero, 0(t5)', '    mret'] if device else ['9:  mret']
+        self.out += ['.balign 4', '.globl data_image', 'data_image:']
         return '\n'.join(self.out) + '\n'
 
 
 # Milestone 3's cases: what a table of two-bit counters indexed by bits 6 to
 # 1 of the address, and a JAL guessed in decode, must get through unseen.
 PREDICT = '''
+    # The three-instruction dependency that failed at 72 MHz on compact
+    # pipe6 seed 3. Branch forward first so a wrong decision changes the
+    # retirement trace. Then check the backward branch on loop exit.
+    li a0, 0x2545f491
+    li a1, 1
+    .balign 4
+    c.nop
+    c.mv a2, a0
+    c.addi a1, -1
+    c.bnez a1, 1f
+    c.mv a0, a1
+1:  li a1, 7
+    .balign 4
+    c.nop
+1:  c.xor a2, a0
+    c.addi a1, -1
+    c.bnez a1, 1b
     # A taken loop with an exit, long enough to saturate its counter.
     li s10, 200
 1:  addi a0, a0, 1
@@ -328,6 +370,49 @@ PREDICT = '''
 '''
 
 
+# Step S3 of docs/2026-12-28-SPECTRE-MPU-STAGED-PIPELINE-PLAN.md. A store
+# to the CLINT raises the software interrupt. On the multicycle core it is
+# taken when that store retires, so the trap's address is the instruction
+# after the store. A core in which the next instruction is already under
+# way has to take it at the same place, whatever that instruction is.
+DEVICE = '''
+    li s1, 0x02000000
+    li t0, 1
+    li a1, 20
+90: sw t0, 0(s1)
+    addi a0, a0, 1
+    addi a0, a0, 2
+    add a2, a0, a1
+    addi a1, a1, -1
+    bnez a1, 90b
+    # Behind a load and a product, and in front of a taken branch, a load,
+    # a store and a divide.
+    li a1, 20
+91: lw a3, 16(s0)
+    mul a4, a3, a1
+    sw t0, 0(s1)
+    beq x0, x0, 92f
+    addi a0, a0, 5
+92: sw t0, 0(s1)
+    lw a5, 20(s0)
+    sw t0, 0(s1)
+    sw a5, 24(s0)
+    sw t0, 0(s1)
+    div a6, a5, a1
+    c.nop
+    sw t0, 0(s1)
+    c.addi a0, 1
+    addi a1, a1, -1
+    bnez a1, 91b
+    # A read of a device retires where the multicycle core retires it too:
+    # the next access comes after it in the trace.
+    lw a3, 0(s1)
+    lw a4, 16(s0)
+    lw a3, 0(s1)
+    sw a4, 28(s0)
+'''
+
+
 ROM = '''# Reset stub for a torture program: the handler and the program are in SDRAM.
 .section .text
 .globl _start
@@ -344,15 +429,102 @@ _start:
 ''' % DATA
 
 
+def jal(offset):
+    i = offset & 0x1fffff
+    return ((i >> 20) & 1) << 31 | ((i >> 1) & 0x3ff) << 21 | ((i >> 11) & 1) << 20 | ((i >> 12) & 0xff) << 12 | 0x6f
+
+
+def cj(offset):
+    i = offset & 0xfff
+    return 0xa001 | ((i >> 11) & 1) << 12 | ((i >> 4) & 1) << 11 | ((i >> 8) & 3) << 9 | ((i >> 10) & 1) << 8 \
+        | ((i >> 6) & 1) << 7 | ((i >> 7) & 1) << 6 | ((i >> 1) & 7) << 3 | ((i >> 5) & 1) << 2
+
+
+def branch(offset, funct):
+    i = offset & 0x1fff
+    return ((i >> 12) & 1) << 31 | ((i >> 5) & 0x3f) << 25 | funct << 12 | ((i >> 1) & 0xf) << 8 | ((i >> 11) & 1) << 7 | 0x63
+
+
+def learnt():
+    """For a core that learns where jumps go (components/staged-rv32imac: a
+    table read at fetch, believed until decode sees the instruction).
+
+    `site` is eight bytes that are run four times, rewritten from far away,
+    and run again: a jump, the same jump elsewhere, no jump, a branch taken
+    and not, short jumps in either half of the word, and a long instruction
+    that starts where a short jump used to end. What the table learnt about
+    the old bytes must not be believed about the new ones. Then two jumps
+    with the same bits one behind the other and behind a divide, so that a
+    second guess comes while the first is still waiting; a word with the
+    same short jump in both halves, entered at the lower and at the upper
+    one; stores into instructions one to seven words ahead of a store that
+    waits behind a divide; and returns behind a divide, to the caller and
+    to somewhere else.
+    """
+    nop, cnop = 0x00000013, 0x0001
+    addi = lambda n: n << 20 | 10 << 15 | 10 << 7 | 0x13          # addi a0, a0, n
+    pair = lambda low, high: high << 16 | low
+    forms = {
+        'long':      (jal(16), nop),
+        'elsewhere': (jal(24), nop),
+        'none':      (addi(2), nop),
+        'taken':     (branch(16, 0), nop),                        # beq zero, zero
+        'untaken':   (branch(16, 1), nop),                        # bne zero, zero
+        'low':       (pair(cj(16), cnop), nop),
+        'low2':      (pair(cj(24), cnop), nop),
+        'high':      (pair(cnop, cj(14)), nop),
+        'high2':     (pair(cnop, cj(22)), nop),
+        'straddle':  (pair(cnop, addi(4) & 0xffff), pair(addi(4) >> 16, cnop)),
+    }
+    order = ['long', 'elsewhere', 'none', 'taken', 'untaken', 'long', 'low', 'low2', 'none', 'low', 'high', 'straddle',
+             'high', 'high2', 'straddle', 'untaken', 'taken', 'low', 'long']
+    # Aligned while compressed code is still allowed: without it the
+    # assembler takes every address for a multiple of four already.
+    out = ['    .balign 4', '    .option push', '    .option norvc', '    li a0, 0', '    li t5, 1000003', '    li t6, 7', '    la s1, site']
+    for n, form in enumerate(order):
+        first, second = forms[form]
+        out += [f'    li t0, {first}', f'    li t1, {second}', '    sw t0, 0(s1)', '    sw t1, 4(s1)', '    li t3, 4',
+                f'form{n}:', '    jal ra, site', '    addi t3, t3, -1', f'    bnez t3, form{n}']
+    # Two guesses at once.
+    out += ['    li t3, 6', '    .balign 4', 'twice:', '    div t4, t5, t6', '    addi t1, t1, 1', '    addi t2, t2, 1',
+            '    j 1f', '    addi a0, a0, 1', '1:  j 2f', '    addi a0, a0, 2', '2:  addi a0, a0, 64',
+            '    addi t3, t3, -1', '    bnez t3, twice']
+    # The same short jump in both halves of a word.
+    out += ['    li t3, 4', 'lower:', '    jal ra, halves', '    addi t3, t3, -1', '    bnez t3, lower',
+            '    li t3, 4', 'upper:', '    jal ra, halves + 2', '    addi t3, t3, -1', '    bnez t3, upper',
+            '    jal ra, halves', '    jal ra, halves + 2', '    jal ra, halves', '    jal ra, halves + 2']
+    # Stores into words further and further ahead.
+    for k in range(1, 8):
+        out += [f'    la s1, ahead{k}', f'    li t0, {addi(77)}', '    .balign 4', '    div t4, t5, t6', '    sw t0, 0(s1)']
+        out += ['    addi t1, t1, 1'] * k + [f'ahead{k}:', '    addi a0, a0, 1']
+    # Returns behind a divide, with none to two instructions between, so
+    # that the return waits in each place a decoded instruction can wait.
+    # Half of them return to where the call came from; the others have had
+    # ra replaced, and a core that keeps a stack of return addresses must
+    # not go where its stack says.
+    for k in range(6):
+        out += [f'    jal ra, callee{k}', '    addi a0, a0, 3', f'    j after{k}', f'callee{k}:']
+        if k % 2:
+            out += [f'    la ra, other{k}']
+        out += ['    div t4, t5, t6'] + ['    addi t1, t1, 1'] * (k // 2) + ['    ret']
+        out += [f'other{k}:', '    addi a0, a0, 5', f'after{k}:', '    addi a0, a0, 7']
+    out += ['    j learnt_done', '    .balign 64', 'site:', '    .word 0x00000013, 0x00000013',
+            '    addi a0, a0, 1', '    ret', '    addi a0, a0, 16', '    ret', '    addi a0, a0, 256', '    ret',
+            '    .balign 4', 'halves:', f'    .half {cj(12)}, {cj(12)}', '    addi a0, a0, 1', '    ret',
+            '    .half 0x0511', '    addi a0, a0, 32', '    .half 0x8082', '    .balign 64', 'learnt_done:', '    .option pop']
+    return '\n'.join(out)
+
+
 def main(argv):
-    directed = argv[1] == 'predict'
+    device = argv[1] == 'device'
+    directed = argv[1] in ('predict', 'learnt') or device
     seed, blocks, out = (0 if directed else int(argv[1])), int(argv[2]), argv[3]
     g = Gen(seed)
-    open(f'{out}/body.S', 'w').write(g.body(blocks, directed))
+    open(f'{out}/body.S', 'w').write(g.body(blocks, argv[1] == 'predict', device, argv[1] == 'learnt'))
     open(f'{out}/rom.S', 'w').write(ROM)
     r = random.Random(seed + 1)
     at, lines = 40, []
-    while at < (4000 if directed else blocks * 40):
+    while not device and at < (4000 if directed else blocks * 40):
         lines.append(str(at))
         at += r.choice([1, 2, 3, 5, 17, 60, 150, 400] if not directed else [1, 2, 3, 5, 7, 11, 23, 37, 61])
     open(f'{out}/irq.txt', 'w').write('\n'.join(lines) + '\n')

@@ -29,7 +29,21 @@ parseMhz s = case s of
   | "99" -> 99
   | _ -> error "expected 54, 72, 81, 90 or 99 MHz".
 boardArgs = case Program.args Unit of
-    [m,p,l,d,"two"] -> [m,p,l,d]
+    [m,p,l,d,"local-stage"] -> [m,p,l,d]
+  | [m,p,l,d,"queue"] -> [m,p,l,d]
+  | [m,p,l,d,"two-queue"] -> [m,p,l,d]
+  | [m,p,l,d,"two"] -> [m,p,l,d]
+  | [m,p,l,d,"split"] -> [m,p,l,d]
+  | [m,p,l,d,"queue-split"] -> [m,p,l,d]
+  | [m,p,l,d,"keep"] -> [m,p,l,d]
+  | [m,p,l,d,"two-keep"] -> [m,p,l,d]
+  | [m,p,l,d,"keep-hit"] -> [m,p,l,d]
+  | [m,p,l,d,"two-keep-hit"] -> [m,p,l,d]
+  | [m,p,l,d,"ports"] -> [m,p,l,d]
+  | [m,p,l,d,"two-ports"] -> [m,p,l,d]
+  | [m,p,l,d,"keep-hit-ports"] -> [m,p,l,d]
+  | [m,p,l,d,"two-keep-hit-ports"] -> [m,p,l,d]
+  | [m,p,l,d,"wide"] -> [m,p,l,d]
   | args -> args.
 mhz = case boardArgs of
     [s] -> parseMhz s
@@ -69,7 +83,9 @@ devices = [("serial","uart",Serial.circuit uartDivider),("sd","spi",Spi.circuit)
 memoryConfig : Ram.Config .
 memoryConfig = {
   geometry = True, cacheFills = True, scale = 2,
-  video = True, pipelined = True, clockMHz = mhz, casLatency = cas, registeredPins = pinned
+  video = True, pipelined = True, clockMHz = mhz, casLatency = cas, registeredPins = pinned,
+  # A cache that keeps stores writes whole lines back.
+  lineWrites = Cache.keep
 }.
 memory = Ram.configured memoryConfig.
 inputs = [("uart_rx",1),("sd_dat0",1)].
@@ -88,10 +104,34 @@ display = [
 geometry = [("vertex_req",1),("vertex_addr",32),("vertex_done",1),("bin_req",1),("bin_slot",16),("bin_done",1),("bin_word",32)].
 frontend = T.instanceOf "triangle_stream" "plic" Nil (T.pins (names geometry + ["clk","rst","select_plic","io_addr","io_write","io_wdata","io_mask","plic_rdata","plic_fault","ram_data","tile_col","scanning"])).
 
+# Address bits of the fast RAM, in words: 16 KiB, eight block RAMs. With
+# the `wide` cache it is 2 KiB in one block RAM, and the other seven are
+# cache lanes. The 16 KiB window stays, so the 2 KiB repeat eight times in
+# it: the boot ROM's stack at the window's top and an uploaded stage at its
+# bottom work unchanged, as long as both fit in 2 KiB together. Nothing
+# checks that they do: a stack that reaches the stage overwrites it. The
+# scene monitor (12 KiB in fast RAM) does not fit; `wide` is for QOS.
+fastBits = if Cache.wide then 9 else 12.
+# The 2 KiB fast RAM as one memory of 32-bit words with a write enable a
+# byte: one block RAM. `T.syncRam` makes a memory a byte lane, which is
+# four block RAMs however small, and the `wide` cache leaves one.
+wordRam =
+  size = BITSHIFTL 1 fastBits;
+  enables = strJoin " " (List.map (fn j -> strJoin " " (List.map (fn _ -> T.select "fast_write" j j) (L.range 1 8))) [3,2,1,0]);
+  dims = [("MEMID","\"$fast_ram\""),("WIDTH","32"),("SIZE","{size}"),("ABITS","{fastBits}"),("OFFSET","0"),
+    ("RD_PORTS","1"),("WR_PORTS","1"),("RD_INIT_VALUE","32'x"),("RD_ARST_VALUE","32'x"),("RD_SRST_VALUE","32'x"),
+    ("INIT","{32 * size}'x"),("RD_CLK_ENABLE","1'1"),("RD_CLK_POLARITY","1'1"),("RD_TRANSPARENCY_MASK","1'0"),
+    ("RD_COLLISION_X_MASK","1'0"),("RD_WIDE_CONTINUATION","1'0"),("RD_CE_OVER_SRST","1'0"),
+    ("WR_CLK_ENABLE","1'1"),("WR_CLK_POLARITY","1'1"),("WR_PRIORITY_MASK","1'0"),("WR_WIDE_CONTINUATION","1'0")];
+  pins = [("RD_CLK",T.ref "clk"),("RD_EN","1'1"),("RD_ARST","1'0"),("RD_SRST","1'0"),
+    ("RD_ADDR",T.ref "short_addr"),("RD_DATA",T.ref "fast_data"),
+    ("WR_CLK",T.ref "clk"),("WR_EN",(String.fromCode 123) + " " + enables + " " + (String.fromCode 125)),
+    ("WR_ADDR",T.ref "short_addr"),("WR_DATA",T.ref "bus_wdata")];
+  strJoin "\n" (["  cell $mem_v2 " + T.ref "fast_ram"] + T.lines "parameter" dims + T.lines "connect" pins + ["  end"]).
 system words =
   blocks = names Mpu.blocks;
   extra = [("ext_valid",1),("ext_retire",1),("a",32),("instruction",32)];
-  wires = [("ack",1),("fault",1),("rdata",32),("boot_data",32),("fast_data",32),("fast_addr",14),("short_addr",12),("fast_write",4),
+  wires = [("ack",1),("fault",1),("rdata",32),("boot_data",32),("fast_data",32),("fast_addr",14),("short_addr",fastBits),("fast_write",4),
       ("ram_req",1),("ram_data",32),("ram_done",1),("cpu_done",1),("dma_req",1),("dma_addr",32),("dma_write",1)
       ] + Bus.nets Buses.io + [("break",1),("line_uart",1),
       ("point",14),("tex_write",1),("tex_in",8),("vx",48),("vy",48),("clear",1),("take",1)]
@@ -103,12 +143,13 @@ system words =
       + (if name == "pins" then [("point",T.ref "cpu_point")] else Nil)
       + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
   master = [
-    T.instanceOf "rv32imac" "cpu" Nil (Mpu.cpuPins (extra + [("fetch_pc",32),("bus_ahead",1),("perf_miss",1),("perf_wait",1)])),
+    T.instanceOf "rv32imac" "cpu" Nil (Mpu.cpuPins (extra + [("fetch_pc",32),("bus_ahead",1),("perf_miss",1),("perf_wait",1)]
+      + List.map (fn n -> (n,1)) Cache.portPins)),
     T.graphInstance "shader" "vertex" shader Mpu.restart];
   localMemory = [
     T.syncRom "boot_rom" 10 32 words "clk" (T.select "bus_addr" 11 2) "boot_data",
-    I.connect (T.ref "short_addr") (T.select "fast_addr" 11 0),
-    T.syncRam "fast_ram" 12 32 "clk" "short_addr" "bus_wdata" "fast_write" "fast_data"];
+    I.connect (T.ref "short_addr") (T.select "fast_addr" (fastBits - 1) 0),
+    if Cache.wide then wordRam else T.syncRam "fast_ram" fastBits 32 "clk" "short_addr" "bus_wdata" "fast_write" "fast_data"];
   T.moduleText "system" ([("clk",1),("rst",1),(dqPort,32)] + inputs + [("clk_27m",1)])
     (outputs + Board.split + videoPads) Nil
     ((if pinned then [("dq_in",32)] else Nil) + wires + Bus.wires Buses.scanline + pipeWires + Bus.wires Buses.tile + videoWires) (

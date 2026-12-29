@@ -3,7 +3,9 @@
 # and leave one retirement trace a seed, named after the processor, for
 # pipe-compare.sh to compare. Run by `build.sh torture` in the build folder.
 #   TORTURE_SEEDS   seeds, default "predict 1 2 3" (predict: the directed
-#                   program for the branch predictor)
+#                   program for the branch predictor; device: the one for
+#                   interrupts a device access raises; learnt: the one for
+#                   a table of learnt jumps)
 #   TORTURE_BLOCKS  blocks a program, default 1500
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -23,7 +25,7 @@ print("\n".join("%08x"%w for w, in struct.iter_unpack("<I",d)))' "$1" "$2"; }
 for seed in ${TORTURE_SEEDS:-predict 1 2 3}; do
     mkdir -p "torture-$seed"
     blocks=${TORTURE_BLOCKS:-1500}
-    if [ "$seed" = predict ]; then blocks=0; fi
+    if [ "$seed" = predict ] || [ "$seed" = device ] || [ "$seed" = learnt ]; then blocks=0; fi
     python3 "$here/torture.py" "$seed" "$blocks" "torture-$seed"
     ( cd "torture-$seed"
       "${cross}gcc" -march=rv32imac_zicsr_zifencei -mabi=ilp32 -nostdlib -Wl,-Ttext=0x80000000,--no-relax body.S -o body.elf

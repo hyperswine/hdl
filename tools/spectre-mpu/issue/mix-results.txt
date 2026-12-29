@@ -1,0 +1,45 @@
+numeric: 107863 instructions, 3.01 bytes each, 49.7% 16-bit
+percent of instructions:
+  loads 12.5  stores 11.1  branches 12.9 (taken 7.7)  calls 2.3  indirect calls 0.00  returns 2.3  other indirect 0.04  plain jumps 4.7
+  fuel check (addi+branch) 0.2, of which branch falls through to refill 0.000% of checks
+  stack check starts (sub from sp) 0.04 (x about 5 instructions = 0.2)
+  branch right after set-less-than/seqz/snez of its operand 0.2   after andi 0.5   lui+addi same register 0.3
+  load used by the next instruction 2.6 (as an address of a load 0.0, by a branch 1.2)  used one later 1.5 (address of a load 0.1)
+  store to a word loaded within the 4 instructions before 1.1
+branches: 20.3% of them at sites never taken in this trace, 24.0% at sites always taken
+returns: 100.0% match a 16-entry return stack.  indirect calls and jumps: 78.3% go where that site last went
+stores: 53.8% through sp or s0;  2.1% are the first touch of their 32-byte line in the trace
+data cache (8 KiB direct, data only): load misses 1.67 per 1000 instructions, store misses 2.76; 96% of store-miss fills were never read (every word read was written first), 53% had all 8 words overwritten
+top instructions: lw 10.3 sw 9.9 addi 9.7 add 7.4 mv 6.4 slli 5.6 bne 5.6 li 5.3 srxi 5.2 j 4.7 beq 4.2 ret 2.3 call 2.3 or 2.3 lbu 2.2 bgeu 1.8
+top adjacent pairs: [lw lw] 4.5 [sw sw] 4.0 [slli add] 2.4 [add sw] 2.3 [j bne] 2.2 [mv mv] 1.9 [sw addi] 1.9 [addi j] 1.8 [addi sw] 1.6 [add lbu] 1.6 [bne slli] 1.6 [lw addi] 1.2 [srxi beq] 1.2 [j j] 1.1 [slli srxi] 1.1 [sw lw] 1.0
+
+collections: 12404055 instructions, 2.84 bytes each, 58.0% 16-bit
+percent of instructions:
+  loads 5.3  stores 3.9  branches 11.5 (taken 5.1)  calls 0.3  indirect calls 0.00  returns 0.3  other indirect 0.02  plain jumps 9.7
+  fuel check (addi+branch) 6.6, of which branch falls through to refill 0.004% of checks
+  stack check starts (sub from sp) 0.00 (x about 5 instructions = 0.0)
+  branch right after set-less-than/seqz/snez of its operand 4.2   after andi 0.1   lui+addi same register 0.0
+  load used by the next instruction 3.8 (as an address of a load 0.1, by a branch 0.2)  used one later 0.4 (address of a load 0.1)
+  store to a word loaded within the 4 instructions before 0.2
+branches: 52.5% of them at sites never taken in this trace, 2.2% at sites always taken
+returns: 100.0% match a 16-entry return stack.  indirect calls and jumps: 99.8% go where that site last went
+stores: 15.8% through sp or s0;  1.1% are the first touch of their 32-byte line in the trace
+data cache (8 KiB direct, data only): load misses 2.05 per 1000 instructions, store misses 0.58; 99% of store-miss fills were never read (every word read was written first), 57% had all 8 words overwritten
+top instructions: slli 16.2 srxi 11.2 j 9.7 add 9.3 bne 7.5 ori 7.4 lw 5.1 addi 4.6 sw 3.9 xor 3.3 snez 3.3 blt 3.3 li 3.0 andi 2.7 and 2.7 xori 2.6
+top adjacent pairs: [slli ori] 7.4 [slli add] 5.4 [add slli] 3.4 [j addi] 3.3 [xor snez] 3.3 [snez bne] 3.3 [srxi xor] 3.3 [slli srxi] 3.3 [ori j] 3.3 [addi blt] 3.3 [bne slli] 2.8 [add lw] 2.7 [lw slli] 2.6 [srxi add] 2.6 [bne srxi] 2.5 [xori bne] 2.5
+
+classifier: 200000001 instructions, 2.86 bytes each, 56.9% 16-bit
+percent of instructions:
+  loads 15.5  stores 14.6  branches 11.5 (taken 6.2)  calls 2.4  indirect calls 0.00  returns 2.4  other indirect 0.01  plain jumps 3.2
+  fuel check (addi+branch) 0.2, of which branch falls through to refill 0.009% of checks
+  stack check starts (sub from sp) 0.07 (x about 5 instructions = 0.4)
+  branch right after set-less-than/seqz/snez of its operand 0.1   after andi 0.4   lui+addi same register 0.3
+  load used by the next instruction 2.3 (as an address of a load 0.1, by a branch 0.8)  used one later 2.1 (address of a load 0.2)
+  store to a word loaded within the 4 instructions before 1.9
+branches: 17.7% of them at sites never taken in this trace, 11.0% at sites always taken
+returns: 100.0% match a 16-entry return stack.  indirect calls and jumps: 97.0% go where that site last went
+stores: 55.9% through sp or s0;  0.2% are the first touch of their 32-byte line in the trace
+data cache (8 KiB direct, data only): load misses 7.76 per 1000 instructions, store misses 4.92; 90% of store-miss fills were never read (every word read was written first), 37% had all 8 words overwritten
+top instructions: lw 14.5 sw 13.9 addi 9.9 add 7.3 mv 6.5 li 5.5 bne 5.1 srxi 5.1 beq 4.9 slli 4.3 j 3.2 call 2.4 ret 2.4 andi 2.1 or 1.4 and 1.3
+top adjacent pairs: [lw lw] 7.1 [sw sw] 5.7 [add sw] 3.2 [slli add] 2.8 [mv mv] 2.3 [addi j] 2.1 [j bne] 2.1 [addi sw] 2.0 [sw lw] 1.9 [sw addi] 1.9 [bne slli] 1.8 [lw addi] 1.7 [srxi beq] 1.7 [mv srxi] 1.2 [lw sw] 1.2 [mv call] 1.1
+

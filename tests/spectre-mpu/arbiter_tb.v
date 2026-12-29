@@ -32,7 +32,30 @@ module arbiter_tb #(parameter integer CLOCK_MHZ = 54);
     integer reads=0,writes=0;
     reg [4:0] delayed;
     always @(posedge clk) delayed<=col;
-    sdram dut(.clk(clk),.rst(rst),.vertex_req(vertex),.vertex_addr(32'h80050008),
+`ifdef CACHE_KEEP
+    // A cache line write (sdram.fpr, `lineWrites`) asked for with everything
+    // else: it waits for the two reads and goes before the bin and the tile.
+    // Eight words of one row, the last with auto-precharge. Word n is given
+    // n + 2 clocks after the clock of flush_ack, as the cache gives it: a
+    // block RAM address in the clock of flush_ack, then one register.
+    reg flush=1,lineout=1; wire flush_ack,flush_done; reg [2:0] fstep=0,fread=0,fdelayed=0;
+    integer fwrites=0;
+    always @(posedge clk) begin
+        fstep<=lineout && (flush_ack || fstep!=0) ? fstep+1 : 0;
+        fread<=fstep; fdelayed<=fread;
+        if(flush_ack) flush<=0;
+        if(flush_done) begin
+            if(fwrites!=8 || writes!=0 || reads!=2) $fatal(1,"line write ended after %0d words, %0d reads, %0d other writes",fwrites,reads,writes);
+            lineout<=0;
+        end
+    end
+`endif
+    sdram dut(.clk(clk),.rst(rst),
+`ifdef CACHE_KEEP
+      .flush_req(flush),.flush_addr(32'h80246820),.flush_word(32'd7700+fdelayed),
+      .flush_ack(flush_ack),.flush_done(flush_done),
+`endif
+.vertex_req(vertex),.vertex_addr(32'h80050008),
       .vertex_done(vertex_done),.fill_req(1'b0),.fill_addr(32'd0),.ram_req(cpu),.ram_done(cpu_done),.bus_addr(32'h8004000c),
       .bus_mask(4'hf),.bus_wdata(32'd0),.bus_write(1'b0),.ram_data(rdata),
       .bin_req(bin),.bin_slot(16'ha123),.bin_done(bin_done),.bin_word({27'd123,delayed}),
@@ -64,6 +87,14 @@ module arbiter_tb #(parameter integer CLOCK_MHZ = 54);
             if(vertex || !cpu || rdata!==1235) $fatal(1,"CPU ack");
             cpu<=0;
         end
+`ifdef CACHE_KEEP
+        if(cmd==4 && lineout) begin
+            if(cpu || !drive || dqm!==0 || ma[10]!==(fwrites==7)) $fatal(1,"line write");
+            if({bank,row,ma[7:0]}!=={2'd1,11'h11a,8'd8}+fwrites) $fatal(1,"line write address");
+            if(dout!==7700+fwrites) $fatal(1,"line word %0d saw %0d",fwrites,dout);
+            fwrites<=fwrites+1;
+        end else
+`endif
         if(cmd==4) begin
             if(cpu || !drive || dqm!==0 || ma[10]!==(&ma[4:0])) $fatal(1,"write");
             if({bank,row,ma[7:5]}!==(writes<32 ? 16'ha123 : 16'hd234)) $fatal(1,"slot");
@@ -76,6 +107,10 @@ module arbiter_tb #(parameter integer CLOCK_MHZ = 54);
         end
         if(tile_done) begin
             if(bin || writes!=64 || reads!=2) $fatal(1,"tile ack");
+`ifdef CACHE_KEEP
+            if(lineout) $fatal(1,"the line write did not go before the tile");
+            $display("PASS a cache line write between the reads and the bin");
+`endif
             $display("PASS concurrent CPU, vertex, bin and framebuffer traffic");
             $finish;
         end

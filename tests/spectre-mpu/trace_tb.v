@@ -67,6 +67,25 @@ module trace_tb #(parameter integer CLOCK_MHZ = 54);
         endcase
     end
 `include "trace.vh"
+    // A request can be followed immediately by another, but a stalled
+    // one cannot change its address or become a different transaction.
+    // In particular, a redirect must drain an outstanding fetch.
+    reg stalled = 0;
+    reg [34:0] held_request;
+    reg [35:0] held_payload;
+    wire [34:0] request = {dut.bus_addr, dut.bus_fetch, dut.bus_atomic, dut.bus_write};
+    wire [35:0] payload = {dut.bus_mask, dut.bus_wdata};
+    always @(posedge clk) begin
+        if (dut.cpu_rst) stalled <= 0;
+        else begin
+            if (stalled && (dut.bus_valid !== 1'b1 || request !== held_request ||
+                (held_request[0] && payload !== held_payload)))
+                $fatal(1,"stalled request changed at %t", $time);
+            stalled <= dut.bus_valid && !dut.ack;
+            held_request <= request;
+            held_payload <= payload;
+        end
+    end
     // Interrupts by retirement count.
     integer irqs=0,next_irq=-1,retirements=0,taken=0,code;
     reg [8*256-1:0] irq_name;

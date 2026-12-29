@@ -43,6 +43,7 @@
 # emits it only when asked.
 H = use "../../hdl".
 S = use "../rv32imac/signals".
+L = use "std/list".
 both = S.both.
 
 first = 3.
@@ -61,7 +62,13 @@ circuit = circuitFor False.
 # delivered), and counter 9 (`perf_split`) the times the fetch unit was
 # emptied: redirects and traps. The others mean the same; a fill for a
 # fetch on the wrong path counts in 6 and 15.
-circuitFor ahead =
+circuitFor ahead = counting (fn _ -> True) ahead.
+# Intent: the counters a build has room for. Every counter keeps its number
+# and its port, so software that reads them all still runs; the ones not
+# `wanted` read zero and cost nothing. Sixteen counters are about 1,300
+# LUTs, and a build with the 32 KiB cache has no room for them (2026-12-29).
+lean = counting (fn n -> n == 4 or n == 6 or n == 7 or n == 8) True.
+counting wanted ahead =
   fetch = H.inputBool "bus_fetch";
   miss = H.inputBool "perf_miss";
   wait = H.inputBool "perf_wait";
@@ -77,7 +84,8 @@ circuitFor ahead =
   # in one clock: the worst path of the build in Gowin's timing (26 December
   # 2026), and one nextpnr does not time. A count is one clock late.
   kept = List.map (fn p -> case p of (n,step) -> (n,step,H.register "seen{n}" 1 0,H.register "count{n}" 32 0)) steps;
+  live = L.filter (fn e -> case e of (n,_,_,_) -> wanted n) kept;
   H.elaborateSeq
-    (List.map (fn e -> case e of (_,step,seen,_) -> seen.bindNext step) kept
-     + List.map (fn e -> case e of (_,_,seen,r) -> r.bindNextEn seen.current (H.add r.current (H.const32 1))) kept)
-    (List.map (fn e -> case e of (n,_,_,r) -> (port n,r.current)) kept).
+    (List.map (fn e -> case e of (_,step,seen,_) -> seen.bindNext step) live
+     + List.map (fn e -> case e of (_,_,seen,r) -> r.bindNextEn seen.current (H.add r.current (H.const32 1))) live)
+    (List.map (fn e -> case e of (n,_,_,r) -> (port n,if wanted n then r.current else H.const32 0)) kept).
