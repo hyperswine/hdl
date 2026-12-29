@@ -1,0 +1,141 @@
+# Spectre-SPU, a server processing unit: the Spectre-MPU's processor,
+# cache, SDRAM and devices with no graphics engine, no scanout and no HDMI.
+# One clock for the processor, the devices and SDRAM.
+#
+#   fpr run system.fpr MHZ PSDA CAS PINS CACHE headless
+#
+# CACHE is one of the two-port cache options of ../spectre-mpu/cache.fpr
+# (`two-keep-hit-ports`, `wide`); `headless` tells the cache that nothing
+# reads SDRAM behind it.
+Bus = use "../../../src/interface".
+Buses = use "../spectre-mpu/buses".
+T = use "../../../src/structural".
+I = use "../../../src/rtlil".
+File = use "std/file".
+Program = use "std/program".
+L = use "std/list".
+Core = use "../../../components/rv32imac/core".
+Board = use "../../../components/tangnano20k/platform".
+Ram = use "../../../components/tangnano20k/sdram".
+Spu = use "platform".
+Cache = use "../spectre-mpu/cache".
+Serial = use "serial".
+Spi = use "../spectre32/spi".
+
+parseMhz s = case s of
+    "54" -> 54
+  | "63" -> 63
+  | "72" -> 72
+  | "81" -> 81
+  | "90" -> 90
+  | "99" -> 99
+  | "108" -> 108
+  | "117" -> 117
+  | "126" -> 126
+  | _ -> error "expected 54, 63, 72, 81, 90, 99, 108, 117 or 126 MHz".
+boardArgs = case Program.args Unit of
+    [m,p,l,d,_,"headless"] -> [m,p,l,d]
+  | _ -> error "usage: system.fpr MHZ PSDA CAS PINS CACHE headless".
+mhz = case boardArgs of
+    [s] -> parseMhz s
+  | [s,_] -> parseMhz s
+  | [s,_,_] -> parseMhz s
+  | [s,_,_,_] -> parseMhz s
+  | _ -> error "usage: system.fpr MHZ PSDA CAS PINS CACHE headless".
+psda = case boardArgs of
+    [_,p] -> p
+  | [_,p,_] -> p
+  | [_,p,_,_] -> p
+  | _ -> "1010".
+cas = case boardArgs of
+    [_,_,"3"] -> 3
+  | [_,_,"2"] -> 2
+  | [_,_,"3",_] -> 3
+  | [_,_,"2",_] -> 2
+  | [_,_,_] -> error "expected CAS latency 2 or 3"
+  | [_,_,_,_] -> error "expected CAS latency 2 or 3"
+  | _ -> 2.
+# "registered" puts one register between the SDRAM data pins and the logic,
+# each way. A trial setting: "direct" is the board-proven wiring.
+pinned = case boardArgs of
+    [_,_,_,"registered"] -> True
+  | [_,_,_,"direct"] -> False
+  | [_,_,_,_] -> error "expected pins direct or registered"
+  | _ -> False.
+dqPort = if pinned then "dq_pad" else "dq_in".
+# High-PFD rPLL configurations (9 or 27 MHz PFD) for lower jitter.
+systemPll = Board.pllForMHz mhz psda.
+uartDivider = (mhz * 1000000 + 57600) / 115200.
+
+names ports = List.map (fn pair -> case pair of (n,_) -> n) ports.
+devices = [("serial","uart",Serial.circuit uartDivider),("sd","spi",Spi.circuit)] + Spu.devices.
+memoryConfig : Ram.Config .
+memoryConfig = {
+  geometry = False, cacheFills = True, scale = 2,
+  video = False, pipelined = True, clockMHz = mhz, casLatency = cas, registeredPins = pinned,
+  # A cache that keeps stores writes whole lines back.
+  lineWrites = Cache.keep
+}.
+memory = Ram.configured memoryConfig.
+inputs = [("uart_rx",1),("sd_dat0",1)].
+outputs = [("uart_tx",1),("sd_clk",1),("sd_cmd",1),("sd_dat3",1)] + Board.sdramPorts.
+# Address bits of the fast RAM, in words: 16 KiB, eight block RAMs. With
+# the `wide` cache option it would be 2 KiB (as on the Spectre-MPU, which
+# has no block RAM to spare); here the block RAMs the graphics engines had
+# are free, so it stays 16 KiB with either cache.
+fastBits = 12.
+# The SDRAM controller's requesters for the graphics engines (the command
+# reader and the tile writer come with its pipelined writer, which line
+# write-back needs). Nothing asks here: the requests are tied low and
+# synthesis removes what is behind them.
+idle = [("cmd_req",1),("tile_req",1),("cmd_addr",16),("tile_addr",14),("tile_word",32)].
+unused = [("cmd_valid",1),("cmd_index",5),("tile_col",5),("tile_done",1)].
+zeros n = "{n}'" + strJoin "" (List.map (fn _ -> "0") (L.range 1 n)).
+system words =
+  blocks = names Spu.blocks;
+  # The processor's port for the scene extension stays unused: no engine
+  # answers, so ext_valid is tied low and such an instruction traps.
+  extra = [("ext_valid",1),("ext_retire",1),("a",32),("instruction",32)];
+  wires = [("ack",1),("fault",1),("rdata",32),("boot_data",32),("fast_data",32),("fast_addr",14),("short_addr",fastBits),("fast_write",4),
+      ("ram_req",1),("ram_data",32),("ram_done",1),("cpu_done",1),("dma_req",1),("dma_addr",32),("dma_write",1)
+      ] + Bus.nets Buses.io + [("break",1),("line_uart",1)]
+    + idle + unused + Serial.memoryWires + Cache.wires
+    + Core.outputsWith True + Spu.wires + extra + Bus.nets (List.map Buses.selectLine blocks + Buses.responses blocks);
+  device = fn d -> case d of (kind,name,graph) ->
+    T.graphInstance kind name graph (Bus.overrides name graph (Buses.device name)
+      + Spu.devicePins name
+      + (if name == "spi" then [("sd_mosi",T.ref "sd_cmd"),("sd_miso",T.ref "sd_dat0"),("sd_cs_n",T.ref "sd_dat3")] else Nil));
+  master = [
+    T.instanceOf "rv32imac" "cpu" Nil (Spu.cpuPins (extra + [("fetch_pc",32),("bus_ahead",1),("perf_miss",1),("perf_wait",1)]
+      + List.map (fn n -> (n,1)) Cache.portPins)),
+    I.connect (T.ref "ext_valid") "1'0"]
+    + List.map (fn pair -> case pair of (n,w) -> I.connect (T.ref n) (zeros w)) idle;
+  localMemory = [
+    T.syncRom "boot_rom" 10 32 words "clk" (T.select "bus_addr" 11 2) "boot_data",
+    I.connect (T.ref "short_addr") (T.select "fast_addr" (fastBits - 1) 0),
+    T.syncRam "fast_ram" fastBits 32 "clk" "short_addr" "bus_wdata" "fast_write" "fast_data",
+    # The UART's two queues, one block RAM each (serial.fpr).
+    T.dualAddressWord 8 "uart_rxq" Serial.depthBits Serial.slots "clk" (T.ref "rxq_raddr") (T.ref "rxq_waddr") (T.ref "rxq_wdata") (T.ref "rxq_we") (T.ref "rxq_rdata"),
+    T.dualAddressWord 8 "uart_txq" Serial.depthBits Serial.slots "clk" (T.ref "txq_raddr") (T.ref "txq_waddr") (T.ref "txq_wdata") (T.ref "txq_we") (T.ref "txq_rdata")];
+  T.moduleText "system" ([("clk",1),("rst",1),(dqPort,32)] + inputs)
+    (outputs + Board.split) Nil
+    ((if pinned then [("dq_in",32)] else Nil) + wires) (
+    master + [T.graphInstance "fabric" "bus" Spu.fabric (Spu.restart + Bus.overrides "fabric" Spu.fabric (Buses.fabric blocks) + [
+       ("ram_done","1'0"),("ram_data","32'" + strJoin "" (List.map (fn _ -> "0") (L.range 1 32)))]),
+     T.graphInstance "sdram" "memory" memory (Bus.overrides "memory" memory Buses.sdram)]
+    + Cache.cells
+    + localMemory + List.map device devices).
+
+top =
+  T.moduleText "top" ([("clk_27m",1)] + inputs) (outputs + [("led",6),("O_sdram_clk",1),("O_sdram_cke",1),("O_sdram_cs_n",1)])
+    [("IO_sdram_dq",32)] ([("clk",1),("locked",1),("reset_pipe",3),("dq_in",32)] + Board.split)
+    [systemPll,Board.resetPipe,T.bidir "dq_buffer" 32 "IO_sdram_dq" "dq_out" "dq_drive" "dq_in",
+     I.connect (T.ref "led") "6'111111",I.connect (T.ref "O_sdram_cke") "1'1",I.connect (T.ref "O_sdram_cs_n") "1'0",
+     T.instanceOf "system" "soc" Nil (T.pins ["clk"] + [(dqPort,T.ref "dq_in")] + T.pins (names (inputs + outputs + Board.split)) + [("rst",T.select "reset_pipe" 2 2)])].
+
+main = case File.readBytes "boot.bin" of
+    Err msg -> error msg
+  | Ok bytes -> print (strJoin "\n" ([Core.emit "fabric" Spu.fabric,Core.emit "sdram" memory,
+      Core.emit "cache" Cache.circuit]
+      + List.map (fn d -> case d of (kind,_,graph) -> Core.emit kind graph) devices
+      + [system (List.map (Board.bootWord bytes) (L.range 0 ((String.len bytes + 3) / 4 - 1))),top])).

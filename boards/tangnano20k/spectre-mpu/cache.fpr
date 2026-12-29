@@ -43,7 +43,15 @@ Program = use "std/program".
 # write, plus full-word forwarding. No second memory port is required.
 option = case Program.args Unit of
     [_,_,_,_,o] -> o
+  | [_,_,_,_,o,_] -> o
   | _ -> "".
+# Intent: a board with no graphics engines (Spectre-SPU) passes "headless"
+# as a sixth argument. Nothing then reads or writes SDRAM behind the cache,
+# so all four banks are cached and stores may stay in any of them.
+headless = case Program.args Unit of
+    [_,_,_,_,_,"headless"] -> True
+  | [_,_,_,_,_,other] -> error "expected headless as the sixth argument, got {other}"
+  | _ -> False.
 among names = L.any (fn n -> n == option) names.
 buffered = among ["queue","two-queue","queue-split"].
 two = among ["two","two-queue","two-keep","two-keep-hit","two-ports","two-keep-hit-ports","wide"].
@@ -121,7 +129,7 @@ second = split or ports.
 # The last 320 KiB of bank 3's first page, which is cached.
 tailOf addr = both (inv (H.bit 20 addr)) (both (H.bit 19 addr) (either (H.bit 18 addr) (both (H.bit 17 addr) (H.bit 16 addr)))).
 # Bank 3 apart from that: the graphics engines write it behind the cache.
-sharedAt addr = both (S.is (H.slice 22 21 addr) 3) (inv (tailOf addr)).
+sharedAt addr = if headless then c 1 0 else both (S.is (H.slice 22 21 addr) 3) (inv (tailOf addr)).
 # SDRAM that the cache holds. A fetch from here never faults and never
 # reaches a device, so it may go to the fetch port.
 cachedAt addr = both (S.is (H.slice 31 23 addr) Soc.ramPrefix) (inv (sharedAt addr)).

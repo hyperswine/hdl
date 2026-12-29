@@ -1,0 +1,40 @@
+# Spectre-SPU: the fabric, the supervisor and the interrupt controller, and
+# how the processor's pins are bound. No graphics engine writes SDRAM here,
+# so LR/SC and the read-modify-write atomics work in all of fast RAM and
+# SDRAM. On a device they are refused: a device read can have side effects.
+Soc = use "soc".
+H = use "../../../hdl".
+Buses = use "../spectre-mpu/buses".
+Bus = use "../../../src/interface".
+T = use "../../../src/structural".
+L = use "std/list".
+Ports = use "../../../components/improved-rv32imac/ports".
+Core = use "../../../components/rv32imac/core".
+Fabric = use "../spectre32/fabric".
+Supervisor = use "../spectre32/supervisor".
+Plic = use "../spectre32/plic".
+
+blocks = Soc.blocks.
+scratch = Soc.decode Soc.fast.
+ram = Soc.decode Soc.ram.
+deny addr = H.andGate (H.inputBool "bus_atomic") (H.notGate
+  (H.orGate (Fabric.decodes scratch addr) (Fabric.decodes ram addr))).
+# The staged core's bus address is a register in M1, so devices are reached
+# in two clocks (fabric.fpr).
+fabric = Fabric.withDirectDevices False True (Soc.decode Soc.rom) scratch ram Soc.regions blocks deny.
+devices = [("sp_supervisor","supervisor",Supervisor.circuit),("sp_plic","irqctrl",Plic.circuit)].
+wires = [("cpu_rst",1),("bus_atomic",1)] + Core.interruptInputs.
+restart = [("rst",T.ref "cpu_rst")].
+devicePins name =
+  if name == "supervisor" then [("btn_s1","1'0")]
+  else if name == "irqctrl" then restart + [("line_pins","1'0"),("line_sound","1'0")]
+  else if name == "uart" or name == "spi" then restart else Nil.
+cpuPins extra =
+  inputs = List.map (fn pair -> case pair of (n,w) -> Bus.input n w) (Ports.inputs True True);
+  outputs = List.map (fn pair -> case pair of (n,w) -> Bus.output n w)
+    (Ports.outputs True True);
+  aliases = Bus.bindings "cpu" (inputs + outputs) Buses.cpu;
+  ports = Core.inputsWith True + Core.outputsWith True + [("bus_atomic",1)] + extra;
+  names = List.map (fn pair -> case pair of (n,_) -> n) ports;
+  automatic = fn n -> n != "rst" and not (L.any (fn pair -> case pair of (key,_) -> n == key) aliases);
+  T.pins (L.filter automatic names) + aliases + restart.

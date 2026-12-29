@@ -29,11 +29,11 @@ def write_all(fd, data):
         data = data[sent:]
 
 
-def receive(link, stage, data, volume=None, display=False):
+def receive(link, stage, data, volume=None, display=False, limit=2097152):
     if display and volume is None:
         raise ValueError('--display requires a volume')
-    if not 0 < len(stage) <= 12288 or not 0 < len(data) <= 2097152:
-        raise ValueError('expected a 1..12288-byte loader and 1..2097152-byte kernel')
+    if not 0 < len(stage) <= 12288 or not 0 < len(data) <= limit:
+        raise ValueError(f'expected a 1..12288-byte loader and 1..{limit}-byte kernel')
     if volume is not None and len(volume) not in ((1048576, 2097152, GAME_SIZE) if display else (1048576, 2097152)):
         raise ValueError("the headless counter uses a 1 MiB volume or 2 MiB for soak")
     termios.tcflush(link.fd, termios.TCIFLUSH)
@@ -84,6 +84,8 @@ def main():
     p.add_argument('--sram', type=Path)
     p.add_argument('--display', action='store_true', help='use 1 MiB below scanout or the desktop split 2 MiB volume')
     p.add_argument('--until', default='MPU heap', help='last UART line to capture')
+    p.add_argument('--spu-server', action='store_true',
+                   help='a Spectre-SPU server kernel: up to 4 MiB, as its loader (QOS tools/build-spectre-spu.sol) accepts')
     args = p.parse_args()
     if sys.platform != 'darwin':
         p.error('this uploader uses macOS IOSSIOSPEED')
@@ -95,7 +97,8 @@ def main():
             subprocess.run(['openFPGALoader', '-b', 'tangnano20k', '--ftdi-serial',
                             args.serial, '-m', str(args.sram)], check=True, timeout=45)
             time.sleep(.35)
-        receive(link, stage, data, args.volume.read_bytes() if args.volume else None, args.display)
+        receive(link, stage, data, args.volume.read_bytes() if args.volume else None, args.display,
+                limit=4194304 if args.spu_server else 2097152)
         end = time.monotonic() + (3600 if args.volume else 180)
         while time.monotonic() < end:
             line = link.read(timeout=min(160, end - time.monotonic()))
