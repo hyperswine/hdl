@@ -13,4 +13,5 @@ C = use "sol/lib/project".
    C.live ["fpr", "run", "tests/clock_domains.fpr"] >>
    C.live ["fpr", "run", "tests/validate_diagnostics.fpr"] >>
    C.live ["fpr", "run", "tests/sim_regression.fpr"] >>
+   C.live ["fpr", "run", "tests/sim_slots.fpr"] >>
    Unit.

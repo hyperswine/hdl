@@ -8,7 +8,7 @@
 #
 # A step costs time linear in the circuit (times a log for names): node values
 # live in a vector indexed by node id, and inputs and register state are looked
-# up through maps built once per step. The public state and outputs stay
+# up through per-step bindings. Multi-cycle runs reuse a compiled register index and scratch vector. The public state and outputs stay
 # association lists.
 
 L = use "std/list".
@@ -102,7 +102,7 @@ evalOp op vals = case op of
   | Ir.OpTrunc toW -> (case vals of a :: Nil -> Ok (Bt.bTrunc (Bt.clampWidth toW) a) | _ -> Err "OpTrunc arity").
 
 # Evaluate every node in order into the value vector.
-evalNodes : M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits -> (nodes : List Ir.Node | measure nodes) -> Vector 1 Int -> (Result Unit String, Vector 1 Int) .
+evalNodes : M.SortedMap String Bt.Bits -> (Int -> String -> O.Option Bt.Bits) -> (nodes : List Ir.Node | measure nodes) -> Vector 1 Int -> (Result Unit String, Vector 1 Int) .
 evalNodes ins regState nodes vals = case nodes of
     Nil -> (Ok Unit, vals)
   | n :: rest ->
@@ -111,7 +111,7 @@ evalNodes ins regState nodes vals = case nodes of
           Err e -> (Err e, v1)
         | Ok x -> evalNodes ins regState rest (writeVal (Ir.nodeId n) x v1).
 
-evalOneNode : M.SortedMap String Bt.Bits -> M.SortedMap String Bt.Bits -> Vector 1 Int -> Ir.Node -> (Result Bt.Bits String, Vector 1 Int) .
+evalOneNode : M.SortedMap String Bt.Bits -> (Int -> String -> O.Option Bt.Bits) -> Vector 1 Int -> Ir.Node -> (Result Bt.Bits String, Vector 1 Int) .
 evalOneNode ins regState vals n = case n of
     Ir.NInput _ name w ->
       (case lookupName ins name of
@@ -121,8 +121,8 @@ evalOneNode ins regState vals n = case n of
               then (Err "input {name}: expected {w} bits, got {Bt.widthOf bv}", vals)
               else (Ok bv, vals))
   | Ir.NConst _ w v -> (Ok (Bt.mk (Bt.clampWidth w) v), vals)
-  | Ir.NRegOut _ name w initV ->
-      (case M.get name regState of
+  | Ir.NRegOut id name w initV ->
+      (case regState id name of
           O.None -> (Ok (Bt.mk (Bt.clampWidth w) initV), vals)
         | O.Some bv -> (Ok bv, vals))
   | Ir.NComb _ op args _ ->
@@ -149,25 +149,25 @@ initRegs regs = case regs of
 # asserted: its reset is asserted. An asynchronous reset needs no edge; a
 # synchronous one does; a register without a reset ignores it. A clock enable
 # that is low holds the value.
-nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> M.SortedMap String Bt.Bits -> Vector 1 Int -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector 1 Int) .
+nextRegs : (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> (Int -> String -> O.Option Bt.Bits) -> Vector 1 Int -> (regs : List Ir.RegSpec | measure regs) -> List (String, Bt.Bits) -> (Result (List (String, Bt.Bits)) String, Vector 1 Int) .
 nextRegs ticks asserted st vals regs acc = case regs of
     Nil -> (Ok (L.reverse acc), vals)
   | r :: rest ->
       Ir.RegSpec name w initV nextId dom enId _ = r;
-      held = (case M.get name st of O.Some v -> v | O.None -> Bt.mk (Bt.clampWidth w) initV);
+      held = fn u -> (case st -1 name of O.Some v -> v | O.None -> Bt.mk (Bt.clampWidth w) initV);
       resets = asserted r and (case Ir.domainReset dom of
           Ir.NoReset -> False
         | Ir.AsyncReset _ _ -> True
         | Ir.SyncReset _ _ -> ticks r);
       if resets then nextRegs ticks asserted st vals rest ((name, Bt.mk (Bt.clampWidth w) initV) :: acc)
-      else if not (ticks r) then nextRegs ticks asserted st vals rest ((name, held) :: acc)
+      else if not (ticks r) then nextRegs ticks asserted st vals rest ((name, held Unit) :: acc)
       else
         (enabled, v1) = (if enId < 0 then (Ok True, vals) else
             (re, ve) = readVal enId vals;
             (case re of Err e -> (Err e, ve) | Ok x -> (Ok (Bt.toBool x), ve)));
         case enabled of
             Err e -> (Err e, v1)
-          | Ok False -> nextRegs ticks asserted st v1 rest ((name, held) :: acc)
+          | Ok False -> nextRegs ticks asserted st v1 rest ((name, held Unit) :: acc)
           | Ok True ->
               (rn, v2) = readVal nextId v1;
               (case rn of
@@ -181,7 +181,8 @@ evalCircuit c inputs =
   case Vl.validate c of
       Err ds -> Err (strJoin "; " (List.map Ir.formatDiag ds))
     | Ok vc ->
-        (r, v1) = evalNodes (nameMap inputs) (nameMap (initRegs vc.regs)) vc.nodes (emptyValues vc.nodes);
+        regs = nameMap (initRegs vc.regs);
+        (r, v1) = evalNodes (nameMap inputs) (fn id name -> M.get name regs) vc.nodes (emptyValues vc.nodes);
         (outs, v2) = collectOutputs v1 vc.outputs Nil;
         _ = Vector.Lin.free v2;
         case r of
@@ -202,19 +203,63 @@ initState c =
 advance : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Result (List (String, Bt.Bits), List (String, Bt.Bits)) String .
 advance c ticks asserted inputs st =
   regMap = nameMap st;
+  (result, scratch) = advanceInto c ticks asserted inputs (fn id name -> M.get name regMap) (emptyValues c.nodes);
+  _ = Vector.Lin.free scratch;
+  result.
+
+# Intent: callers own the scratch vector, including on error. Only the
+# validated multi-cycle driver can assume register order is stable.
+advanceInto : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> (Ir.RegSpec -> Bool) -> (Ir.RegSpec -> Bool) -> List (String, Bt.Bits) -> (Int -> String -> O.Option Bt.Bits) -> Vector 1 Int -> (Result (List (String, Bt.Bits), List (String, Bt.Bits)) String, Vector 1 Int) .
+advanceInto c ticks asserted inputs regMap scratch =
   # All three passes run; after a failure the later ones only find missing
   # values. The first error is reported, in the order nodes, outputs, registers.
-  (r, v1) = evalNodes (nameMap inputs) regMap c.nodes (emptyValues c.nodes);
+  (r, v1) = evalNodes (nameMap inputs) regMap c.nodes scratch;
   (ro, v2) = collectOutputs v1 c.outputs Nil;
   (rs, v3) = nextRegs ticks asserted regMap v2 c.regs Nil;
-  _ = Vector.Lin.free v3;
-  case r of
+  result = case r of
       Err e -> Err e
     | Ok _ -> (case ro of
         Err e -> Err e
       | Ok outs -> (case rs of
           Err e -> Err e
-        | Ok st2 -> Ok (st2, outs))).
+        | Ok st2 -> Ok (st2, outs)));
+  (result, v3).
+
+# initRegs and nextRegs both emit one binding per spec in declaration order.
+# Keep the earliest slot even if two specs have the same name.
+Plan = Record { byName : M.SortedMap String Int, byNode : Vector Int }.
+
+compileSlots : List Ir.RegSpec -> M.SortedMap String Int .
+compileSlots regs = L.fold (fn slots pair ->
+  (i, r) = pair;
+  name = Ir.regName r;
+  if M.member name slots then slots else M.insert name i slots) (M.empty Ord.string) (L.indexed regs).
+
+# Register reads on the hot path use node ID -> slot directly. Zero
+# means no binding. Hold operations without a node ID use the name map.
+compilePlan : List Ir.Node -> List Ir.RegSpec -> Plan .
+compilePlan nodes regs =
+  slots = compileSlots regs;
+  ids = L.fold (fn v node -> case node of
+      Ir.NRegOut id name _ _ -> (case M.get name slots of
+          O.Some i -> Vector.Lin.set id (i + 1) v
+        | O.None -> v)
+    | _ -> v) (zeros (maxNodeId nodes + 1) (Vector.Lin.new Unit)) nodes;
+  { byName = slots, byNode = Vector.Lin.freeze ids }.
+
+# Width zero marks a missing value. Clear only widths and do it in place:
+# Vector.Lin.map consumes its input but allocates a new vector.
+invalidate : (n : Int | measure n) -> Vector 1 Int -> Vector 1 Int .
+invalidate n scratch = if n < 2 then scratch else invalidate (n - 2) (Vector.Lin.set (n - 2) 0 scratch).
+
+cycleInto : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Plan -> Bool -> List (String, Bt.Bits) -> List (String, Bt.Bits) -> Vector 1 Int -> (Result (List (String, Bt.Bits), List (String, Bt.Bits)) String, Vector 1 Int) .
+cycleInto c slots rst ins st scratch =
+  values = Vector.fromList st;
+  readReg = fn id name ->
+    index = if id < 0 then M.getOr -1 name slots.byName else Vector.get id slots.byNode - 1;
+    if index < 0 then O.None else (case Vector.get index values of (_, bits) -> O.Some bits);
+  (size, buf) = Vector.Lin.len scratch;
+  advanceInto c (fn r -> True) (fn r -> rst) ins readReg (invalidate size buf).
 
 # Advance one cycle of EVERY clock at once. rst asserts every reset. Returns
 # (nextRegState, cycleOutputs). For a circuit with one clock this is the cycle.
@@ -235,29 +280,31 @@ runCycles : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.Ou
 runCycles c stim =
   case initState c of
       Err e -> Err e
-    | Ok st0 -> runCyclesGo c st0 stim Nil.
+    | Ok st0 -> runCyclesGo c (compilePlan c.nodes c.regs) (emptyValues c.nodes) st0 stim Nil.
 
-runCyclesGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List (List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .
-runCyclesGo c st stim acc = case stim of
-    Nil -> Ok (L.reverse acc)
+runCyclesGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Plan -> Vector 1 Int -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List (List (String, Bt.Bits)) -> Result (List (List (String, Bt.Bits))) String .
+runCyclesGo c slots scratch st stim acc = case stim of
+    Nil -> _ = Vector.Lin.free scratch; Ok (L.reverse acc)
   | (rst, ins) :: rest ->
-      case step c rst ins st of
-          Err e -> Err e
-        | Ok (st2, outs) -> runCyclesGo c st2 rest (outs :: acc).
+      (result, nextScratch) = cycleInto c slots rst ins st scratch;
+      case result of
+          Err e -> _ = Vector.Lin.free nextScratch; Err e
+        | Ok (st2, outs) -> runCyclesGo c slots nextScratch st2 rest (outs :: acc).
 
 # Run a multi-cycle stimulus list and capture full cycle snapshots (for VCD export).
 runTrace : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> List (Bool, List (String, Bt.Bits)) -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
 runTrace c stim =
   case initState c of
       Err e -> Err e
-    | Ok st0 -> runTraceGo c 0 st0 stim Nil.
+    | Ok st0 -> runTraceGo c (compilePlan c.nodes c.regs) (emptyValues c.nodes) 0 st0 stim Nil.
 
-runTraceGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Int -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) } -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
-runTraceGo c cyc st stim acc = case stim of
-    Nil -> Ok (L.reverse acc)
+runTraceGo : { nodes : List Ir.Node, regs : List Ir.RegSpec, outputs : List Ir.OutputPort, mems : List Ir.MemSpec, instances : List Ir.InstSpec, pads : List Ir.PadSpec } -> Plan -> Vector 1 Int -> Int -> List (String, Bt.Bits) -> (stim : List (Bool, List (String, Bt.Bits)) | measure stim) -> List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) } -> Result (List { cycle : Int, rst : Bool, inputs : List (String, Bt.Bits), regs : List (String, Bt.Bits), outputs : List (String, Bt.Bits) }) String .
+runTraceGo c slots scratch cyc st stim acc = case stim of
+    Nil -> _ = Vector.Lin.free scratch; Ok (L.reverse acc)
   | (rst, ins) :: rest ->
-      case step c rst ins st of
-          Err e -> Err e
+      (result, nextScratch) = cycleInto c slots rst ins st scratch;
+      case result of
+          Err e -> _ = Vector.Lin.free nextScratch; Err e
         | Ok (st2, outs) ->
             row = { cycle = cyc, rst = rst, inputs = ins, regs = st, outputs = outs };
-            runTraceGo c (cyc + 1) st2 rest (row :: acc).
+            runTraceGo c slots nextScratch (cyc + 1) st2 rest (row :: acc).

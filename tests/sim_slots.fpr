@@ -1,0 +1,13 @@
+# Reusing cycle storage must not leak signals or change duplicate precedence.
+H = use "../hdl".
+c = H.elaborateSeq Nil [("out", H.inputBool "in")].
+lo = ("in", H.bits 1 0).
+hi = ("in", H.bits 1 1).
+main =
+  _ = (case H.runCycles c [(False, [hi,lo]), (False, [lo,hi])] of
+      Ok [[("out", a)], [("out", b)]] -> if H.bitsValue a == 1 and H.bitsValue b == 0 then Unit else error "last binding won"
+    | _ -> error "unexpected cycles");
+  _ = (case H.runTrace c [(False, [hi]), (False, Nil)] of
+      Err "missing value: in" -> Unit
+    | _ -> error "missing binding reused");
+  print "sim slots OK".
